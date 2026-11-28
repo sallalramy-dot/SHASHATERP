@@ -1,0 +1,71 @@
+:root {
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  color: #1c2430;
+  background: #f5f6f8;
+}
+body {
+  margin: 0;
+}
+header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+  background: #13294b;
+  color: #fff;
+}
+header .grow {
+  flex: 1;
+}
+main {
+  padding: 16px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+td {
+  padding: 10px;
+  border-bottom: 1px solid #e3e6ea;
+  vertical-align: top;
+}
+td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+td.actions {
+  white-space: nowrap;
+  text-align: right;
+}
+td.actions button {
+  margin-left: 6px;
+}
+.muted {
+  color: #667085;
+  font-size: 0.9em;
+}
+.error {
+  color: #b42318;
+}
+.signin {
+  max-width: 360px;
+  margin: 15vh auto;
+  display: grid;
+  gap: 10px;
+  background: #fff;
+  padding: 24px;
+  border-radius: 8px;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 6px 10px;
+}
