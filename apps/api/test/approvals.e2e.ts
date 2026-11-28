@@ -265,6 +265,73 @@ describe('approval engine (e2e)', () => {
     expect(still.body.steps).toHaveLength(2);
   });
 
+  it('lets an administrator change the approval limits without code changes', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const types = await admin.get('/approvals/document-types').expect(200);
+    expect(types.body).toContainEqual({ code: 'purchase_order', label: 'Purchase order' });
+    const options = await admin.get('/approvals/approver-options').expect(200);
+    expect(options.body.roles.map((r: { code: string }) => r.code)).toContain('ceo');
+
+    const policy = (limitOps: string, limitCeo: string) => ({
+      name: 'PO approval',
+      steps: [
+        { name: 'Line manager', approverKind: 'line_manager' },
+        {
+          name: 'Operations Director',
+          approverKind: 'role',
+          approverRoleId: t.roleIds.ops_director,
+          minAmount: limitOps,
+        },
+        { name: 'CEO', approverKind: 'role', approverRoleId: t.roleIds.ceo, minAmount: limitCeo },
+      ],
+    });
+    const po = (id: string, amount: string) => ({
+      ...quote(id, amount),
+      documentType: 'purchase_order',
+    });
+    const sales = await as(t, 'sales@test.local');
+
+    await admin
+      .put('/approvals/policies/purchase_order')
+      .send(policy('250000', '1000000'))
+      .expect(200);
+    const a = await sales.post('/approvals/requests').send(po('po1', '300000')).expect(201);
+    expect(a.body.steps.map((s: { name: string }) => s.name)).toEqual([
+      'Line manager',
+      'Operations Director',
+    ]);
+
+    // Finance lowers the limits: the same amount now needs the CEO as well.
+    await admin
+      .put('/approvals/policies/purchase_order')
+      .send(policy('50000', '200000'))
+      .expect(200);
+    const b = await sales.post('/approvals/requests').send(po('po2', '300000')).expect(201);
+    expect(b.body.steps.map((s: { name: string }) => s.name)).toEqual([
+      'Line manager',
+      'Operations Director',
+      'CEO',
+    ]);
+
+    // Limits must rise along the chain, and only people with the permission may edit them.
+    await admin
+      .put('/approvals/policies/purchase_order')
+      .send(policy('500000', '100000'))
+      .expect(400);
+    await sales.put('/approvals/policies/purchase_order').send(policy('1', '2')).expect(403);
+
+    const history = await admin.get('/approvals/policies?includeInactive=true').expect(200);
+    const versions = history.body.filter(
+      (p: { document_type: string }) => p.document_type === 'purchase_order',
+    );
+    expect(
+      versions.map((p: { version: number; is_active: boolean }) => [p.version, p.is_active]),
+    ).toEqual([
+      [2, true],
+      [1, false],
+    ]);
+  });
+
   it('hides requests from people who are not involved', async () => {
     const sales = await as(t, 'sales@test.local');
     const res = await sales.post('/approvals/requests').send(quote('private', '10')).expect(201);

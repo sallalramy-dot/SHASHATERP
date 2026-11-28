@@ -24,8 +24,23 @@ describe('config', () => {
       AUTH_MODE: 'entra',
       ENTRA_TENANT_ID: 't',
       ENTRA_API_AUDIENCE: 'api://erp',
+      ENTRA_WEB_CLIENT_ID: 'web-client',
+      ENTRA_API_SCOPE: 'api://erp/access_as_user',
     });
     expect(c.AUTH_REQUIRE_MFA).toBe(false);
     expect(c.STORAGE_DRIVER).toBe('local');
+  });
+});
+
+describe('config (web sign-in settings)', () => {
+  it('requires the web client id and API scope in entra mode', () => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        AUTH_MODE: 'entra',
+        ENTRA_TENANT_ID: 't',
+        ENTRA_API_AUDIENCE: 'api://erp',
+      }),
+    ).toThrow(/ENTRA_WEB_CLIENT_ID/);
   });
 });

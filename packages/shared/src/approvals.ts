@@ -15,6 +15,17 @@ export const APPROVABLE_DOCUMENT_TYPES = [
   'expense_claim',
 ] as const;
 
+export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[number], string> = {
+  quotation: 'Quotation',
+  sales_order: 'Sales order',
+  purchase_requisition: 'Purchase requisition',
+  purchase_order: 'Purchase order',
+  payment_voucher: 'Payment voucher',
+  journal_entry: 'Journal entry',
+  leave_request: 'Leave request',
+  expense_claim: 'Expense claim',
+};
+
 export type ApprovalRequestStatus =
   'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled' | 'superseded';
 

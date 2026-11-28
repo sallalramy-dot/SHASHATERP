@@ -10,6 +10,7 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
+import { APPROVABLE_DOCUMENT_TYPES, DOCUMENT_TYPE_LABELS } from '@shashat/shared';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
 import { ZodPipe, zbody } from '../../common/zod-validation.pipe';
@@ -88,6 +89,20 @@ export class ApprovalsController {
   ) {}
 
   // Policies -----------------------------------------------------------------
+
+  /** Document types that can be given an approval policy. */
+  @Get('document-types')
+  @RequirePermissions('approvals.policies.read')
+  documentTypes() {
+    return APPROVABLE_DOCUMENT_TYPES.map((code) => ({ code, label: DOCUMENT_TYPE_LABELS[code] }));
+  }
+
+  /** Roles and active users that can be chosen as approvers when editing a policy. */
+  @Get('approver-options')
+  @RequirePermissions('approvals.policies.manage')
+  approverOptions() {
+    return this.policies.approverOptions();
+  }
 
   @Get('policies')
   @RequirePermissions('approvals.policies.read')

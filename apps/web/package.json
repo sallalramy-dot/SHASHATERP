@@ -10,6 +10,7 @@
     "test": "echo \"(web: no tests yet)\""
   },
   "dependencies": {
+    "@azure/msal-browser": "^4.30.0",
     "@shashat/shared": "workspace:*",
     "react": "^19.1.10",
     "react-dom": "^19.1.10"

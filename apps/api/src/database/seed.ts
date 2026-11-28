@@ -98,7 +98,38 @@ export interface SeedOptions {
   adminName?: string;
   companyCode?: string;
   companyName?: string;
+  /** Add sample people (CEO, Operations Director, manager, sales engineer) to try approvals locally. */
+  demoUsers?: boolean;
 }
+
+export const DEMO_USERS = [
+  {
+    email: 'ceo@shashat.local',
+    name: 'Demo CEO',
+    title: 'Chief Executive Officer',
+    role: 'ceo',
+    group: true,
+  },
+  {
+    email: 'ops@shashat.local',
+    name: 'Demo Operations Director',
+    title: 'Operations Director',
+    role: 'ops_director',
+  },
+  {
+    email: 'manager@shashat.local',
+    name: 'Demo Sales Manager',
+    title: 'Sales Manager',
+    role: 'manager',
+  },
+  {
+    email: 'sales@shashat.local',
+    name: 'Demo Sales Engineer',
+    title: 'Sales Engineer',
+    role: 'employee',
+    reportsTo: 'manager@shashat.local',
+  },
+] as const;
 
 export async function seed(db: Database, opts: SeedOptions) {
   await syncPermissionCatalog(db);
@@ -220,6 +251,46 @@ export async function seed(db: Database, opts: SeedOptions) {
           },
         ])
         .execute();
+    }
+
+    if (opts.demoUsers) {
+      for (const d of DEMO_USERS) {
+        const managerId =
+          'reportsTo' in d
+            ? ((
+                await trx
+                  .selectFrom('users')
+                  .select('id')
+                  .where('email', '=', d.reportsTo)
+                  .executeTakeFirst()
+              )?.id ?? null)
+            : null;
+        const user =
+          (await trx
+            .selectFrom('users')
+            .select('id')
+            .where('email', '=', d.email)
+            .executeTakeFirst()) ??
+          (await trx
+            .insertInto('users')
+            .values({
+              email: d.email,
+              display_name: d.name,
+              job_title: d.title,
+              manager_id: managerId,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow());
+        await trx
+          .insertInto('user_roles')
+          .values({
+            user_id: user.id,
+            role_id: roleIds[d.role],
+            company_id: 'group' in d ? null : company.id,
+          })
+          .onConflict((oc) => oc.doNothing())
+          .execute();
+      }
     }
 
     return { companyId: company.id, adminId: admin.id, roleIds };

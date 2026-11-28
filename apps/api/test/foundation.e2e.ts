@@ -18,6 +18,11 @@ describe('platform foundation (e2e)', () => {
       await request(t.app.getHttpServer()).get('/health/ready').expect(200, { status: 'ok' });
     });
 
+    it('publishes the sign-in settings the web app needs', async () => {
+      const res = await request(t.app.getHttpServer()).get('/api/v1/auth/config').expect(200);
+      expect(res.body).toEqual({ mode: 'dev' });
+    });
+
     it('rejects missing and forged tokens', async () => {
       const server = t.app.getHttpServer();
       await request(server).get('/api/v1/auth/me').expect(401);

@@ -28,6 +28,26 @@ export class AuthController {
     private readonly authz: AuthorizationService,
   ) {}
 
+  /**
+   * Public sign-in settings for the web app, so Microsoft 365 sign-in is set
+   * up through server configuration alone (no rebuild of the web app).
+   * Contains only public identifiers, never secrets.
+   */
+  @Get('config')
+  @Public()
+  signInConfig() {
+    if (this.config.AUTH_MODE === 'dev') return { mode: 'dev' as const };
+    return {
+      mode: 'entra' as const,
+      entra: {
+        tenantId: this.config.ENTRA_TENANT_ID!,
+        clientId: this.config.ENTRA_WEB_CLIENT_ID!,
+        authority: `https://login.microsoftonline.com/${this.config.ENTRA_TENANT_ID}`,
+        scopes: [this.config.ENTRA_API_SCOPE!],
+      },
+    };
+  }
+
   /** The signed-in user, the companies they can use and their permissions in each. */
   @Get('me')
   @CompanyOptional()

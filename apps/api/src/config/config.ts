@@ -13,12 +13,18 @@ const schema = z
     DATABASE_POOL_MAX: z.coerce.number().int().positive().default(10),
 
     /**
-     * entra: validate Microsoft Entra ID (Microsoft 365) access tokens.
-     * dev:   accept locally signed tokens from POST /auth/dev-login. Never in production.
+     * dev:   local sign-in (POST /auth/dev-login), the default while SHASHAT
+     *        develops and pilots on a local machine. Refused in production.
+     * entra: Microsoft Entra ID (Microsoft 365) sign-in, switched on later
+     *        by configuration only.
      */
-    AUTH_MODE: z.enum(['entra', 'dev']).default('entra'),
+    AUTH_MODE: z.enum(['entra', 'dev']).default('dev'),
     ENTRA_TENANT_ID: z.string().optional(),
     ENTRA_API_AUDIENCE: z.string().optional(), // e.g. api://shashat-erp
+    /** Client id of the web app's (SPA) app registration; given to the browser for MSAL sign-in. */
+    ENTRA_WEB_CLIENT_ID: z.string().optional(),
+    /** Scope the web app requests for the API, e.g. api://shashat-erp/access_as_user. */
+    ENTRA_API_SCOPE: z.string().optional(),
     /**
      * Also reject tokens whose `amr` claim lacks 'mfa'. The primary MFA control
      * is an Entra Conditional Access policy on the ERP app registration; this is
@@ -40,7 +46,21 @@ const schema = z
       .positive()
       .default(50 * 1024 * 1024),
 
-    EMAIL_DRIVER: z.enum(['console', 'none']).default('console'),
+    /**
+     * console: print emails to the log. smtp: send through an SMTP server
+     * (locally Mailpit from docker-compose, which shows every email at
+     * http://localhost:8025 without delivering it). none: drop (tests).
+     */
+    EMAIL_DRIVER: z.enum(['console', 'smtp', 'none']).default('console'),
+    SMTP_HOST: z.string().default('localhost'),
+    SMTP_PORT: z.coerce.number().int().positive().default(1025),
+    SMTP_SECURE: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+    SMTP_USER: z.string().optional(),
+    SMTP_PASSWORD: z.string().optional(),
+    EMAIL_FROM: z.string().default('SHASHAT ERP <erp@shashat.local>'),
     NOTIFICATION_WORKER_ENABLED: z
       .enum(['true', 'false'])
       .default('true')
@@ -49,10 +69,14 @@ const schema = z
     CORS_ORIGINS: z.string().default('http://localhost:5173'),
   })
   .superRefine((c, ctx) => {
-    if (c.AUTH_MODE === 'entra' && (!c.ENTRA_TENANT_ID || !c.ENTRA_API_AUDIENCE)) {
+    if (
+      c.AUTH_MODE === 'entra' &&
+      (!c.ENTRA_TENANT_ID || !c.ENTRA_API_AUDIENCE || !c.ENTRA_WEB_CLIENT_ID || !c.ENTRA_API_SCOPE)
+    ) {
       ctx.addIssue({
         code: 'custom',
-        message: 'ENTRA_TENANT_ID and ENTRA_API_AUDIENCE are required when AUTH_MODE=entra',
+        message:
+          'ENTRA_TENANT_ID, ENTRA_API_AUDIENCE, ENTRA_WEB_CLIENT_ID and ENTRA_API_SCOPE are required when AUTH_MODE=entra',
       });
     }
     if (c.AUTH_MODE === 'dev') {

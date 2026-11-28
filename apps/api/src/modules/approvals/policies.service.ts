@@ -67,6 +67,19 @@ export class PoliciesService {
     return policies.map((p) => ({ ...p, steps: steps.filter((s) => s.policy_id === p.id) }));
   }
 
+  async approverOptions() {
+    const [roles, users] = await Promise.all([
+      this.db.selectFrom('roles').select(['id', 'code', 'name']).orderBy('name').execute(),
+      this.db
+        .selectFrom('users')
+        .select(['id', 'display_name', 'email', 'job_title'])
+        .where('status', '=', 'active')
+        .orderBy('display_name')
+        .execute(),
+    ]);
+    return { roles, users };
+  }
+
   async get(companyId: string, id: string) {
     const policy = (await this.list(companyId, true)).find((p) => p.id === id);
     if (!policy) throw new NotFoundException('Approval policy not found');
