@@ -1,4 +1,4 @@
-# Architecture (Phase 1 foundation)
+# Architecture (Phases 1 and 2)
 
 ## Shape
 
@@ -81,6 +81,57 @@ insert rows; a worker sends them, retrying with backoff, so a mail outage never 
 File metadata in PostgreSQL, bytes in Blob Storage under a random key. Each upload records size and
 SHA-256. Uploading against an existing document key creates a new version; older versions stay.
 Deleting archives (hides) the file instead of removing it. Downloads are audited.
+
+## Commercial modules (Phase 2)
+
+`crm`, `engineering`, `sales-settings` and `sales` are ordinary modules on top
+of the platform. They write through the audit service, allocate numbers from
+`document_sequences`, and use the approval engine for BoMs and quotations.
+
+**Bills of material.** `products` is the item master (finished goods,
+assemblies, components, raw materials, services). `boms` holds one row per
+revision with a status of draft, in review, approved, released or obsolete;
+a partial unique index allows one released revision per product. Lines point
+at component products, so a component with its own released BoM makes the
+structure multi-level. Explosion and cost roll-up walk released revisions;
+saving checks for loops. Submitting a BoM uses approval document type `bom`;
+releasing makes the previous release obsolete.
+
+**Costing engine.** `sales/costing.ts` is a pure function, unit-tested
+against the QT-571 sheet. Per line: cost in its currency → AED at the
+quotation's rate → less supplier discount → plus shipping & duty → price at
+`cost ÷ (1 − margin)`, unless a price override is set. Lines can also be
+costed as a percentage of the option's COGS (warranty extensions). Option
+totals: rounded line totals → subtotal → project discount → VAT → total, plus
+COGS ex works and delivered and the margin after discount. Results are stored
+on the lines and options so lists and PDFs need no recalculation.
+
+**Quotations.** One row per revision (`number` + `revision`), with options →
+sections → lines underneath. Lifecycle: draft → pending approval → approved →
+sent → accepted (converted) or declined; a withdrawn or returned quotation goes back to
+draft. The approval submission carries the customer-facing content plus a hash
+of the cost inputs as its material fields, so the engine's snapshot never
+holds costs but still detects a cost change. Editing an approved quotation
+compares material fields: if they changed it returns to draft. The approval
+engine calls back into the quotation (`onOutcome`) inside the same
+transaction as the final decision. A new revision copies the tree and marks
+the old one superseded.
+
+**Hiding costs.** Without `sales.quotations.costing`, the API strips cost
+fields, margins and exchange rates from every response (`redact()`), ignores
+cost fields on save and keeps the stored values, and refuses the internal PDF
+and cost endpoints. The customer PDF never contains costs, hidden lines or
+internal notes.
+
+**PDF.** `quotation-pdf.ts` renders with pdfkit, following the SHASHAT
+quotation layout: company block, customer and project, terms, sections with a
+lump-sum or itemised price, discount wording, VAT and totals, notes. Draft and
+pending quotations carry a watermark. When sent, the PDF is stored through the
+documents service against the quotation.
+
+**Sales orders.** Conversion copies the accepted option's lines (hidden ones
+included, for procurement), totals and terms, links the approval request, and
+marks the quotation accepted and the opportunity won.
 
 ## MES readiness
 

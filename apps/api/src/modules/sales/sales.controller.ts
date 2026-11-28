@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -124,6 +125,30 @@ const settingsMap = {
   contactEmail: 'contact_email',
 } as const;
 
+const COST_SETTINGS = [
+  'fxRates',
+  'defaultCostCurrency',
+  'defaultShippingPct',
+  'defaultMarginPct',
+  'minMarginPct',
+  'warrantyCostPctPerYear',
+  'warrantyMarginPct',
+] as const;
+
+/** Settings as a user may see them: cost assumptions only with the costing permission. */
+function sellingView<T extends Record<string, unknown>>(ctx: RequestContext, s: T) {
+  if (ctx.permissions?.has('sales.quotations.costing')) return s;
+  return {
+    validity_days: s.validity_days,
+    incoterms: s.incoterms,
+    payment_terms: s.payment_terms,
+    delivery_terms: s.delivery_terms,
+    warranty_terms: s.warranty_terms,
+    notes: s.notes,
+    contact_email: s.contact_email,
+  };
+}
+
 const convertBody = z.object({
   optionId: z.string().uuid(),
   customerPoNumber: text(100),
@@ -153,27 +178,21 @@ export class SalesController {
   @Get('sales/settings')
   @RequirePermissions('sales.quotations.read')
   async getSettings(@Ctx() ctx: RequestContext, @CompanyId() companyId: string) {
-    const s = await this.settings.get(companyId);
-    if (ctx.permissions?.has('sales.quotations.costing')) return s;
-    // Selling-side defaults only.
-    return {
-      validity_days: s.validity_days,
-      incoterms: s.incoterms,
-      payment_terms: s.payment_terms,
-      delivery_terms: s.delivery_terms,
-      warranty_terms: s.warranty_terms,
-      notes: s.notes,
-      contact_email: s.contact_email,
-    };
+    return sellingView(ctx, await this.settings.get(companyId));
   }
 
   @Put('sales/settings')
   @RequirePermissions('sales.settings.manage')
-  updateSettings(
+  async updateSettings(
     @Ctx() ctx: RequestContext,
     @Body(zbody(settingsBody)) b: z.infer<typeof settingsBody>,
   ) {
-    return this.settings.update(ctx, toColumns(b, settingsMap));
+    const costFields = COST_SETTINGS.filter((k) => b[k] !== undefined);
+    if (costFields.length && !ctx.permissions?.has('sales.quotations.costing'))
+      throw new ForbiddenException(
+        `Changing ${costFields.join(', ')} needs the costing permission`,
+      );
+    return sellingView(ctx, await this.settings.update(ctx, toColumns(b, settingsMap)));
   }
 
   // Quotations ------------------------------------------------------------

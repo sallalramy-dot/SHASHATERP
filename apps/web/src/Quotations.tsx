@@ -1,0 +1,1238 @@
+import { useEffect, useState } from 'react';
+import { api } from './api';
+import type { Customer } from './Customers';
+import type { Product } from './Products';
+import {
+  Card,
+  date,
+  ErrorText,
+  Field,
+  go,
+  Link,
+  money,
+  openPdf,
+  pct,
+  plain,
+  Status,
+  useAction,
+  useApi,
+} from './ui';
+
+// ---------------------------------------------------------------------------
+// Types (as returned by the API; cost fields are absent without permission)
+// ---------------------------------------------------------------------------
+
+interface Line {
+  id: string;
+  product_id: string | null;
+  model: string | null;
+  description: string;
+  client_reference: string | null;
+  quantity: string;
+  uom: string;
+  print_mode: 'show' | 'hidden';
+  unit_price_override: string | null;
+  unit_price: string;
+  line_total: string;
+  cost_method?: 'manual' | 'percent_of_cogs';
+  cost_percent?: string | null;
+  unit_cost?: string;
+  cost_currency?: string;
+  supplier_discount_pct?: string;
+  shipping_pct?: string;
+  margin_pct?: string;
+  unit_cost_ex_works?: string;
+  unit_cost_delivered?: string;
+  line_cost?: string;
+}
+interface Section {
+  id: string;
+  title: string;
+  description: string | null;
+  price_display: 'lump_sum' | 'itemized';
+  total: string;
+  lines: Line[];
+}
+interface Option {
+  id: string;
+  name: string;
+  description: string | null;
+  price_basis: 'delivered' | 'ex_works';
+  discount_pct: string;
+  discount_label: string | null;
+  subtotal: string;
+  discount_amount: string;
+  net_total: string;
+  vat_amount: string;
+  grand_total: string;
+  cost_ex_works?: string;
+  cost_delivered?: string;
+  price_ex_works?: string;
+  margin_pct?: string | null;
+  sections: Section[];
+}
+interface Quotation {
+  id: string;
+  number: string;
+  revision: number;
+  status: string;
+  customer_id: string;
+  contact_id: string | null;
+  opportunity_id: string | null;
+  project_name: string;
+  project_reference: string | null;
+  customer_reference: string | null;
+  quote_date: string;
+  valid_until: string;
+  validity_days: number;
+  currency: string;
+  vat_rate: string;
+  fx_rates?: Record<string, string>;
+  incoterms: string | null;
+  payment_terms: string | null;
+  delivery_terms: string | null;
+  warranty_terms: string | null;
+  notes: string | null;
+  internal_notes: string | null;
+  contact_email: string | null;
+  approval_amount: string | null;
+  sent_at: string | null;
+  sent_document_id: string | null;
+  declined_reason: string | null;
+  customer: { id: string; code: string; name: string };
+  contact: { id: string; name: string } | null;
+  salesperson: { id: string; display_name: string } | null;
+  options: Option[];
+  revisions: { id: string; revision: number; status: string }[];
+  sales_order: { id: string; number: string; status: string } | null;
+  approval: {
+    id: string;
+    status: string;
+    steps: {
+      name: string;
+      status: string;
+      acted_by_name: string | null;
+      acted_at: string | null;
+      comment: string | null;
+      approver_role_name: string | null;
+      approver_user_name: string | null;
+    }[];
+  } | null;
+  warnings: string[];
+  can_see_costs: boolean;
+}
+interface Settings {
+  default_margin_pct?: string;
+  default_shipping_pct?: string;
+  default_cost_currency?: string;
+  warranty_cost_pct_per_year?: string;
+  warranty_margin_pct?: string;
+}
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+
+interface QuoteRow {
+  id: string;
+  number: string;
+  revision: number;
+  status: string;
+  customer_name: string;
+  project_name: string;
+  quote_date: string;
+  max_grand_total: string | null;
+  min_margin_pct?: string | null;
+  salesperson_name: string | null;
+  option_count: string;
+}
+
+export function QuotationList({ canCreate }: { canCreate: boolean }) {
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
+  const qs = new URLSearchParams({
+    ...(search && { search }),
+    ...(status && { status }),
+  }).toString();
+  const { data, error } = useApi<QuoteRow[]>(`/quotations${qs ? `?${qs}` : ''}`);
+  const [creating, setCreating] = useState(false);
+  const showMargin = data?.some((q) => 'min_margin_pct' in q);
+  return (
+    <section>
+      <div className="toolbar">
+        <h2>Quotations</h2>
+        <input
+          placeholder="Search number, project, customer"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <select value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All open and closed</option>
+          {[
+            'draft',
+            'pending_approval',
+            'approved',
+            'sent',
+            'accepted',
+            'declined',
+            'rejected',
+            'cancelled',
+          ].map((s) => (
+            <option key={s} value={s}>
+              {s.replace('_', ' ')}
+            </option>
+          ))}
+        </select>
+        <span className="grow" />
+        {canCreate && <button onClick={() => setCreating(true)}>New quotation</button>}
+      </div>
+      {creating && <NewQuotation onCancel={() => setCreating(false)} />}
+      <ErrorText error={error} />
+      <table>
+        <thead>
+          <tr>
+            <th>Number</th>
+            <th>Customer / project</th>
+            <th>Date</th>
+            <th>Status</th>
+            <th className="num">Total incl. VAT</th>
+            {showMargin && <th className="num">Margin</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data?.map((q) => (
+            <tr key={q.id} className="click" onClick={() => go(`/quotations/${q.id}`)}>
+              <td>
+                <strong>{q.number}</strong>
+                {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
+              </td>
+              <td>
+                {q.customer_name}
+                <div className="muted">
+                  {q.project_name}
+                  {Number(q.option_count) > 1 && ` · ${q.option_count} options`}
+                </div>
+              </td>
+              <td>{date(q.quote_date)}</td>
+              <td>
+                <Status value={q.status} />
+              </td>
+              <td className="num">
+                {Number(q.option_count) > 1 && <span className="muted">up to </span>}
+                {money(q.max_grand_total)}
+              </td>
+              {showMargin && <td className="num">{pct(q.min_margin_pct)}</td>}
+            </tr>
+          ))}
+          {data?.length === 0 && (
+            <tr>
+              <td colSpan={6} className="muted">
+                No quotations.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function NewQuotation({ onCancel }: { onCancel: () => void }) {
+  const customers = useApi<Customer[]>('/customers?status=active');
+  const [customerId, setCustomerId] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const action = useAction();
+  return (
+    <Card title="New quotation">
+      <div className="form inline">
+        <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+          <option value="">Customer…</option>
+          {customers.data?.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+        <input
+          className="grow"
+          placeholder="Project name"
+          value={projectName}
+          onChange={(e) => setProjectName(e.target.value)}
+        />
+        <button
+          className="primary"
+          disabled={!customerId || !projectName.trim() || action.busy}
+          onClick={() =>
+            action.run(async () => {
+              const q = await api<{ id: string }>('/quotations', {
+                method: 'POST',
+                body: JSON.stringify({ customerId, projectName }),
+              });
+              go(`/quotations/${q.id}`);
+            })
+          }
+        >
+          Create
+        </button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+      <ErrorText error={action.error} />
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Editor
+// ---------------------------------------------------------------------------
+
+type Header = {
+  contactId: string;
+  projectName: string;
+  projectReference: string;
+  customerReference: string;
+  quoteDate: string;
+  validityDays: string;
+  incoterms: string;
+  paymentTerms: string;
+  deliveryTerms: string;
+  warrantyTerms: string;
+  notes: string;
+  internalNotes: string;
+  contactEmail: string;
+  fx: string;
+};
+
+function headerOf(q: Quotation): Header {
+  return {
+    contactId: q.contact_id ?? '',
+    projectName: q.project_name,
+    projectReference: q.project_reference ?? '',
+    customerReference: q.customer_reference ?? '',
+    quoteDate: q.quote_date,
+    validityDays: String(q.validity_days),
+    incoterms: q.incoterms ?? '',
+    paymentTerms: q.payment_terms ?? '',
+    deliveryTerms: q.delivery_terms ?? '',
+    warrantyTerms: q.warranty_terms ?? '',
+    notes: q.notes ?? '',
+    internalNotes: q.internal_notes ?? '',
+    contactEmail: q.contact_email ?? '',
+    fx: Object.entries(q.fx_rates ?? {})
+      .map(([k, v]) => `${k} ${plain(v)}`)
+      .join(', '),
+  };
+}
+
+/** A number typed by the user, as the API expects it ("1,250.50" → "1250.50"). */
+const n = (v: string | null | undefined) =>
+  String(v ?? '')
+    .replace(/,/g, '')
+    .trim() || '0';
+const nul = (v: string) => (v.trim() ? v.trim() : null);
+
+function parseFx(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of text.split(',')) {
+    const m = part.trim().match(/^([A-Za-z]{3})\s*[:=]?\s*([\d.]+)$/);
+    if (m) out[m[1].toUpperCase()] = m[2];
+    else if (part.trim())
+      throw new Error(`Exchange rate "${part.trim()}" should look like "USD 3.685"`);
+  }
+  return out;
+}
+
+function optionsBody(options: Option[], canCost: boolean) {
+  return options.map((o) => ({
+    id: o.id,
+    name: o.name,
+    description: o.description || null,
+    priceBasis: o.price_basis,
+    discountPct: o.discount_pct.trim() || '0',
+    discountLabel: o.discount_label || null,
+    sections: o.sections.map((s) => ({
+      title: s.title,
+      description: s.description || null,
+      priceDisplay: s.price_display,
+      lines: s.lines.map((l) => ({
+        ...(l.id && !l.id.startsWith('new-') && { id: l.id }),
+        productId: l.product_id,
+        model: l.model || null,
+        description: l.description,
+        clientReference: l.client_reference || null,
+        quantity: n(l.quantity),
+        uom: l.uom || 'EA',
+        printMode: l.print_mode,
+        unitPriceOverride: l.unit_price_override?.trim() ? n(l.unit_price_override) : null,
+        ...(canCost && {
+          costMethod: l.cost_method ?? 'manual',
+          costPercent: l.cost_method === 'percent_of_cogs' ? n(l.cost_percent) : null,
+          unitCost: n(l.unit_cost),
+          costCurrency: (l.cost_currency || 'USD').toUpperCase(),
+          supplierDiscountPct: n(l.supplier_discount_pct),
+          shippingPct: n(l.shipping_pct),
+          marginPct: n(l.margin_pct),
+        }),
+      })),
+    })),
+  }));
+}
+
+const LINE_NUMBERS = [
+  'quantity',
+  'unit_price_override',
+  'cost_percent',
+  'unit_cost',
+  'supplier_discount_pct',
+  'shipping_pct',
+  'margin_pct',
+] as const;
+
+/** Editable copy of the options, with numbers in plain form ("20.0000" → "20"). */
+function editableCopy(options: Option[]): Option[] {
+  return options.map((o) => ({
+    ...o,
+    discount_pct: plain(o.discount_pct),
+    sections: o.sections.map((s) => ({
+      ...s,
+      lines: s.lines.map((l) => {
+        const out: Line = { ...l };
+        for (const k of LINE_NUMBERS)
+          if (out[k] !== null && out[k] !== undefined) out[k] = plain(out[k]);
+        return out;
+      }),
+    })),
+  }));
+}
+
+let tmp = 0;
+const newId = () => `new-${++tmp}`;
+
+export function QuotationPage({
+  id,
+  canManage,
+  canConvert,
+}: {
+  id: string;
+  canManage: boolean;
+  canConvert: boolean;
+}) {
+  const { data: q, error, setData } = useApi<Quotation>(`/quotations/${id}`);
+  const settings = useApi<Settings>('/sales/settings');
+  const customer = useApi<{ contacts: { id: string; name: string }[] }>(
+    q ? `/customers/${q.customer_id}` : null,
+  );
+  const products = useApi<Product[]>(canManage ? '/products?status=active' : null);
+  const [header, setHeader] = useState<Header | null>(null);
+  const [options, setOptions] = useState<Option[] | null>(null);
+  const [tab, setTab] = useState(0);
+  const [converting, setConverting] = useState(false);
+  const action = useAction();
+
+  useEffect(() => {
+    if (q) {
+      setHeader(headerOf(q));
+      setOptions(editableCopy(q.options));
+      setTab((t) => Math.min(t, q.options.length - 1));
+    }
+  }, [q]);
+
+  if (!q || !header || !options) return <ErrorText error={error} />;
+  const canCost = q.can_see_costs;
+  const canEdit = canManage && (q.status === 'draft' || q.status === 'approved');
+  const dirty =
+    JSON.stringify(header) !== JSON.stringify(headerOf(q)) ||
+    JSON.stringify(options) !== JSON.stringify(editableCopy(q.options));
+  const option = options[tab] ?? options[0];
+
+  const setOption = (patch: Partial<Option>) =>
+    setOptions(options.map((o, i) => (i === tab ? { ...o, ...patch } : o)));
+  const setSection = (si: number, patch: Partial<Section>) =>
+    setOption({ sections: option.sections.map((s, i) => (i === si ? { ...s, ...patch } : s)) });
+  const setLine = (si: number, li: number, patch: Partial<Line>) =>
+    setSection(si, {
+      lines: option.sections[si].lines.map((l, i) => (i === li ? { ...l, ...patch } : l)),
+    });
+  const addLine = (si: number, line: Partial<Line>) =>
+    setSection(si, {
+      lines: [
+        ...option.sections[si].lines,
+        {
+          id: newId(),
+          product_id: null,
+          model: '',
+          description: '',
+          client_reference: null,
+          quantity: '1',
+          uom: 'EA',
+          print_mode: 'show',
+          unit_price_override: null,
+          unit_price: '0',
+          line_total: '0',
+          ...(canCost && {
+            cost_method: 'manual' as const,
+            unit_cost: '0',
+            cost_currency: settings.data?.default_cost_currency ?? 'USD',
+            supplier_discount_pct: '0',
+            shipping_pct: settings.data?.default_shipping_pct ?? '20',
+            margin_pct: settings.data?.default_margin_pct ?? '52',
+          }),
+          ...line,
+        },
+      ],
+    });
+  const addProduct = async (si: number, productId: string) => {
+    const p = products.data?.find((x) => x.id === productId);
+    if (!p) return;
+    let cost: Partial<Line> = {};
+    if (canCost) {
+      if (p.kind === 'finished_good' || p.kind === 'assembly') {
+        const rolled = await api<{ unitCost: string | null; source: string }>(
+          `/products/${p.id}/cost`,
+        ).catch(() => null);
+        if (rolled?.source === 'bom' && rolled.unitCost)
+          cost = { unit_cost: rolled.unitCost, cost_currency: q.currency };
+      }
+      if (!cost.unit_cost)
+        cost = {
+          unit_cost: p.standard_cost ?? '0',
+          cost_currency: p.cost_currency,
+          supplier_discount_pct: p.supplier_discount_pct,
+        };
+    }
+    addLine(si, {
+      product_id: p.id,
+      model: p.sku,
+      description: p.description || p.name,
+      uom: p.uom,
+      ...cost,
+    });
+  };
+  const addWarranty = (si: number) => {
+    const years = Number(window.prompt('Additional warranty years', '1'));
+    if (!years) return;
+    addLine(si, {
+      model: 'Warranty extension',
+      description: `${years} year${years > 1 ? 's' : ''} additional warranty`,
+      cost_method: 'percent_of_cogs',
+      cost_percent: String(years * Number(settings.data?.warranty_cost_pct_per_year ?? 9)),
+      cost_currency: q.currency,
+      shipping_pct: '0',
+      margin_pct: settings.data?.warranty_margin_pct ?? '15',
+    });
+  };
+
+  const save = () =>
+    action.run(async () => {
+      const saved = await api<Quotation>(`/quotations/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          contactId: nul(header.contactId),
+          projectName: header.projectName,
+          projectReference: nul(header.projectReference),
+          customerReference: nul(header.customerReference),
+          quoteDate: header.quoteDate,
+          validityDays: Number(header.validityDays) || 30,
+          incoterms: nul(header.incoterms),
+          paymentTerms: nul(header.paymentTerms),
+          deliveryTerms: nul(header.deliveryTerms),
+          warrantyTerms: nul(header.warrantyTerms),
+          notes: nul(header.notes),
+          internalNotes: nul(header.internalNotes),
+          contactEmail: nul(header.contactEmail),
+          ...(canCost && { fxRates: parseFx(header.fx) }),
+          options: optionsBody(options, canCost),
+        }),
+      });
+      setData(saved);
+      return saved;
+    });
+  const act = (path: string, body: object = {}) =>
+    action.run(async () => {
+      if (dirty && canEdit) {
+        const saved = await save();
+        if (!saved) return;
+      }
+      setData(
+        await api<Quotation>(`/quotations/${id}/${path}`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      );
+    });
+  const pdf = (variant: 'customer' | 'internal', optionId?: string) =>
+    action.run(() =>
+      openPdf(`/quotations/${id}/pdf?variant=${variant}${optionId ? `&optionId=${optionId}` : ''}`),
+    );
+
+  const h = (k: keyof Header) => ({
+    value: header[k],
+    disabled: !canEdit,
+    onChange: (e: { target: { value: string } }) => setHeader({ ...header, [k]: e.target.value }),
+  });
+
+  return (
+    <section className="page quote">
+      <div className="toolbar">
+        <Link to="/quotations">← Quotations</Link>
+        {q.revisions.length > 1 && (
+          <span className="muted">
+            Revisions:{' '}
+            {q.revisions.map((r) => (
+              <a
+                key={r.id}
+                href={`#/quotations/${r.id}`}
+                className={r.id === q.id ? 'current' : ''}
+              >
+                {' '}
+                Rev {r.revision} ({r.status.replace('_', ' ')})
+              </a>
+            ))}
+          </span>
+        )}
+      </div>
+      <div className="toolbar sticky">
+        <h2>
+          {q.number}
+          {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
+        </h2>
+        <Status value={q.status} />
+        <span className="muted">
+          <Link to={`/customers/${q.customer_id}`}>{q.customer.name}</Link>
+          {q.opportunity_id && (
+            <>
+              {' · '}
+              <Link to={`/opportunities/${q.opportunity_id}`}>opportunity</Link>
+            </>
+          )}
+        </span>
+        <span className="grow" />
+        {canEdit && (
+          <button
+            onClick={save}
+            disabled={action.busy || !dirty}
+            className={dirty ? 'primary' : ''}
+          >
+            {dirty ? 'Save & recalculate' : 'Saved'}
+          </button>
+        )}
+        {canManage && q.status === 'draft' && (
+          <button className="primary" onClick={() => act('submit')} disabled={action.busy}>
+            Submit for approval
+          </button>
+        )}
+        {canManage && q.status === 'pending_approval' && (
+          <button onClick={() => act('withdraw')} disabled={action.busy}>
+            Withdraw
+          </button>
+        )}
+        <button onClick={() => pdf('customer')} disabled={action.busy}>
+          PDF
+        </button>
+        {canCost && (
+          <button onClick={() => pdf('internal')} disabled={action.busy}>
+            Costing sheet
+          </button>
+        )}
+        {canManage && q.status === 'approved' && (
+          <button className="primary" onClick={() => act('send')} disabled={action.busy || dirty}>
+            Mark as sent
+          </button>
+        )}
+        {canConvert && ['approved', 'sent'].includes(q.status) && (
+          <button
+            className="primary"
+            onClick={() => setConverting(true)}
+            disabled={action.busy || dirty}
+          >
+            Convert to sales order
+          </button>
+        )}
+        {canManage && ['approved', 'sent', 'rejected', 'declined'].includes(q.status) && (
+          <button
+            onClick={() => {
+              const reason = window.prompt('Reason for the new revision (optional)');
+              if (reason !== null) void act('revise', { reason: reason || null });
+            }}
+            disabled={action.busy}
+          >
+            New revision
+          </button>
+        )}
+        {canManage && q.status === 'sent' && (
+          <button
+            onClick={() => {
+              const reason = window.prompt('Why did the customer decline?');
+              if (reason) void act('decline', { reason });
+            }}
+          >
+            Declined
+          </button>
+        )}
+      </div>
+      <ErrorText error={action.error} />
+      {q.warnings.map((w) => (
+        <p key={w} className="warning">
+          {w}
+        </p>
+      ))}
+      {q.status === 'approved' && canEdit && (
+        <p className="muted">
+          Approved. Changing prices, quantities, descriptions, terms or costs sends it back to draft
+          for re-approval; internal notes do not.
+        </p>
+      )}
+      {q.sales_order && (
+        <p>
+          Converted to sales order{' '}
+          <Link to={`/sales-orders/${q.sales_order.id}`}>{q.sales_order.number}</Link>.
+        </p>
+      )}
+      {converting && (
+        <Convert
+          quotation={q}
+          onCancel={() => setConverting(false)}
+          onDone={(soId) => go(`/sales-orders/${soId}`)}
+        />
+      )}
+
+      {q.approval && (
+        <Card title="Approval">
+          <ol className="steps">
+            {q.approval.steps.map((s, i) => (
+              <li key={i} className={`step-${s.status}`}>
+                <strong>{s.name}</strong> <Status value={s.status} />
+                <span className="muted">
+                  {' '}
+                  {s.acted_by_name
+                    ? `${s.acted_by_name}, ${date(s.acted_at)}`
+                    : (s.approver_user_name ?? s.approver_role_name ?? '')}
+                </span>
+                {s.comment && <div className="comment">“{s.comment}”</div>}
+              </li>
+            ))}
+          </ol>
+          {q.approval_amount && (
+            <p className="muted">
+              Approval amount (highest option before VAT): {money(q.approval_amount, q.currency)}
+            </p>
+          )}
+        </Card>
+      )}
+
+      <Card title="Customer and terms">
+        <div className="grid">
+          <Field label="Attention">
+            <select {...h('contactId')}>
+              <option value="">–</option>
+              {customer.data?.contacts.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Project name" wide>
+            <input {...h('projectName')} />
+          </Field>
+          <Field label="Project ID">
+            <input {...h('projectReference')} />
+          </Field>
+          <Field label="Customer reference">
+            <input {...h('customerReference')} />
+          </Field>
+          <Field label="Date">
+            <input type="date" {...h('quoteDate')} />
+          </Field>
+          <Field label={`Validity (days) · until ${date(q.valid_until)}`}>
+            <input {...h('validityDays')} inputMode="numeric" />
+          </Field>
+          <Field label="Incoterms" wide>
+            <input {...h('incoterms')} />
+          </Field>
+          <Field label="Payment" wide>
+            <input {...h('paymentTerms')} />
+          </Field>
+          <Field label="Delivery" wide>
+            <input {...h('deliveryTerms')} />
+          </Field>
+          <Field label="Warranty" wide>
+            <input {...h('warrantyTerms')} />
+          </Field>
+          <Field label="Notes printed on the quotation (scope, exclusions)" wide>
+            <textarea rows={3} {...h('notes')} />
+          </Field>
+          <Field label="Your contact email">
+            <input {...h('contactEmail')} />
+          </Field>
+          {canCost && (
+            <Field label={`Exchange rates to ${q.currency}`}>
+              <input {...h('fx')} placeholder="USD 3.685, EUR 4.02" />
+            </Field>
+          )}
+          <Field label="Internal notes (never printed)" wide>
+            <textarea
+              rows={2}
+              value={header.internalNotes}
+              disabled={!canManage || !['draft', 'approved'].includes(q.status)}
+              onChange={(e) => setHeader({ ...header, internalNotes: e.target.value })}
+            />
+          </Field>
+        </div>
+      </Card>
+
+      <div className="tabs">
+        {options.map((o, i) => (
+          <button key={o.id} className={i === tab ? 'active' : ''} onClick={() => setTab(i)}>
+            {o.name}
+            <span className="muted"> {money(o.grand_total)}</span>
+          </button>
+        ))}
+        {canEdit && (
+          <button
+            onClick={() => {
+              const copy = structuredClone(option);
+              copy.id = crypto.randomUUID();
+              copy.name = `Option ${options.length + 1}`;
+              copy.sections.forEach((s) => s.lines.forEach((l) => (l.id = newId())));
+              setOptions([...options, copy]);
+              setTab(options.length);
+            }}
+          >
+            + Copy as new option
+          </button>
+        )}
+      </div>
+
+      <Card>
+        <div className="grid">
+          <Field label="Option name">
+            <input
+              value={option.name}
+              disabled={!canEdit}
+              onChange={(e) => setOption({ name: e.target.value })}
+            />
+          </Field>
+          <Field label="Option description" wide>
+            <input
+              value={option.description ?? ''}
+              disabled={!canEdit}
+              onChange={(e) => setOption({ description: e.target.value })}
+            />
+          </Field>
+          <Field label="Price basis">
+            <select
+              value={option.price_basis}
+              disabled={!canEdit}
+              onChange={(e) => setOption({ price_basis: e.target.value as Option['price_basis'] })}
+            >
+              <option value="delivered">Including shipping & customs</option>
+              <option value="ex_works">Ex works</option>
+            </select>
+          </Field>
+          <Field label="Project discount %">
+            <input
+              value={option.discount_pct}
+              disabled={!canEdit}
+              onChange={(e) => setOption({ discount_pct: e.target.value })}
+              inputMode="decimal"
+            />
+          </Field>
+          <Field label="Discount wording on the quotation" wide>
+            <input
+              value={option.discount_label ?? ''}
+              disabled={!canEdit}
+              placeholder="Special project discount 10%"
+              onChange={(e) => setOption({ discount_label: e.target.value })}
+            />
+          </Field>
+        </div>
+        {canEdit && options.length > 1 && (
+          <button
+            className="link"
+            onClick={() => {
+              if (!window.confirm(`Remove ${option.name}?`)) return;
+              setOptions(options.filter((_, i) => i !== tab));
+              setTab(0);
+            }}
+          >
+            Remove this option
+          </button>
+        )}
+      </Card>
+
+      {option.sections.map((s, si) => (
+        <Card
+          key={si}
+          title={
+            canEdit ? (
+              <input
+                className="title"
+                value={s.title}
+                onChange={(e) => setSection(si, { title: e.target.value })}
+              />
+            ) : (
+              s.title
+            )
+          }
+          actions={
+            <>
+              <select
+                value={s.price_display}
+                disabled={!canEdit}
+                onChange={(e) =>
+                  setSection(si, { price_display: e.target.value as Section['price_display'] })
+                }
+              >
+                <option value="lump_sum">One price for the section</option>
+                <option value="itemized">Price per line</option>
+              </select>
+              <strong>{money(s.total)}</strong>
+            </>
+          }
+        >
+          <textarea
+            className="section-desc"
+            rows={2}
+            placeholder="Configuration text printed under the heading"
+            value={s.description ?? ''}
+            disabled={!canEdit}
+            onChange={(e) => setSection(si, { description: e.target.value })}
+          />
+          <div className="scroll">
+            <table className="lines">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Description</th>
+                  <th className="num">Qty</th>
+                  <th>Print</th>
+                  {canCost && (
+                    <>
+                      <th className="num">Unit cost</th>
+                      <th>Cur</th>
+                      <th className="num">Supp. disc %</th>
+                      <th className="num">Ship &amp; duty %</th>
+                      <th className="num">Margin %</th>
+                      <th className="num">Cost (AED)</th>
+                    </>
+                  )}
+                  <th className="num">Price override</th>
+                  <th className="num">Unit price</th>
+                  <th className="num">Total</th>
+                  {canEdit && <th />}
+                </tr>
+              </thead>
+              <tbody>
+                {s.lines.map((l, li) => {
+                  const set = (patch: Partial<Line>) => setLine(si, li, patch);
+                  const ro = !canEdit;
+                  return (
+                    <tr key={l.id} className={l.print_mode === 'hidden' ? 'hidden-line' : ''}>
+                      <td>
+                        <input
+                          value={l.model ?? ''}
+                          disabled={ro}
+                          onChange={(e) => set({ model: e.target.value })}
+                        />
+                      </td>
+                      <td className="desc">
+                        <textarea
+                          rows={2}
+                          value={l.description}
+                          disabled={ro}
+                          onChange={(e) => set({ description: e.target.value })}
+                        />
+                      </td>
+                      <td className="num">
+                        <input
+                          className="n"
+                          value={l.quantity}
+                          disabled={ro}
+                          onChange={(e) => set({ quantity: e.target.value })}
+                        />
+                        <div className="muted">{l.uom}</div>
+                      </td>
+                      <td>
+                        <select
+                          value={l.print_mode}
+                          disabled={ro}
+                          onChange={(e) =>
+                            set({ print_mode: e.target.value as Line['print_mode'] })
+                          }
+                        >
+                          <option value="show">Show</option>
+                          <option value="hidden">Hide</option>
+                        </select>
+                      </td>
+                      {canCost && (
+                        <>
+                          <td className="num">
+                            {l.cost_method === 'percent_of_cogs' ? (
+                              <>
+                                <input
+                                  className="n"
+                                  value={l.cost_percent ?? ''}
+                                  disabled={ro}
+                                  onChange={(e) => set({ cost_percent: e.target.value })}
+                                />
+                                <div className="muted">% of COGS</div>
+                              </>
+                            ) : (
+                              <input
+                                className="n"
+                                value={l.unit_cost ?? ''}
+                                disabled={ro}
+                                onChange={(e) => set({ unit_cost: e.target.value })}
+                              />
+                            )}
+                          </td>
+                          <td>
+                            <input
+                              className="cur"
+                              value={l.cost_currency ?? ''}
+                              disabled={ro || l.cost_method === 'percent_of_cogs'}
+                              onChange={(e) => set({ cost_currency: e.target.value.toUpperCase() })}
+                            />
+                          </td>
+                          <td className="num">
+                            <input
+                              className="n"
+                              value={l.supplier_discount_pct ?? ''}
+                              disabled={ro}
+                              onChange={(e) => set({ supplier_discount_pct: e.target.value })}
+                            />
+                          </td>
+                          <td className="num">
+                            <input
+                              className="n"
+                              value={l.shipping_pct ?? ''}
+                              disabled={ro}
+                              onChange={(e) => set({ shipping_pct: e.target.value })}
+                            />
+                          </td>
+                          <td className="num">
+                            <input
+                              className="n"
+                              value={l.margin_pct ?? ''}
+                              disabled={ro}
+                              onChange={(e) => set({ margin_pct: e.target.value })}
+                            />
+                          </td>
+                          <td className="num muted">{money(l.line_cost)}</td>
+                        </>
+                      )}
+                      <td className="num">
+                        <input
+                          className="n"
+                          value={l.unit_price_override ?? ''}
+                          placeholder="auto"
+                          disabled={ro}
+                          onChange={(e) => set({ unit_price_override: e.target.value || null })}
+                        />
+                      </td>
+                      <td className="num">{money(l.unit_price)}</td>
+                      <td className="num">
+                        <strong>{money(l.line_total)}</strong>
+                        {canCost && Number(l.line_total) > 0 && l.line_cost && (
+                          <div className="muted">
+                            {pct(
+                              ((Number(l.line_total) - Number(l.line_cost)) /
+                                Number(l.line_total)) *
+                                100,
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td className="actions">
+                          <button
+                            aria-label="Remove line"
+                            onClick={() =>
+                              setSection(si, { lines: s.lines.filter((_, j) => j !== li) })
+                            }
+                          >
+                            ✕
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {canEdit && (
+            <div className="buttons">
+              <select value="" onChange={(e) => void addProduct(si, e.target.value)}>
+                <option value="">+ Add product…</option>
+                {products.data?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.sku} · {p.name}
+                  </option>
+                ))}
+              </select>
+              <button onClick={() => addLine(si, {})}>+ Free-text line</button>
+              {canCost && <button onClick={() => addWarranty(si)}>+ Warranty extension</button>}
+              <span className="grow" />
+              <button
+                className="link"
+                onClick={() =>
+                  setOption({
+                    sections: [
+                      ...option.sections,
+                      {
+                        id: newId(),
+                        title: 'New section',
+                        description: '',
+                        price_display: 'lump_sum',
+                        total: '0',
+                        lines: [],
+                      },
+                    ],
+                  })
+                }
+              >
+                + Section
+              </button>
+              {option.sections.length > 1 && (
+                <button
+                  className="link"
+                  onClick={() =>
+                    setOption({ sections: option.sections.filter((_, j) => j !== si) })
+                  }
+                >
+                  Remove section
+                </button>
+              )}
+            </div>
+          )}
+        </Card>
+      ))}
+
+      <Card title={`${option.name} totals${dirty ? ' (save to recalculate)' : ''}`}>
+        <div className="totals">
+          <dl>
+            <dt>Total</dt>
+            <dd>{money(option.subtotal, q.currency)}</dd>
+            {Number(option.discount_amount) > 0 && (
+              <>
+                <dt>
+                  {option.discount_label || `Project discount ${plain(option.discount_pct)}%`}
+                </dt>
+                <dd>– {money(option.discount_amount)}</dd>
+                <dt>After discount</dt>
+                <dd>{money(option.net_total)}</dd>
+              </>
+            )}
+            <dt>VAT {plain(q.vat_rate)}%</dt>
+            <dd>{money(option.vat_amount)}</dd>
+            <dt>
+              <strong>Total including VAT</strong>
+            </dt>
+            <dd>
+              <strong>{money(option.grand_total, q.currency)}</strong>
+            </dd>
+          </dl>
+          {canCost && (
+            <dl className="internal">
+              <dt>COGS ex works</dt>
+              <dd>{money(option.cost_ex_works)}</dd>
+              <dt>Shipping & customs estimate</dt>
+              <dd>
+                {money(Number(option.cost_delivered ?? 0) - Number(option.cost_ex_works ?? 0))}
+              </dd>
+              <dt>COGS incl. shipping</dt>
+              <dd>{money(option.cost_delivered)}</dd>
+              <dt>Price ex works</dt>
+              <dd>{money(option.price_ex_works)}</dd>
+              <dt>Profit after discount</dt>
+              <dd>
+                {money(
+                  Number(option.net_total) -
+                    Number(
+                      option.price_basis === 'delivered'
+                        ? option.cost_delivered
+                        : option.cost_ex_works,
+                    ),
+                )}
+              </dd>
+              <dt>
+                <strong>Margin after discount</strong>
+              </dt>
+              <dd>
+                <strong>{pct(option.margin_pct)}</strong>
+              </dd>
+            </dl>
+          )}
+        </div>
+        <button onClick={() => pdf('customer', option.id)} disabled={action.busy}>
+          PDF of {option.name} only
+        </button>
+      </Card>
+    </section>
+  );
+}
+
+function Convert({
+  quotation,
+  onCancel,
+  onDone,
+}: {
+  quotation: Quotation;
+  onCancel: () => void;
+  onDone: (id: string) => void;
+}) {
+  const [optionId, setOptionId] = useState(quotation.options[0]?.id ?? '');
+  const [po, setPo] = useState('');
+  const [poDate, setPoDate] = useState('');
+  const [delivery, setDelivery] = useState('');
+  const action = useAction();
+  return (
+    <Card title="Convert to sales order">
+      <div className="grid">
+        <Field label="Option the customer accepted">
+          <select value={optionId} onChange={(e) => setOptionId(e.target.value)}>
+            {quotation.options.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name} · {money(o.grand_total, quotation.currency)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Customer PO number">
+          <input value={po} onChange={(e) => setPo(e.target.value)} />
+        </Field>
+        <Field label="PO date">
+          <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} />
+        </Field>
+        <Field label="Requested delivery">
+          <input type="date" value={delivery} onChange={(e) => setDelivery(e.target.value)} />
+        </Field>
+      </div>
+      <ErrorText error={action.error} />
+      <div className="buttons">
+        <button
+          className="primary"
+          disabled={action.busy || !optionId}
+          onClick={() =>
+            action.run(async () => {
+              const so = await api<{ id: string }>(`/quotations/${quotation.id}/convert`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  optionId,
+                  customerPoNumber: po || null,
+                  customerPoDate: poDate || null,
+                  requestedDelivery: delivery || null,
+                }),
+              });
+              onDone(so.id);
+            })
+          }
+        >
+          Create sales order
+        </button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </Card>
+  );
+}

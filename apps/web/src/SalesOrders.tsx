@@ -1,0 +1,369 @@
+import { useState } from 'react';
+import { api } from './api';
+import {
+  Card,
+  date,
+  ErrorText,
+  Field,
+  go,
+  Link,
+  money,
+  num,
+  pct,
+  Status,
+  useAction,
+  useApi,
+} from './ui';
+
+interface OrderRow {
+  id: string;
+  number: string;
+  status: string;
+  customer_name: string;
+  project_name: string;
+  quotation_number: string;
+  quotation_revision: number;
+  customer_po_number: string | null;
+  order_date: string;
+  grand_total: string;
+  currency: string;
+}
+interface Order extends OrderRow {
+  customer_id: string;
+  quotation_id: string;
+  opportunity_id: string | null;
+  contact_name: string | null;
+  option_name: string | null;
+  project_reference: string | null;
+  customer_po_date: string | null;
+  requested_delivery: string | null;
+  incoterms: string | null;
+  payment_terms: string | null;
+  delivery_terms: string | null;
+  warranty_terms: string | null;
+  subtotal: string;
+  discount_amount: string;
+  net_total: string;
+  vat_rate: string;
+  vat_amount: string;
+  cost_total?: string;
+  margin_pct?: string;
+  notes: string | null;
+  lines: {
+    id: string;
+    line_no: number;
+    section_title: string | null;
+    model: string | null;
+    description: string;
+    quantity: string;
+    uom: string;
+    unit_price: string;
+    line_total: string;
+    unit_cost?: string;
+    line_cost?: string;
+  }[];
+}
+
+const NEXT: Record<string, { status: string; label: string }[]> = {
+  confirmed: [
+    { status: 'in_progress', label: 'Start work' },
+    { status: 'cancelled', label: 'Cancel order' },
+  ],
+  in_progress: [
+    { status: 'completed', label: 'Mark completed' },
+    { status: 'cancelled', label: 'Cancel order' },
+  ],
+};
+
+export function SalesOrderList() {
+  const [status, setStatus] = useState('');
+  const { data, error } = useApi<OrderRow[]>(`/sales-orders${status ? `?status=${status}` : ''}`);
+  return (
+    <section>
+      <div className="toolbar">
+        <h2>Sales orders</h2>
+        <select value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All</option>
+          {['confirmed', 'in_progress', 'completed', 'cancelled'].map((s) => (
+            <option key={s} value={s}>
+              {s.replace('_', ' ')}
+            </option>
+          ))}
+        </select>
+      </div>
+      <ErrorText error={error} />
+      <table>
+        <thead>
+          <tr>
+            <th>Number</th>
+            <th>Customer / project</th>
+            <th>Customer PO</th>
+            <th>Date</th>
+            <th>Status</th>
+            <th className="num">Total incl. VAT</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data?.map((o) => (
+            <tr key={o.id} className="click" onClick={() => go(`/sales-orders/${o.id}`)}>
+              <td>
+                <strong>{o.number}</strong>
+                <div className="muted">
+                  from {o.quotation_number}
+                  {o.quotation_revision > 0 && ` Rev ${o.quotation_revision}`}
+                </div>
+              </td>
+              <td>
+                {o.customer_name}
+                <div className="muted">{o.project_name}</div>
+              </td>
+              <td>{o.customer_po_number ?? '–'}</td>
+              <td>{date(o.order_date)}</td>
+              <td>
+                <Status value={o.status} />
+              </td>
+              <td className="num">{money(o.grand_total, o.currency)}</td>
+            </tr>
+          ))}
+          {data?.length === 0 && (
+            <tr>
+              <td colSpan={6} className="muted">
+                No sales orders yet. Convert an approved quotation to create one.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+export function SalesOrderPage({ id, canManage }: { id: string; canManage: boolean }) {
+  const { data: o, error, setData } = useApi<Order>(`/sales-orders/${id}`);
+  const [editing, setEditing] = useState(false);
+  const action = useAction();
+  if (!o) return <ErrorText error={error} />;
+  const patch = (body: object) =>
+    action.run(async () => {
+      setData(
+        await api<Order>(`/sales-orders/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+      );
+      setEditing(false);
+    });
+  const canCost = o.cost_total !== undefined;
+  let section: string | null = null;
+  return (
+    <section className="page">
+      <div className="toolbar">
+        <Link to="/sales-orders">← Sales orders</Link>
+      </div>
+      <div className="toolbar">
+        <h2>{o.number}</h2>
+        <Status value={o.status} />
+        <span className="grow" />
+        {canManage &&
+          NEXT[o.status]?.map((n) => (
+            <button
+              key={n.status}
+              className={n.status === 'cancelled' ? '' : 'primary'}
+              disabled={action.busy}
+              onClick={() => {
+                if (
+                  n.status === 'cancelled' &&
+                  !window.confirm(
+                    'Cancel this order? The quotation becomes available to convert again.',
+                  )
+                )
+                  return;
+                void patch({ status: n.status });
+              }}
+            >
+              {n.label}
+            </button>
+          ))}
+        {canManage && !editing && o.status !== 'cancelled' && o.status !== 'completed' && (
+          <button onClick={() => setEditing(true)}>Edit PO details</button>
+        )}
+      </div>
+      <ErrorText error={action.error} />
+      {editing ? (
+        <PoForm order={o} busy={action.busy} onSave={patch} onCancel={() => setEditing(false)} />
+      ) : (
+        <Card>
+          <dl className="facts">
+            <dt>Customer</dt>
+            <dd>
+              <Link to={`/customers/${o.customer_id}`}>{o.customer_name}</Link>
+              {o.contact_name && ` · ${o.contact_name}`}
+            </dd>
+            <dt>Project</dt>
+            <dd>
+              {o.project_name}
+              {o.project_reference && <span className="muted"> · {o.project_reference}</span>}
+            </dd>
+            <dt>Quotation</dt>
+            <dd>
+              <Link to={`/quotations/${o.quotation_id}`}>
+                {o.quotation_number}
+                {o.quotation_revision > 0 && ` Rev ${o.quotation_revision}`}
+              </Link>
+              {o.option_name && ` · ${o.option_name}`}
+            </dd>
+            <dt>Customer PO</dt>
+            <dd>
+              {o.customer_po_number ?? '–'}
+              {o.customer_po_date && ` of ${date(o.customer_po_date)}`}
+            </dd>
+            <dt>Order date</dt>
+            <dd>{date(o.order_date)}</dd>
+            <dt>Requested delivery</dt>
+            <dd>{date(o.requested_delivery)}</dd>
+            <dt>Incoterms</dt>
+            <dd>{o.incoterms ?? '–'}</dd>
+            <dt>Payment</dt>
+            <dd>{o.payment_terms ?? '–'}</dd>
+            <dt>Delivery</dt>
+            <dd>{o.delivery_terms ?? '–'}</dd>
+            <dt>Warranty</dt>
+            <dd>{o.warranty_terms ?? '–'}</dd>
+          </dl>
+          {o.notes && <p className="pre">{o.notes}</p>}
+        </Card>
+      )}
+      <Card title="Lines">
+        <p className="muted small">
+          All lines are copied from the quotation, including the ones not printed for the customer
+          (spare parts, consumables), so that procurement and the project see the full scope.
+        </p>
+        <div className="scroll">
+          <table className="lines">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Model</th>
+                <th>Description</th>
+                <th className="num">Qty</th>
+                <th className="num">Unit price</th>
+                <th className="num">Total</th>
+                {canCost && <th className="num">Cost</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {o.lines.flatMap((l) => {
+                const rows = [];
+                if (l.section_title !== section) {
+                  section = l.section_title;
+                  rows.push(
+                    <tr key={`s-${l.id}`} className="section-row">
+                      <td colSpan={canCost ? 7 : 6}>{section}</td>
+                    </tr>,
+                  );
+                }
+                rows.push(
+                  <tr key={l.id}>
+                    <td>{l.line_no}</td>
+                    <td>{l.model}</td>
+                    <td className="pre">{l.description}</td>
+                    <td className="num">
+                      {num(l.quantity)} {l.uom}
+                    </td>
+                    <td className="num">{money(l.unit_price)}</td>
+                    <td className="num">{money(l.line_total)}</td>
+                    {canCost && <td className="num muted">{money(l.line_cost)}</td>}
+                  </tr>,
+                );
+                return rows;
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="totals">
+          <dl>
+            <dt>Total</dt>
+            <dd>{money(o.subtotal, o.currency)}</dd>
+            {Number(o.discount_amount) > 0 && (
+              <>
+                <dt>Discount</dt>
+                <dd>– {money(o.discount_amount)}</dd>
+                <dt>After discount</dt>
+                <dd>{money(o.net_total)}</dd>
+              </>
+            )}
+            <dt>VAT {Number(o.vat_rate)}%</dt>
+            <dd>{money(o.vat_amount)}</dd>
+            <dt>
+              <strong>Total including VAT</strong>
+            </dt>
+            <dd>
+              <strong>{money(o.grand_total, o.currency)}</strong>
+            </dd>
+          </dl>
+          {canCost && (
+            <dl className="internal">
+              <dt>Cost</dt>
+              <dd>{money(o.cost_total)}</dd>
+              <dt>Margin</dt>
+              <dd>{pct(o.margin_pct)}</dd>
+            </dl>
+          )}
+        </div>
+      </Card>
+    </section>
+  );
+}
+
+function PoForm({
+  order,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  order: Order;
+  busy: boolean;
+  onSave: (body: object) => void;
+  onCancel: () => void;
+}) {
+  const [f, setF] = useState({
+    customerPoNumber: order.customer_po_number ?? '',
+    customerPoDate: order.customer_po_date ?? '',
+    requestedDelivery: order.requested_delivery ?? '',
+    notes: order.notes ?? '',
+  });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) =>
+    setF({ ...f, [k]: e.target.value });
+  return (
+    <Card title="Purchase order details">
+      <div className="grid">
+        <Field label="Customer PO number">
+          <input value={f.customerPoNumber} onChange={set('customerPoNumber')} />
+        </Field>
+        <Field label="PO date">
+          <input type="date" value={f.customerPoDate} onChange={set('customerPoDate')} />
+        </Field>
+        <Field label="Requested delivery">
+          <input type="date" value={f.requestedDelivery} onChange={set('requestedDelivery')} />
+        </Field>
+        <Field label="Notes" wide>
+          <textarea rows={3} value={f.notes} onChange={set('notes')} />
+        </Field>
+      </div>
+      <div className="buttons">
+        <button
+          className="primary"
+          disabled={busy}
+          onClick={() =>
+            onSave({
+              customerPoNumber: f.customerPoNumber || null,
+              customerPoDate: f.customerPoDate || null,
+              requestedDelivery: f.requestedDelivery || null,
+              notes: f.notes || null,
+            })
+          }
+        >
+          Save
+        </button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </Card>
+  );
+}
