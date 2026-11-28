@@ -1,0 +1,1251 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  OnModuleInit,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import Decimal from 'decimal.js';
+import type { Kysely, Selectable } from 'kysely';
+import { DATABASE, Database } from '../../database/database';
+import type {
+  DB,
+  QuotationLinesTable,
+  QuotationOptionsTable,
+  QuotationSectionsTable,
+  QuotationStatus,
+  QuotationsTable,
+} from '../../database/schema';
+import type { RequestContext } from '../../common/auth-context';
+import { isUuid, likePattern } from '../../common/columns';
+import { ApprovalsService } from '../approvals/approvals.service';
+import { canonicalJson } from '../approvals/material-hash';
+import { AuditService } from '../audit/audit.service';
+import { CrmService } from '../crm/crm.service';
+import { DocumentsService } from '../documents/documents.service';
+import { SequencesService } from '../organization/sequences.service';
+import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+import { costOption, CostingError } from './costing';
+import { PdfData, renderQuotationPdf } from './quotation-pdf';
+
+export type Quotation = Selectable<QuotationsTable>;
+type OptionRow = Selectable<QuotationOptionsTable>;
+type SectionRow = Selectable<QuotationSectionsTable>;
+type LineRow = Selectable<QuotationLinesTable>;
+
+export interface LineInput {
+  id?: string;
+  productId?: string | null;
+  model?: string | null;
+  description: string;
+  clientReference?: string | null;
+  quantity: string;
+  uom?: string;
+  printMode?: 'show' | 'hidden';
+  costMethod?: 'manual' | 'percent_of_cogs';
+  costPercent?: string | null;
+  unitCost?: string;
+  costCurrency?: string;
+  supplierDiscountPct?: string;
+  shippingPct?: string;
+  marginPct?: string;
+  unitPriceOverride?: string | null;
+}
+export interface SectionInput {
+  title: string;
+  description?: string | null;
+  priceDisplay?: 'lump_sum' | 'itemized';
+  lines: LineInput[];
+}
+export interface OptionInput {
+  id?: string;
+  name: string;
+  description?: string | null;
+  priceBasis?: 'delivered' | 'ex_works';
+  discountPct?: string;
+  discountLabel?: string | null;
+  sections: SectionInput[];
+}
+export interface QuotationInput {
+  customerId?: string;
+  contactId?: string | null;
+  opportunityId?: string | null;
+  projectName?: string;
+  projectReference?: string | null;
+  customerReference?: string | null;
+  quoteDate?: string;
+  validityDays?: number;
+  fxRates?: Record<string, string>;
+  incoterms?: string | null;
+  paymentTerms?: string | null;
+  deliveryTerms?: string | null;
+  warrantyTerms?: string | null;
+  notes?: string | null;
+  internalNotes?: string | null;
+  contactEmail?: string | null;
+  salespersonId?: string | null;
+  options?: OptionInput[];
+}
+
+const COSTING = 'sales.quotations.costing';
+const EDITABLE: QuotationStatus[] = ['draft', 'approved'];
+
+/** Line fields only users with the costing permission may see or change. */
+const LINE_COST_FIELDS = [
+  'cost_method',
+  'cost_percent',
+  'unit_cost',
+  'cost_currency',
+  'supplier_discount_pct',
+  'shipping_pct',
+  'margin_pct',
+  'unit_cost_ex_works',
+  'unit_cost_delivered',
+  'line_cost',
+] as const;
+const OPTION_COST_FIELDS = [
+  'cost_ex_works',
+  'cost_delivered',
+  'price_ex_works',
+  'margin_pct',
+] as const;
+
+const n = (v: string | null | undefined) =>
+  v === null || v === undefined ? null : new Decimal(v).toString();
+
+function addDays(isoDate: string, days: number) {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Quotations: options → sections → lines, costed by the costing engine on
+ * every save, approved through the approval engine, printed to PDF, revised
+ * and converted to sales orders.
+ *
+ * Status flow
+ *   draft ──submit──► pending_approval ──approved──► approved ──send──► sent
+ *     ▲                    │ returned / withdrawn        │                 │
+ *     └────────────────────┘                             │ convert         │ convert / decline
+ *   rejected (revise)            approved and edited ────┘► draft         ▼
+ *                                                                     accepted / declined
+ *
+ * Re-approval: every material change (prices, quantities, descriptions,
+ * terms, discount, VAT, customer, costs) to an approved quotation sends it
+ * back to draft. Sending and converting check the approval again with the
+ * engine, so an approval only ever covers the exact figures that were
+ * approved. A sent quotation is frozen; changing it means a new revision.
+ */
+@Injectable()
+export class QuotationsService implements OnModuleInit {
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly audit: AuditService,
+    private readonly approvals: ApprovalsService,
+    private readonly sequences: SequencesService,
+    private readonly settings: SalesSettingsService,
+    private readonly crm: CrmService,
+    private readonly documents: DocumentsService,
+  ) {}
+
+  onModuleInit() {
+    this.approvals.onOutcome('quotation', async (trx, ctx, outcome) => {
+      // Requests from the generic endpoint may carry non-UUID ids.
+      if (!isUuid(outcome.documentId)) return;
+      const q = await trx
+        .selectFrom('quotations')
+        .select(['id', 'status', 'approval_round'])
+        .where('id', '=', outcome.documentId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!q || q.status !== 'pending_approval' || q.approval_round !== outcome.revision) return;
+      const status: QuotationStatus =
+        outcome.status === 'approved'
+          ? 'approved'
+          : outcome.status === 'rejected'
+            ? 'rejected'
+            : 'draft';
+      await trx
+        .updateTable('quotations')
+        .set({ status, updated_at: new Date() })
+        .where('id', '=', q.id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: `quotation.${outcome.status}`,
+        entityType: 'quotation',
+        entityId: q.id,
+        before: { status: q.status },
+        after: { status, comment: outcome.comment },
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Read
+  // -------------------------------------------------------------------------
+
+  async list(
+    ctx: RequestContext,
+    f: {
+      status?: string;
+      customerId?: string;
+      opportunityId?: string;
+      search?: string;
+      all?: boolean;
+    },
+  ) {
+    let q = this.db
+      .selectFrom('quotations as q')
+      .innerJoin('customers as c', 'c.id', 'q.customer_id')
+      .leftJoin('users as u', 'u.id', 'q.salesperson_id')
+      .selectAll('q')
+      .select(['c.name as customer_name', 'u.display_name as salesperson_name'])
+      .select((eb) => [
+        eb
+          .selectFrom('quotation_options as o')
+          .select((x) => x.fn.max('o.grand_total').as('m'))
+          .whereRef('o.quotation_id', '=', 'q.id')
+          .as('max_grand_total'),
+        eb
+          .selectFrom('quotation_options as o')
+          .select((x) => x.fn.min('o.margin_pct').as('m'))
+          .whereRef('o.quotation_id', '=', 'q.id')
+          .as('min_margin_pct'),
+        eb
+          .selectFrom('quotation_options as o')
+          .select((x) => x.fn.countAll<string>().as('c'))
+          .whereRef('o.quotation_id', '=', 'q.id')
+          .as('option_count'),
+      ])
+      .where('q.company_id', '=', ctx.companyId!)
+      .orderBy('q.created_at', 'desc')
+      .limit(500);
+    if (!f.all) q = q.where('q.status', 'not in', ['superseded']);
+    if (f.status) q = q.where('q.status', '=', f.status as QuotationStatus);
+    if (f.customerId) q = q.where('q.customer_id', '=', f.customerId);
+    if (f.opportunityId) q = q.where('q.opportunity_id', '=', f.opportunityId);
+    if (f.search) {
+      const like = likePattern(f.search);
+      q = q.where((eb) =>
+        eb.or([
+          eb('q.number', 'ilike', like),
+          eb('q.project_name', 'ilike', like),
+          eb('c.name', 'ilike', like),
+          eb('q.project_reference', 'ilike', like),
+        ]),
+      );
+    }
+    const rows = await q.execute();
+    const canCost = this.canCost(ctx);
+    return rows.map((r) => {
+      const out: Record<string, unknown> = { ...r };
+      delete out.fx_rates;
+      if (!canCost) delete out.min_margin_pct;
+      return out;
+    });
+  }
+
+  async get(ctx: RequestContext, id: string) {
+    const q = await this.load(this.db, ctx.companyId!, id);
+    const tree = await this.tree(this.db, id);
+    const [customer, contact, salesperson, revisions, order, approval] = await Promise.all([
+      this.db
+        .selectFrom('customers')
+        .select(['id', 'code', 'name', 'vat_trn', 'billing_address', 'status'])
+        .where('id', '=', q.customer_id)
+        .executeTakeFirstOrThrow(),
+      q.contact_id
+        ? this.db
+            .selectFrom('contacts')
+            .select(['id', 'name', 'email', 'phone', 'mobile'])
+            .where('id', '=', q.contact_id)
+            .executeTakeFirst()
+        : null,
+      q.salesperson_id
+        ? this.db
+            .selectFrom('users')
+            .select(['id', 'display_name', 'email'])
+            .where('id', '=', q.salesperson_id)
+            .executeTakeFirst()
+        : null,
+      this.db
+        .selectFrom('quotations')
+        .select(['id', 'revision', 'status', 'created_at', 'sent_at'])
+        .where('company_id', '=', ctx.companyId!)
+        .where('number', '=', q.number)
+        .orderBy('revision', 'desc')
+        .execute(),
+      this.db
+        .selectFrom('sales_orders')
+        .select(['id', 'number', 'status'])
+        .where('quotation_id', '=', id)
+        .where('status', '!=', 'cancelled')
+        .executeTakeFirst(),
+      this.approvalState(ctx.companyId!, q),
+    ]);
+    const canCost = this.canCost(ctx);
+    const settings = await this.settings.get(ctx.companyId!);
+    const warnings: string[] = [];
+    if (canCost) {
+      for (const o of tree) {
+        if (o.margin_pct !== null && new Decimal(o.margin_pct).lt(settings.min_margin_pct)) {
+          warnings.push(
+            `${o.name}: margin ${new Decimal(o.margin_pct).toFixed(1)} % is below the ${new Decimal(
+              settings.min_margin_pct,
+            ).toFixed(0)} % minimum`,
+          );
+        }
+      }
+    }
+    return this.redact(
+      {
+        ...q,
+        valid_until: addDays(q.quote_date, q.validity_days),
+        customer,
+        contact: contact ?? null,
+        salesperson: salesperson ?? null,
+        options: tree,
+        revisions,
+        sales_order: order ?? null,
+        approval,
+        warnings,
+        can_see_costs: canCost,
+      },
+      canCost,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Create, save
+  // -------------------------------------------------------------------------
+
+  async create(
+    ctx: RequestContext,
+    input: QuotationInput & { customerId: string; projectName: string },
+  ) {
+    const companyId = ctx.companyId!;
+    await this.checkRefs(companyId, input);
+    const settings = await this.settings.get(companyId);
+    const company = await this.db
+      .selectFrom('companies')
+      .select(['base_currency', 'default_vat_rate'])
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const id = await this.db.transaction().execute(async (trx) => {
+      const number = await this.sequences.next(trx, companyId, 'quotation');
+      const opportunity = input.opportunityId
+        ? await trx
+            .selectFrom('opportunities')
+            .select('project_reference')
+            .where('id', '=', input.opportunityId)
+            .executeTakeFirst()
+        : null;
+      const row = await trx
+        .insertInto('quotations')
+        .values({
+          company_id: companyId,
+          number,
+          customer_id: input.customerId,
+          contact_id: input.contactId ?? null,
+          opportunity_id: input.opportunityId ?? null,
+          project_name: input.projectName,
+          project_reference: input.projectReference ?? opportunity?.project_reference ?? null,
+          customer_reference: input.customerReference ?? null,
+          ...(input.quoteDate && { quote_date: input.quoteDate }),
+          validity_days: input.validityDays ?? settings.validity_days,
+          currency: company.base_currency,
+          fx_rates: JSON.stringify(input.fxRates ?? settings.fx_rates),
+          vat_rate: company.default_vat_rate,
+          incoterms: input.incoterms ?? settings.incoterms,
+          payment_terms: input.paymentTerms ?? settings.payment_terms,
+          delivery_terms: input.deliveryTerms ?? settings.delivery_terms,
+          warranty_terms: input.warrantyTerms ?? settings.warranty_terms,
+          notes: input.notes ?? settings.notes,
+          internal_notes: input.internalNotes ?? null,
+          contact_email: input.contactEmail ?? settings.contact_email ?? ctx.user!.email,
+          salesperson_id: input.salespersonId ?? ctx.user!.id,
+          created_by: ctx.user!.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const options = input.options?.length
+        ? input.options
+        : [{ name: 'Option 1', sections: [{ title: input.projectName, lines: [] }] }];
+      await this.writeTree(trx, ctx, row.id, options, new Map());
+      await this.recost(trx, row.id);
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.created',
+        entityType: 'quotation',
+        entityId: row.id,
+        after: { number, customer_id: input.customerId, project_name: input.projectName },
+      });
+      return row.id;
+    });
+    return this.get(ctx, id);
+  }
+
+  /** Save the header and (optionally) the whole option/section/line tree. */
+  async update(ctx: RequestContext, id: string, input: QuotationInput) {
+    const companyId = ctx.companyId!;
+    const current = await this.load(this.db, companyId, id);
+    await this.checkRefs(companyId, input, current.customer_id);
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, companyId, id, true);
+      if (!EDITABLE.includes(q.status)) {
+        throw new ConflictException(
+          q.status === 'pending_approval'
+            ? 'This quotation is waiting for approval. Withdraw it to make changes.'
+            : `A ${q.status.replace('_', ' ')} quotation cannot be changed. Create a new revision.`,
+        );
+      }
+      const before = q.status === 'approved' ? await this.materialFields(trx, q) : null;
+
+      const header = {
+        ...(input.customerId !== undefined && { customer_id: input.customerId }),
+        ...(input.contactId !== undefined && { contact_id: input.contactId }),
+        ...(input.opportunityId !== undefined && { opportunity_id: input.opportunityId }),
+        ...(input.projectName !== undefined && { project_name: input.projectName }),
+        ...(input.projectReference !== undefined && { project_reference: input.projectReference }),
+        ...(input.customerReference !== undefined && {
+          customer_reference: input.customerReference,
+        }),
+        ...(input.quoteDate !== undefined && { quote_date: input.quoteDate }),
+        ...(input.validityDays !== undefined && { validity_days: input.validityDays }),
+        ...(input.fxRates !== undefined &&
+          this.canCost(ctx) && { fx_rates: JSON.stringify(input.fxRates) }),
+        ...(input.incoterms !== undefined && { incoterms: input.incoterms }),
+        ...(input.paymentTerms !== undefined && { payment_terms: input.paymentTerms }),
+        ...(input.deliveryTerms !== undefined && { delivery_terms: input.deliveryTerms }),
+        ...(input.warrantyTerms !== undefined && { warranty_terms: input.warrantyTerms }),
+        ...(input.notes !== undefined && { notes: input.notes }),
+        ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
+        ...(input.contactEmail !== undefined && { contact_email: input.contactEmail }),
+        ...(input.salespersonId !== undefined && { salesperson_id: input.salespersonId }),
+      };
+      if (input.customerId && input.customerId !== q.customer_id && input.contactId === undefined) {
+        (header as Record<string, unknown>).contact_id = null;
+      }
+      await trx
+        .updateTable('quotations')
+        .set({ ...header, updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+
+      if (input.options) {
+        // Keep the costing inputs of lines a user without the costing
+        // permission cannot see, matched by line id.
+        const existing = await trx
+          .selectFrom('quotation_lines as l')
+          .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+          .innerJoin('quotation_options as o', 'o.id', 's.option_id')
+          .selectAll('l')
+          .where('o.quotation_id', '=', id)
+          .execute();
+        await trx.deleteFrom('quotation_options').where('quotation_id', '=', id).execute();
+        await this.writeTree(trx, ctx, id, input.options, new Map(existing.map((l) => [l.id, l])));
+      }
+      await this.recost(trx, id);
+
+      const changedFields = Object.keys(header).concat(input.options ? ['options'] : []);
+      let invalidated = false;
+      if (before) {
+        const after = await this.materialFields(trx, await this.load(trx, companyId, id));
+        if (canonicalJson(before) !== canonicalJson(after)) {
+          invalidated = true;
+          await trx
+            .updateTable('quotations')
+            .set({ status: 'draft' })
+            .where('id', '=', id)
+            .execute();
+        }
+      }
+      await this.audit.record(trx, ctx, {
+        action: invalidated ? 'quotation.approval_invalidated' : 'quotation.updated',
+        entityType: 'quotation',
+        entityId: id,
+        after: { fields: changedFields },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Workflow
+  // -------------------------------------------------------------------------
+
+  async submit(ctx: RequestContext, id: string) {
+    const companyId = ctx.companyId!;
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, companyId, id, true);
+      if (q.status !== 'draft') throw new ConflictException(`This quotation is ${q.status}`);
+      const tree = await this.tree(trx, id);
+      if (!tree.length || tree.some((o) => !o.sections.some((s) => s.lines.length)))
+        throw new UnprocessableEntityException('Every option needs at least one line');
+      if (tree.some((o) => new Decimal(o.net_total).lte(0)))
+        throw new UnprocessableEntityException('Every option needs a total above zero');
+      const customer = await trx
+        .selectFrom('customers')
+        .select('name')
+        .where('id', '=', q.customer_id)
+        .executeTakeFirstOrThrow();
+      const round = q.approval_round + 1;
+      const request = await this.approvals.submit(
+        ctx,
+        {
+          documentType: 'quotation',
+          documentId: id,
+          documentNumber: q.revision ? `${q.number} Rev ${q.revision}` : q.number,
+          revision: round,
+          title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}`,
+          amount: q.approval_amount,
+          currency: q.currency,
+          materialFields: await this.materialFields(trx, q),
+        },
+        trx,
+      );
+      await trx
+        .updateTable('quotations')
+        .set({
+          status: request.status === 'approved' ? 'approved' : 'pending_approval',
+          approval_round: round,
+          approval_request_id: request.id,
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.submitted',
+        entityType: 'quotation',
+        entityId: id,
+        after: { round, request_id: request.id, amount: q.approval_amount },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  async withdraw(ctx: RequestContext, id: string) {
+    const q = await this.load(this.db, ctx.companyId!, id);
+    if (q.status !== 'pending_approval')
+      throw new ConflictException(`This quotation is ${q.status}`);
+    if (!q.approval_request_id) throw new ConflictException('No approval request to withdraw');
+    const request = await this.db
+      .selectFrom('approval_requests')
+      .select('initiator_id')
+      .where('id', '=', q.approval_request_id)
+      .executeTakeFirstOrThrow();
+    if (request.initiator_id !== ctx.user!.id)
+      throw new ForbiddenException('Only the person who submitted it can withdraw it');
+    await this.approvals.cancel(ctx, q.approval_request_id, 'Withdrawn for changes');
+    return this.get(ctx, id);
+  }
+
+  /** Customer PDF (or internal costing sheet) for one option or all options. */
+  async pdf(ctx: RequestContext, id: string, variant: 'customer' | 'internal', optionId?: string) {
+    if (variant === 'internal' && !this.canCost(ctx))
+      throw new ForbiddenException('The costing sheet needs the costing permission');
+    const q = await this.load(this.db, ctx.companyId!, id);
+    const data = await this.pdfData(this.db, q, variant, optionId);
+    const buffer = await renderQuotationPdf(data);
+    const suffix = variant === 'internal' ? '-costing' : '';
+    return {
+      buffer,
+      fileName: `${q.number}${q.revision ? `-R${q.revision}` : ''}${suffix}.pdf`,
+    };
+  }
+
+  /**
+   * Mark an approved quotation as sent: the customer PDF is generated and
+   * kept with the quotation, so what the customer received is on record.
+   */
+  async send(ctx: RequestContext, id: string) {
+    const companyId = ctx.companyId!;
+    const q = await this.load(this.db, companyId, id);
+    if (q.status !== 'approved')
+      throw new ConflictException('Only an approved quotation can be sent');
+    await this.assertApproved(this.db, q);
+    const { buffer, fileName } = await this.pdf(ctx, id, 'customer');
+    const doc = await this.documents.upload(
+      ctx,
+      { originalname: fileName, mimetype: 'application/pdf', size: buffer.length, buffer },
+      { entityType: 'quotation', entityId: id, category: 'quotation' },
+    );
+    await this.db.transaction().execute(async (trx) => {
+      const locked = await this.load(trx, companyId, id, true);
+      if (locked.status !== 'approved')
+        throw new ConflictException('The quotation changed meanwhile');
+      await this.assertApproved(trx, locked);
+      await trx
+        .updateTable('quotations')
+        .set({
+          status: 'sent',
+          sent_at: new Date(),
+          sent_document_id: doc.id,
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      if (locked.opportunity_id)
+        await this.crm.advance(ctx, trx, locked.opportunity_id, 'proposal');
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.sent',
+        entityType: 'quotation',
+        entityId: id,
+        after: { document_id: doc.id, sha256: doc.sha256 },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /** New revision: copies everything into Rev n+1 (draft) and supersedes this one. */
+  async revise(ctx: RequestContext, id: string, reason?: string | null) {
+    const companyId = ctx.companyId!;
+    const newId = await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, companyId, id, true);
+      if (!['approved', 'sent', 'rejected', 'declined'].includes(q.status)) {
+        throw new ConflictException(
+          q.status === 'draft'
+            ? 'A draft can be edited directly'
+            : `A ${q.status.replace('_', ' ')} quotation cannot be revised`,
+        );
+      }
+      const latest = await trx
+        .selectFrom('quotations')
+        .select((eb) => eb.fn.max('revision').as('r'))
+        .where('company_id', '=', companyId)
+        .where('number', '=', q.number)
+        .executeTakeFirstOrThrow();
+      await trx
+        .updateTable('quotations')
+        .set({ status: 'superseded', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      const {
+        id: _id,
+        created_at: _c,
+        updated_at: _u,
+        approval_request_id: _a,
+        sent_at: _s,
+        sent_document_id: _d,
+        accepted_option_id: _o,
+        declined_reason: _r,
+        ...copy
+      } = q;
+      const row = await trx
+        .insertInto('quotations')
+        .values({
+          ...copy,
+          fx_rates: JSON.stringify(q.fx_rates),
+          revision: Number(latest.r) + 1,
+          status: 'draft',
+          approval_round: 0,
+          quote_date: new Date().toISOString().slice(0, 10),
+          created_by: ctx.user!.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.copyTree(trx, id, row.id);
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.revised',
+        entityType: 'quotation',
+        entityId: row.id,
+        after: { from: id, revision: Number(latest.r) + 1, reason: reason ?? null },
+      });
+      return row.id;
+    });
+    return this.get(ctx, newId);
+  }
+
+  async decline(ctx: RequestContext, id: string, reason: string) {
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, ctx.companyId!, id, true);
+      if (q.status !== 'sent') throw new ConflictException('Only a sent quotation can be declined');
+      await trx
+        .updateTable('quotations')
+        .set({ status: 'declined', declined_reason: reason, updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.declined',
+        entityType: 'quotation',
+        entityId: id,
+        after: { reason },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  async cancel(ctx: RequestContext, id: string, reason?: string | null) {
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, ctx.companyId!, id, true);
+      if (!['draft', 'approved', 'rejected'].includes(q.status))
+        throw new ConflictException(
+          `A ${q.status.replace('_', ' ')} quotation cannot be cancelled`,
+        );
+      await trx
+        .updateTable('quotations')
+        .set({ status: 'cancelled', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.cancelled',
+        entityType: 'quotation',
+        entityId: id,
+        after: { reason: reason ?? null },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Helpers used by sales orders
+  // -------------------------------------------------------------------------
+
+  /** Lock a quotation for conversion and confirm its approval still holds. */
+  async lockForConversion(trx: Kysely<DB>, companyId: string, id: string) {
+    const q = await this.load(trx, companyId, id, true);
+    if (!['approved', 'sent'].includes(q.status)) {
+      throw new ConflictException(
+        q.status === 'accepted'
+          ? 'This quotation was already converted to a sales order'
+          : 'Only an approved or sent quotation can become a sales order',
+      );
+    }
+    const check = await this.assertApproved(trx, q);
+    return { quotation: q, tree: await this.tree(trx, id), approvalRequestId: check.requestId };
+  }
+
+  async markAccepted(trx: Kysely<DB>, ctx: RequestContext, q: Quotation, optionId: string) {
+    await trx
+      .updateTable('quotations')
+      .set({ status: 'accepted', accepted_option_id: optionId, updated_at: new Date() })
+      .where('id', '=', q.id)
+      .execute();
+    if (q.opportunity_id) await this.crm.advance(ctx, trx, q.opportunity_id, 'won');
+    await this.audit.record(trx, ctx, {
+      action: 'quotation.accepted',
+      entityType: 'quotation',
+      entityId: q.id,
+      after: { option_id: optionId },
+    });
+  }
+
+  canCost(ctx: RequestContext) {
+    return !!ctx.permissions?.has(COSTING);
+  }
+
+  // -------------------------------------------------------------------------
+  // Internals
+  // -------------------------------------------------------------------------
+
+  private async load(executor: Kysely<DB>, companyId: string, id: string, lock = false) {
+    let q = executor
+      .selectFrom('quotations')
+      .selectAll()
+      .where('id', '=', id)
+      .where('company_id', '=', companyId);
+    if (lock) q = q.forUpdate();
+    const row = await q.executeTakeFirst();
+    if (!row) throw new NotFoundException('Quotation not found');
+    return row;
+  }
+
+  private async tree(executor: Kysely<DB>, id: string) {
+    const options = await executor
+      .selectFrom('quotation_options')
+      .selectAll()
+      .where('quotation_id', '=', id)
+      .orderBy('sort')
+      .execute();
+    if (!options.length) return [];
+    const sections = await executor
+      .selectFrom('quotation_sections')
+      .selectAll()
+      .where(
+        'option_id',
+        'in',
+        options.map((o) => o.id),
+      )
+      .orderBy('sort')
+      .execute();
+    const lines = sections.length
+      ? await executor
+          .selectFrom('quotation_lines')
+          .selectAll()
+          .where(
+            'section_id',
+            'in',
+            sections.map((s) => s.id),
+          )
+          .orderBy('sort')
+          .execute()
+      : [];
+    return options.map((o) => ({
+      ...o,
+      sections: sections
+        .filter((s) => s.option_id === o.id)
+        .map((s) => {
+          const sl = lines.filter((l) => l.section_id === s.id);
+          return {
+            ...s,
+            total: sl.reduce((sum, l) => sum.plus(l.line_total), new Decimal(0)).toFixed(2),
+            lines: sl,
+          };
+        }),
+    }));
+  }
+
+  private async writeTree(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    quotationId: string,
+    options: OptionInput[],
+    previous: Map<string, LineRow>,
+  ) {
+    const canCost = this.canCost(ctx);
+    const settings = await this.settings.get(ctx.companyId!, trx);
+    const productIds = [
+      ...new Set(
+        options
+          .flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.productId)))
+          .filter((x): x is string => !!x),
+      ),
+    ];
+    if (productIds.length) {
+      const found = await trx
+        .selectFrom('products')
+        .select('id')
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', 'in', productIds)
+        .execute();
+      if (found.length !== productIds.length)
+        throw new BadRequestException('Unknown product on a line');
+    }
+    const seen = new Set<string>();
+    for (const [oi, o] of options.entries()) {
+      const optionId = o.id && !seen.has(o.id) ? o.id : randomUUID();
+      seen.add(optionId);
+      await trx
+        .insertInto('quotation_options')
+        .values({
+          id: optionId,
+          quotation_id: quotationId,
+          sort: oi + 1,
+          name: o.name,
+          description: o.description ?? null,
+          price_basis: o.priceBasis ?? 'delivered',
+          discount_pct: o.discountPct ?? '0',
+          discount_label: o.discountLabel ?? null,
+        })
+        .execute();
+      for (const [si, s] of o.sections.entries()) {
+        const section = await trx
+          .insertInto('quotation_sections')
+          .values({
+            option_id: optionId,
+            sort: si + 1,
+            title: s.title,
+            description: s.description ?? null,
+            price_display: s.priceDisplay ?? 'lump_sum',
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        if (!s.lines.length) continue;
+        await trx
+          .insertInto('quotation_lines')
+          .values(
+            s.lines.map((l, li) => {
+              const prev = l.id && !seen.has(l.id) ? previous.get(l.id) : undefined;
+              const lineId = prev ? l.id! : randomUUID();
+              seen.add(lineId);
+              // Users without the costing permission keep the stored costing
+              // inputs of existing lines and get the defaults on new ones.
+              const cost = canCost
+                ? {
+                    cost_method: l.costMethod ?? 'manual',
+                    cost_percent: l.costPercent ?? null,
+                    unit_cost: l.unitCost ?? '0',
+                    cost_currency: l.costCurrency ?? settings.default_cost_currency,
+                    supplier_discount_pct: l.supplierDiscountPct ?? '0',
+                    shipping_pct: l.shippingPct ?? settings.default_shipping_pct,
+                    margin_pct: l.marginPct ?? settings.default_margin_pct,
+                  }
+                : prev
+                  ? {
+                      cost_method: prev.cost_method,
+                      cost_percent: prev.cost_percent,
+                      unit_cost: prev.unit_cost,
+                      cost_currency: prev.cost_currency,
+                      supplier_discount_pct: prev.supplier_discount_pct,
+                      shipping_pct: prev.shipping_pct,
+                      margin_pct: prev.margin_pct,
+                    }
+                  : {
+                      cost_method: 'manual' as const,
+                      cost_percent: null,
+                      unit_cost: '0',
+                      cost_currency: settings.default_cost_currency,
+                      supplier_discount_pct: '0',
+                      shipping_pct: settings.default_shipping_pct,
+                      margin_pct: settings.default_margin_pct,
+                    };
+              return {
+                id: lineId,
+                section_id: section.id,
+                sort: li + 1,
+                product_id: l.productId ?? null,
+                model: l.model ?? null,
+                description: l.description,
+                client_reference: l.clientReference ?? null,
+                quantity: l.quantity,
+                uom: l.uom ?? 'EA',
+                print_mode: l.printMode ?? 'show',
+                unit_price_override: l.unitPriceOverride ?? null,
+                ...cost,
+              };
+            }),
+          )
+          .execute();
+      }
+    }
+  }
+
+  private async copyTree(trx: Kysely<DB>, fromId: string, toId: string) {
+    const tree = await this.tree(trx, fromId);
+    for (const o of tree) {
+      const { id: _o, quotation_id: _q, sections, ...option } = o;
+      const newOption = await trx
+        .insertInto('quotation_options')
+        .values({ ...option, quotation_id: toId })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      for (const s of sections) {
+        const { id: _s, option_id: _p, lines, total: _t, ...section } = s;
+        const newSection = await trx
+          .insertInto('quotation_sections')
+          .values({ ...section, option_id: newOption.id })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        if (lines.length) {
+          await trx
+            .insertInto('quotation_lines')
+            .values(
+              lines.map(({ id: _l, section_id: _x, ...l }) => ({
+                ...l,
+                section_id: newSection.id,
+              })),
+            )
+            .execute();
+        }
+      }
+    }
+  }
+
+  /** Run the costing engine over every option and store the results. */
+  private async recost(trx: Kysely<DB>, id: string) {
+    const q = await trx
+      .selectFrom('quotations')
+      .select(['currency', 'fx_rates', 'vat_rate'])
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    const ctx = { currency: q.currency, fxRates: q.fx_rates, vatRate: q.vat_rate };
+    let maxNet: Decimal | null = null;
+    for (const o of await this.tree(trx, id)) {
+      const lines = o.sections.flatMap((s) => s.lines);
+      let result;
+      try {
+        result = costOption(
+          {
+            priceBasis: o.price_basis,
+            discountPct: o.discount_pct,
+            lines: lines.map((l) => ({
+              quantity: l.quantity,
+              costMethod: l.cost_method,
+              unitCost: l.unit_cost,
+              costCurrency: l.cost_currency,
+              costPercent: l.cost_percent,
+              supplierDiscountPct: l.supplier_discount_pct,
+              shippingPct: l.shipping_pct,
+              marginPct: l.margin_pct,
+              unitPriceOverride: l.unit_price_override,
+            })),
+          },
+          ctx,
+        );
+      } catch (e) {
+        if (e instanceof CostingError)
+          throw new UnprocessableEntityException(`${o.name}: ${e.message}`);
+        throw e;
+      }
+      for (const [i, l] of lines.entries()) {
+        const r = result.lines[i];
+        await trx
+          .updateTable('quotation_lines')
+          .set({
+            unit_cost_ex_works: r.unitCostExWorks,
+            unit_cost_delivered: r.unitCostDelivered,
+            unit_price: r.unitPrice,
+            line_cost: r.lineCost,
+            line_total: r.lineTotal,
+          })
+          .where('id', '=', l.id)
+          .execute();
+      }
+      await trx
+        .updateTable('quotation_options')
+        .set({
+          cost_ex_works: result.costExWorks,
+          cost_delivered: result.costDelivered,
+          price_ex_works: result.priceExWorks,
+          subtotal: result.subtotal,
+          discount_amount: result.discountAmount,
+          net_total: result.netTotal,
+          vat_amount: result.vatAmount,
+          grand_total: result.grandTotal,
+          margin_pct: result.marginPct,
+        })
+        .where('id', '=', o.id)
+        .execute();
+      const net = new Decimal(result.netTotal);
+      if (!maxNet || net.gt(maxNet)) maxNet = net;
+    }
+    await trx
+      .updateTable('quotations')
+      .set({ approval_amount: maxNet ? maxNet.toFixed(2) : null })
+      .where('id', '=', id)
+      .execute();
+  }
+
+  /**
+   * What an approval covers. Customer-facing content is included as is;
+   * costs are included as a hash, so a cost change also needs re-approval
+   * but the approval record never exposes costs to people who cannot see them.
+   */
+  private async materialFields(executor: Kysely<DB>, q: Quotation) {
+    const tree = await this.tree(executor, q.id);
+    const costs = tree.map((o) =>
+      o.sections.flatMap((s) =>
+        s.lines.map((l) => [
+          l.cost_method,
+          n(l.cost_percent),
+          n(l.unit_cost),
+          l.cost_currency,
+          n(l.supplier_discount_pct),
+          n(l.shipping_pct),
+          n(l.margin_pct),
+        ]),
+      ),
+    );
+    return {
+      customer: q.customer_id,
+      currency: q.currency,
+      vat_rate: n(q.vat_rate),
+      project_name: q.project_name,
+      project_reference: q.project_reference,
+      customer_reference: q.customer_reference,
+      quote_date: q.quote_date,
+      validity_days: q.validity_days,
+      terms: {
+        incoterms: q.incoterms,
+        payment: q.payment_terms,
+        delivery: q.delivery_terms,
+        warranty: q.warranty_terms,
+        notes: q.notes,
+      },
+      options: tree.map((o) => ({
+        name: o.name,
+        description: o.description,
+        price_basis: o.price_basis,
+        discount_pct: n(o.discount_pct),
+        discount_label: o.discount_label,
+        subtotal: o.subtotal,
+        discount: o.discount_amount,
+        net: o.net_total,
+        vat: o.vat_amount,
+        total: o.grand_total,
+        sections: o.sections.map((s) => ({
+          title: s.title,
+          description: s.description,
+          price_display: s.price_display,
+          lines: s.lines.map((l) => ({
+            product: l.product_id,
+            model: l.model,
+            description: l.description,
+            quantity: n(l.quantity),
+            uom: l.uom,
+            print_mode: l.print_mode,
+            unit_price: l.unit_price,
+            total: l.line_total,
+          })),
+        })),
+      })),
+      cost_hash: createHash('sha256')
+        .update(canonicalJson({ fx: q.fx_rates, costs }))
+        .digest('hex'),
+    };
+  }
+
+  private async assertApproved(executor: Kysely<DB>, q: Quotation) {
+    const check = await this.approvals.check(
+      q.company_id,
+      'quotation',
+      q.id,
+      await this.materialFields(executor, q),
+      executor,
+    );
+    if (!check.approved) {
+      throw new ConflictException(
+        check.reason === 'changed_since_approval'
+          ? 'The quotation changed after it was approved. Submit it for approval again.'
+          : `The quotation is not approved (${check.reason.replace('_', ' ')})`,
+      );
+    }
+    return check;
+  }
+
+  private async approvalState(companyId: string, q: Quotation) {
+    if (!q.approval_request_id) return null;
+    const request = await this.db
+      .selectFrom('approval_requests')
+      .select([
+        'id',
+        'status',
+        'document_revision',
+        'amount',
+        'submitted_at',
+        'completed_at',
+        'initiator_id',
+      ])
+      .where('id', '=', q.approval_request_id)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!request) return null;
+    const steps = await this.db
+      .selectFrom('approval_request_steps as s')
+      .leftJoin('users as actor', 'actor.id', 's.acted_by')
+      .leftJoin('users as au', 'au.id', 's.approver_user_id')
+      .leftJoin('roles as r', 'r.id', 's.approver_role_id')
+      .select([
+        's.sequence',
+        's.name',
+        's.status',
+        's.acted_at',
+        's.comment',
+        'actor.display_name as acted_by_name',
+        'au.display_name as approver_user_name',
+        'r.name as approver_role_name',
+      ])
+      .where('s.request_id', '=', request.id)
+      .orderBy('s.sequence')
+      .execute();
+    return { ...request, steps };
+  }
+
+  private async checkRefs(companyId: string, input: QuotationInput, currentCustomerId?: string) {
+    const customerId = input.customerId ?? currentCustomerId;
+    if (input.customerId) {
+      const c = await this.crm.assertCustomer(companyId, input.customerId);
+      if (c.status === 'inactive' || c.status === 'on_hold')
+        throw new UnprocessableEntityException(
+          `Customer ${c.name} is ${c.status.replace('_', ' ')}`,
+        );
+    }
+    if (input.contactId) {
+      if (!customerId) throw new BadRequestException('Send customerId with contactId');
+      await this.crm.assertContact(companyId, customerId, input.contactId);
+    }
+    if (input.opportunityId) {
+      const o = await this.db
+        .selectFrom('opportunities')
+        .select('customer_id')
+        .where('id', '=', input.opportunityId)
+        .where('company_id', '=', companyId)
+        .executeTakeFirst();
+      if (!o) throw new BadRequestException('Opportunity not found');
+      if (customerId && o.customer_id !== customerId)
+        throw new BadRequestException('That opportunity belongs to another customer');
+    }
+  }
+
+  private async pdfData(
+    executor: Kysely<DB>,
+    q: Quotation,
+    variant: 'customer' | 'internal',
+    optionId?: string,
+  ): Promise<PdfData> {
+    const tree = (await this.tree(executor, q.id)).filter((o) => !optionId || o.id === optionId);
+    if (!tree.length) throw new NotFoundException('Option not found');
+    const company = await executor
+      .selectFrom('companies')
+      .select(['legal_name', 'vat_trn', 'address'])
+      .where('id', '=', q.company_id)
+      .executeTakeFirstOrThrow();
+    const customer = await executor
+      .selectFrom('customers')
+      .select(['name', 'vat_trn', 'billing_address'])
+      .where('id', '=', q.customer_id)
+      .executeTakeFirstOrThrow();
+    const contact = q.contact_id
+      ? await executor
+          .selectFrom('contacts')
+          .select(['name', 'email', 'phone', 'mobile'])
+          .where('id', '=', q.contact_id)
+          .executeTakeFirst()
+      : undefined;
+    const salesperson = q.salesperson_id
+      ? await executor
+          .selectFrom('users')
+          .select('display_name')
+          .where('id', '=', q.salesperson_id)
+          .executeTakeFirst()
+      : undefined;
+    const final = ['approved', 'sent', 'accepted'].includes(q.status);
+    return {
+      variant,
+      watermark: final ? null : q.status === 'pending_approval' ? 'PENDING APPROVAL' : 'DRAFT',
+      company,
+      quotation: {
+        ...q,
+        vat_rate: q.vat_rate,
+        valid_until: addDays(q.quote_date, q.validity_days),
+        salesperson_name: salesperson?.display_name ?? null,
+      },
+      customer: {
+        name: customer.name,
+        vat_trn: customer.vat_trn,
+        address: customer.billing_address,
+        contact_name: contact?.name ?? null,
+        contact_email: contact?.email ?? null,
+        contact_phone: contact?.mobile ?? contact?.phone ?? null,
+      },
+      options: tree,
+    };
+  }
+
+  /** Remove cost and margin from a quotation for users without the costing permission. */
+  private redact<
+    T extends { options: (OptionRow & { sections: (SectionRow & { lines: LineRow[] })[] })[] },
+  >(q: T, canCost: boolean): T {
+    if (canCost) return q;
+    const out = { ...q } as Record<string, unknown>;
+    delete out.fx_rates;
+    out.options = q.options.map((o) => {
+      const option = { ...o } as Record<string, unknown>;
+      for (const f of OPTION_COST_FIELDS) delete option[f];
+      option.sections = o.sections.map((s) => ({
+        ...s,
+        lines: s.lines.map((l) => {
+          const line = { ...l } as Record<string, unknown>;
+          for (const f of LINE_COST_FIELDS) delete line[f];
+          return line;
+        }),
+      }));
+      return option;
+    });
+    return out as T;
+  }
+}

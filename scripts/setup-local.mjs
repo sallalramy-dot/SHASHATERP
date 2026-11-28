@@ -102,6 +102,7 @@ Done. Start the ERP with:  pnpm dev
   App            http://localhost:5173
   Email inbox    http://localhost:8025
   Sign in as     admin@shashat.local (administrator)
-                 sales@shashat.local, manager@shashat.local,
-                 ops@shashat.local, ceo@shashat.local (to try approvals)
+                 sales@shashat.local (quotes, no costs), estimator@shashat.local (costing),
+                 engineer@shashat.local (products & BoMs), manager@shashat.local,
+                 ops@shashat.local, ceo@shashat.local (approvals)
 `);

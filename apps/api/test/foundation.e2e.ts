@@ -198,19 +198,19 @@ describe('platform foundation (e2e)', () => {
       const at = new Date('2026-06-01T08:00:00Z');
       const numbers = await Promise.all(
         Array.from({ length: 20 }, () =>
-          t.db.transaction().execute((trx) => sequences.next(trx, t.companyId, 'quotation', at)),
+          t.db.transaction().execute((trx) => sequences.next(trx, t.companyId, 'sales_order', at)),
         ),
       );
       expect(new Set(numbers).size).toBe(20);
-      expect(numbers.sort()[0]).toBe('QT-2026-000001');
-      expect(numbers.sort()[19]).toBe('QT-2026-000020');
+      expect(numbers.sort()[0]).toBe('SO-2026-000001');
+      expect(numbers.sort()[19]).toBe('SO-2026-000020');
       // New year restarts the counter.
       const next = await t.db
         .transaction()
         .execute((trx) =>
-          sequences.next(trx, t.companyId, 'quotation', new Date('2027-01-02T08:00:00Z')),
+          sequences.next(trx, t.companyId, 'sales_order', new Date('2027-01-02T08:00:00Z')),
         );
-      expect(next).toBe('QT-2027-000001');
+      expect(next).toBe('SO-2027-000001');
     });
   });
 

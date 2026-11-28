@@ -60,9 +60,10 @@ const departmentCreate = z.object({
   isActive: z.boolean().optional(),
 });
 const sequenceUpsert = z.object({
-  prefix: z.string().regex(/^[A-Z0-9]{1,10}$/),
+  prefix: z.string().regex(/^[A-Z0-9](?:[A-Z0-9-]{0,14}[A-Z0-9])?$/, 'e.g. QT or SHA-QT'),
   padding: z.number().int().min(1).max(12).default(6),
   resetYearly: z.boolean().default(true),
+  yearDigits: z.union([z.literal(2), z.literal(4)]).default(4),
 });
 
 type CompanyFields = z.infer<typeof companyFields>;

@@ -33,6 +33,27 @@ export const PERMISSIONS = {
   'documents.read': 'View and download attached documents',
   'documents.upload': 'Upload documents',
   'documents.delete': 'Delete (archive) documents',
+
+  // CRM
+  'crm.customers.read': 'View customers, contacts and activities',
+  'crm.customers.manage': 'Create and edit customers, contacts and activities',
+  'crm.opportunities.read': 'View the sales pipeline',
+  'crm.opportunities.manage': 'Create opportunities and move them through the pipeline',
+
+  // Engineering
+  'engineering.products.read': 'View products (SKUs)',
+  'engineering.products.manage': 'Create and edit products (SKUs)',
+  'engineering.boms.read': 'View bills of material',
+  'engineering.boms.manage': 'Create and edit BoM revisions and submit them for review',
+  'engineering.boms.release': 'Release approved BoM revisions',
+
+  // Sales
+  'sales.quotations.read': 'View quotations (selling prices only)',
+  'sales.quotations.manage': 'Create, edit, revise and send quotations',
+  'sales.quotations.costing': 'See and edit costs and margins on quotations',
+  'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
+  'sales.orders.read': 'View sales orders',
+  'sales.orders.manage': 'Convert quotations to sales orders and update orders',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

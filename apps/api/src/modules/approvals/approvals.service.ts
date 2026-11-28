@@ -46,6 +46,23 @@ export interface ApprovalCheck {
   approvedRevision: number | null;
 }
 
+/** A request reached a final decision (or was withdrawn). */
+export interface ApprovalOutcome {
+  requestId: string;
+  companyId: string;
+  documentType: string;
+  documentId: string;
+  revision: number;
+  status: 'approved' | 'rejected' | 'returned' | 'cancelled';
+  comment: string | null;
+}
+
+export type ApprovalOutcomeHandler = (
+  trx: Kysely<DB>,
+  ctx: RequestContext,
+  outcome: ApprovalOutcome,
+) => Promise<void>;
+
 /**
  * The approval engine.
  *
@@ -57,9 +74,27 @@ export interface ApprovalCheck {
  * `check` with the document's current material fields: if anything material
  * changed since approval, the approval no longer counts and the document
  * must be resubmitted as a new revision.
+ *
+ * Modules that keep their own document status (a quotation moving from
+ * "pending approval" to "approved") register an outcome handler with
+ * `onOutcome`. It runs inside the transaction that records the decision, so
+ * the document status and the approval can never disagree. A request that is
+ * approved immediately on submit (no applicable step) does not call the
+ * handler: the caller sees the status in the value `submit` returns.
  */
 @Injectable()
 export class ApprovalsService {
+  private readonly handlers = new Map<string, ApprovalOutcomeHandler[]>();
+
+  /** Register a callback for final decisions on one document type. */
+  onOutcome(documentType: string, handler: ApprovalOutcomeHandler) {
+    this.handlers.set(documentType, [...(this.handlers.get(documentType) ?? []), handler]);
+  }
+
+  private async emit(trx: Kysely<DB>, ctx: RequestContext, outcome: ApprovalOutcome) {
+    for (const h of this.handlers.get(outcome.documentType) ?? []) await h(trx, ctx, outcome);
+  }
+
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
@@ -72,8 +107,17 @@ export class ApprovalsService {
   // -------------------------------------------------------------------------
 
   async submit(ctx: RequestContext, input: SubmitInput, executor?: Kysely<DB>) {
-    const run = (trx: Kysely<DB>) => this.submitIn(trx, ctx, input);
-    const id = executor ? await run(executor) : await this.db.transaction().execute(run);
+    if (executor) {
+      // Inside the caller's transaction: the request is not committed yet, so
+      // read it back through the same transaction.
+      const id = await this.submitIn(executor, ctx, input);
+      return executor
+        .selectFrom('approval_requests')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+    }
+    const id = await this.db.transaction().execute((trx) => this.submitIn(trx, ctx, input));
     return this.get(ctx, id, { skipAccessCheck: true });
   }
 
@@ -358,6 +402,18 @@ export class ApprovalsService {
         },
       });
 
+      if (requestStatus !== 'pending') {
+        await this.emit(trx, ctx, {
+          requestId,
+          companyId: request.company_id,
+          documentType: request.document_type,
+          documentId: request.document_id,
+          revision: request.document_revision,
+          status: requestStatus as ApprovalOutcome['status'],
+          comment: comment?.trim() || null,
+        });
+      }
+
       if (next) {
         await this.notifyStep(
           trx,
@@ -420,6 +476,15 @@ export class ApprovalsService {
         entityType: request.document_type,
         entityId: request.document_id,
         after: { request_id: requestId, reason: reason ?? null },
+      });
+      await this.emit(trx, ctx, {
+        requestId,
+        companyId: request.company_id,
+        documentType: request.document_type,
+        documentId: request.document_id,
+        revision: request.document_revision,
+        status: 'cancelled',
+        comment: reason ?? null,
       });
     });
     return this.get(ctx, requestId, { skipAccessCheck: true });
