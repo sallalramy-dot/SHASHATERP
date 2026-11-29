@@ -1,0 +1,173 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import { z } from 'zod';
+import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
+import { zbody } from '../../common/zod-validation.pipe';
+import { day, num, text } from '../procurement/procurement.controller';
+import { ProjectsService } from './projects.service';
+
+const uuid = z.string().uuid();
+const code = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/, 'letters, digits, dot, dash, underscore');
+
+const projectBody = z.object({
+  code: code.optional(),
+  name: z.string().trim().min(1).max(300).optional(),
+  customerId: uuid.nullable().optional(),
+  salesOrderId: uuid.nullable().optional(),
+  projectManagerId: uuid.nullable().optional(),
+  siteId: uuid.nullable().optional(),
+  location: text(300),
+  startDate: day,
+  endDate: day,
+  contractValue: num(14, 2).optional(),
+  description: text(4000),
+});
+const projectCreate = projectBody.extend({ name: z.string().trim().min(1).max(300) });
+
+const wbsBody = z.object({
+  nodes: z
+    .array(
+      z.object({
+        id: uuid.optional(),
+        code: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,29}$/),
+        name: z.string().trim().min(1).max(300),
+        parentCode: z.string().trim().max(30).nullable().optional(),
+        category: z
+          .enum(['materials', 'labour', 'subcontract', 'equipment', 'engineering', 'logistics', 'other'])
+          .optional(),
+        budgetCost: num(14, 2).optional(),
+      }),
+    )
+    .max(500),
+});
+
+const milestonesBody = z.object({
+  milestones: z
+    .array(
+      z.object({
+        id: uuid.optional(),
+        name: z.string().trim().min(1).max(300),
+        wbsCode: z.string().trim().max(30).nullable().optional(),
+        dueDate: day,
+        billingPct: num(3, 2).nullable().optional(),
+        amount: num(14, 2).nullable().optional(),
+        notes: text(2000),
+      }),
+    )
+    .max(100),
+});
+
+const statusBody = z.object({
+  status: z.enum(['active', 'on_hold', 'completed', 'closed', 'cancelled']),
+  reason: text(1000),
+});
+
+@Controller('projects')
+export class ProjectsController {
+  constructor(private readonly projects: ProjectsService) {}
+
+  @Get()
+  @RequirePermissions('projects.read')
+  list(@Ctx() ctx: RequestContext, @Query('status') status?: string, @Query('search') search?: string) {
+    return this.projects.list(ctx, { status, search });
+  }
+
+  @Get(':id')
+  @RequirePermissions('projects.read')
+  get(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.get(ctx, id);
+  }
+
+  @Get(':id/costs')
+  @RequirePermissions('projects.read', 'projects.costs.read')
+  costs(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.costs(ctx, id);
+  }
+
+  @Get(':id/ledger')
+  @RequirePermissions('projects.read', 'projects.costs.read')
+  ledger(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.ledger(ctx, id);
+  }
+
+  @Post()
+  @RequirePermissions('projects.manage')
+  create(@Ctx() ctx: RequestContext, @Body(zbody(projectCreate)) body: z.infer<typeof projectCreate>) {
+    return this.projects.create(ctx, body);
+  }
+
+  @Post('from-sales-order/:salesOrderId')
+  @RequirePermissions('projects.manage', 'sales.orders.read')
+  fromSalesOrder(
+    @Ctx() ctx: RequestContext,
+    @Param('salesOrderId', ParseUUIDPipe) salesOrderId: string,
+    @Body(zbody(projectBody)) body: z.infer<typeof projectBody>,
+  ) {
+    return this.projects.fromSalesOrder(ctx, salesOrderId, body);
+  }
+
+  @Patch(':id')
+  @RequirePermissions('projects.manage')
+  update(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(projectBody)) body: z.infer<typeof projectBody>,
+  ) {
+    return this.projects.update(ctx, id, body);
+  }
+
+  @Put(':id/wbs')
+  @RequirePermissions('projects.manage', 'projects.costs.read')
+  wbs(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(wbsBody)) body: z.infer<typeof wbsBody>,
+  ) {
+    return this.projects.replaceWbs(ctx, id, body.nodes);
+  }
+
+  @Put(':id/milestones')
+  @RequirePermissions('projects.manage')
+  milestones(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(milestonesBody)) body: z.infer<typeof milestonesBody>,
+  ) {
+    return this.projects.replaceMilestones(ctx, id, body.milestones);
+  }
+
+  @Post(':id/milestones/:milestoneId/achieve')
+  @RequirePermissions('projects.manage')
+  achieve(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('milestoneId', ParseUUIDPipe) milestoneId: string,
+    @Body(zbody(z.object({ date: day }))) body: { date?: string | null },
+  ) {
+    return this.projects.achieveMilestone(ctx, id, milestoneId, body.date);
+  }
+
+  @Post(':id/submit')
+  @RequirePermissions('projects.manage', 'approvals.requests.submit')
+  submit(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.submitBudget(ctx, id);
+  }
+
+  @Post(':id/withdraw')
+  @RequirePermissions('projects.manage')
+  withdraw(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.withdrawBudget(ctx, id);
+  }
+
+  @Post(':id/status')
+  @RequirePermissions('projects.manage')
+  status(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(statusBody)) body: z.infer<typeof statusBody>,
+  ) {
+    return this.projects.setStatus(ctx, id, body.status, body.reason);
+  }
+}

@@ -13,6 +13,8 @@ export const APPROVABLE_DOCUMENT_TYPES = [
   'stock_adjustment',
   'payment_voucher',
   'journal_entry',
+  'project_budget',
+  'credit_note',
   'leave_request',
   'expense_claim',
 ] as const;
@@ -24,8 +26,10 @@ export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[num
   purchase_requisition: 'Purchase requisition',
   purchase_order: 'Purchase order',
   stock_adjustment: 'Stock adjustment / write-off',
-  payment_voucher: 'Payment voucher',
+  payment_voucher: 'Supplier payment',
   journal_entry: 'Journal entry',
+  project_budget: 'Project budget',
+  credit_note: 'Credit note',
   leave_request: 'Leave request',
   expense_claim: 'Expense claim',
 };

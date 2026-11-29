@@ -4,6 +4,7 @@ import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { DB, MoveType } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
+import { PostingService, type StockPostingMove } from '../finance/posting.service';
 
 export interface MoveInput {
   moveType: MoveType;
@@ -29,6 +30,11 @@ export interface MoveInput {
   salesOrderLineId?: string | null;
   projectReference?: string | null;
   reason?: string | null;
+  /**
+   * Receipts: the part of the unit cost that is freight, duty and clearing
+   * (credited to the landed-cost accrual instead of GRNI).
+   */
+  landedUnitCost?: Decimal.Value | null;
 }
 
 /** Location kinds whose stock can be reserved, issued and transferred freely. */
@@ -51,8 +57,15 @@ const OUTBOUND_SERIAL_STATUS: Partial<
  */
 @Injectable()
 export class LedgerService {
-  constructor(@Inject(DATABASE) private readonly db: Database) {}
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly posting: PostingService,
+  ) {}
 
+  /**
+   * Post moves to the stock ledger and their value to the general ledger
+   * (one journal per source document and transaction).
+   */
   async post(trx: Kysely<DB>, ctx: RequestContext, moves: MoveInput[]) {
     const companyId = ctx.companyId!;
     const products = new Map<
@@ -61,6 +74,7 @@ export class LedgerService {
     >();
     const locations = new Map<string, { code: string; warehouse_code: string }>();
     const posted: { id: string; unit_cost: string; value: string }[] = [];
+    const valued: StockPostingMove[] = [];
 
     // Lock valuation rows in a stable order to avoid deadlocks between
     // concurrent documents touching the same products.
@@ -270,7 +284,23 @@ export class LedgerService {
         .returning(['id', 'unit_cost', 'value'])
         .executeTakeFirstOrThrow();
       posted.push(row);
+      valued.push({
+        moveType: m.moveType,
+        sku: p.sku,
+        quantity: qty.toString(),
+        value: row.value,
+        fromLocationId: from,
+        toLocationId: to,
+        landedUnitCost: m.landedUnitCost ?? null,
+        sourceType: m.sourceType,
+        sourceId: m.sourceId,
+        sourceNumber: m.sourceNumber ?? null,
+        projectReference: m.projectReference ?? null,
+        salesOrderId: m.salesOrderId ?? null,
+        reason: m.reason ?? null,
+      });
     }
+    await this.posting.postStock(trx, ctx, valued);
     return posted;
   }
 

@@ -624,6 +624,99 @@ export class PurchaseOrdersService implements OnModuleInit {
   }
 
   // -------------------------------------------------------------------------
+  // Used by projects and finance
+  // -------------------------------------------------------------------------
+
+  /**
+   * Open commitments for a project: what approved or issued POs still have
+   * to deliver, in AED (quantity not yet received × price × PO rate).
+   */
+  async openCommitments(
+    companyId: string,
+    ref: { projectReference: string; salesOrderId?: string | null },
+  ) {
+    const rows = await this.db
+      .selectFrom('purchase_order_lines as l')
+      .innerJoin('purchase_orders as po', 'po.id', 'l.purchase_order_id')
+      .innerJoin('suppliers as s', 's.id', 'po.supplier_id')
+      .leftJoin('products as p', 'p.id', 'l.product_id')
+      .select([
+        'po.id as purchase_order_id',
+        'po.number',
+        'po.status',
+        's.name as supplier_name',
+        'l.id as line_id',
+        'l.description',
+        'l.quantity',
+        'l.received_qty',
+        'l.unit_price',
+        'po.fx_rate',
+        'p.kind as product_kind',
+      ])
+      .where('po.company_id', '=', companyId)
+      .where('po.status', 'in', ['approved', 'issued', 'partially_received'])
+      .where((eb) =>
+        eb.or([
+          eb('po.project_reference', '=', ref.projectReference),
+          ...(ref.salesOrderId ? [eb('po.sales_order_id', '=', ref.salesOrderId)] : []),
+        ]),
+      )
+      .execute();
+    return rows
+      .map((r) => {
+        const open = Decimal.max(0, new Decimal(r.quantity).minus(r.received_qty));
+        return {
+          ...r,
+          open_qty: open.toString(),
+          open_value_base: open.times(r.unit_price).times(r.fx_rate).toFixed(2),
+        };
+      })
+      .filter((r) => new Decimal(r.open_qty).gt(0));
+  }
+
+  /** Lock PO lines for billing (three-way match). */
+  async linesForBilling(trx: Kysely<DB>, companyId: string, lineIds: string[]) {
+    if (!lineIds.length) return [];
+    return trx
+      .selectFrom('purchase_order_lines as l')
+      .innerJoin('purchase_orders as po', 'po.id', 'l.purchase_order_id')
+      .select([
+        'l.id',
+        'l.line_no',
+        'l.description',
+        'l.quantity',
+        'l.received_qty',
+        'l.billed_qty',
+        'l.unit_price',
+        'l.product_id',
+        'po.id as purchase_order_id',
+        'po.number as po_number',
+        'po.supplier_id',
+        'po.currency',
+        'po.fx_rate',
+        'po.status as po_status',
+        'po.project_reference',
+        'po.sales_order_id',
+      ])
+      .where('l.id', 'in', lineIds)
+      .where('po.company_id', '=', companyId)
+      .forUpdate()
+      .execute();
+  }
+
+  /** Add (or for a cancelled bill, subtract) billed quantity on a PO line. */
+  async applyBilled(trx: Kysely<DB>, lineId: string, delta: Decimal) {
+    const line = await trx
+      .updateTable('purchase_order_lines')
+      .set((eb) => ({ billed_qty: eb('billed_qty', '+', delta.toString()) }))
+      .where('id', '=', lineId)
+      .returning(['billed_qty'])
+      .executeTakeFirstOrThrow();
+    if (new Decimal(line.billed_qty).lt(0))
+      throw new UnprocessableEntityException('Billed quantity would become negative');
+  }
+
+  // -------------------------------------------------------------------------
   // Used by goods receipts
   // -------------------------------------------------------------------------
 

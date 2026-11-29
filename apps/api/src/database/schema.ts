@@ -571,6 +571,7 @@ export interface SalesOrderLinesTable {
   unit_cost: Numeric;
   line_cost: Numeric;
   delivered_qty: NumericDefault;
+  invoiced_qty: NumericDefault;
 }
 
 // ---------------------------------------------------------------------------
@@ -926,6 +927,7 @@ export interface PurchaseOrderLinesTable {
   unit_price: Numeric;
   line_total: NumericDefault;
   received_qty: NumericDefault;
+  billed_qty: NumericDefault;
   requisition_line_id: string | null;
   rfq_line_id: string | null;
   sales_order_line_id: string | null;
@@ -1082,6 +1084,479 @@ export interface ProductionOrdersTable {
   created_at: Timestamp;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 4: projects and finance
+// ---------------------------------------------------------------------------
+
+export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+
+export interface AccountsTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  type: AccountType;
+  subtype: string;
+  parent_id: string | null;
+  is_postable: Generated<boolean>;
+  is_active: Generated<boolean>;
+  description: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface AccountMappingsTable {
+  company_id: string;
+  key: string;
+  account_id: string;
+  updated_at: Timestamp;
+}
+
+export interface FinanceSettingsTable {
+  company_id: string;
+  default_emirate: Generated<string>;
+  price_tolerance_pct: NumericDefault;
+  customer_terms_days: Generated<number>;
+  supplier_terms_days: Generated<number>;
+  lock_date: DateNullable;
+  invoice_footer: string | null;
+  bank_details: string | null;
+  updated_at: Timestamp;
+}
+
+export interface FiscalPeriodsTable {
+  id: Generated<string>;
+  company_id: string;
+  fiscal_year: number;
+  period_no: number;
+  start_date: string;
+  end_date: string;
+  status: Generated<'open' | 'closed'>;
+  closed_by: string | null;
+  closed_at: TimestampNullable;
+}
+
+export type TaxKind =
+  'standard' | 'zero' | 'exempt' | 'reverse_charge' | 'import' | 'out_of_scope';
+
+export interface TaxCodesTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  direction: 'output' | 'input';
+  kind: TaxKind;
+  rate: NumericDefault;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
+}
+
+export type ProjectStatus =
+  'draft' | 'pending_approval' | 'active' | 'on_hold' | 'completed' | 'closed' | 'cancelled';
+
+export interface ProjectsTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  status: Generated<ProjectStatus>;
+  customer_id: string | null;
+  sales_order_id: string | null;
+  project_manager_id: string | null;
+  site_id: string | null;
+  location: string | null;
+  start_date: DateNullable;
+  end_date: DateNullable;
+  contract_value: NumericDefault;
+  budget_cost: NumericDefault;
+  approved_budget_cost: NumericNullable;
+  budget_revision: Generated<number>;
+  budget_approved_at: TimestampNullable;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  description: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type WbsCategory =
+  'materials' | 'labour' | 'subcontract' | 'equipment' | 'engineering' | 'logistics' | 'other';
+
+export interface ProjectWbsTable {
+  id: Generated<string>;
+  project_id: string;
+  parent_id: string | null;
+  code: string;
+  name: string;
+  category: Generated<WbsCategory>;
+  budget_cost: NumericDefault;
+  approved_budget_cost: NumericNullable;
+  sort_order: Generated<number>;
+}
+
+export interface ProjectMilestonesTable {
+  id: Generated<string>;
+  project_id: string;
+  wbs_id: string | null;
+  name: string;
+  due_date: DateNullable;
+  billing_pct: NumericNullable;
+  amount: NumericNullable;
+  status: Generated<'planned' | 'achieved' | 'invoiced'>;
+  achieved_at: DateNullable;
+  invoice_id: string | null;
+  sort_order: Generated<number>;
+  notes: string | null;
+}
+
+export type JournalStatus =
+  'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'cancelled';
+
+export interface JournalsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  journal_date: string;
+  period_id: string | null;
+  kind: Generated<'system' | 'manual' | 'opening' | 'reversal'>;
+  status: Generated<JournalStatus>;
+  source_type: string | null;
+  source_id: string | null;
+  source_number: string | null;
+  description: string;
+  reference: string | null;
+  total: NumericDefault;
+  txid: string | null;
+  reversal_of: string | null;
+  reversed_by: string | null;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  posted_at: TimestampNullable;
+  posted_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type PartyType = 'customer' | 'supplier';
+
+export interface JournalLinesTable {
+  id: Generated<string>;
+  journal_id: string;
+  line_no: number;
+  account_id: string;
+  debit: NumericDefault;
+  credit: NumericDefault;
+  description: string | null;
+  party_type: PartyType | null;
+  party_id: string | null;
+  project_id: string | null;
+  wbs_id: string | null;
+  department_id: string | null;
+  tax_code_id: string | null;
+}
+
+export interface GlEntriesTable {
+  id: Generated<string>;
+  company_id: string;
+  journal_id: string;
+  line_no: number;
+  posting_date: string;
+  period_id: string;
+  account_id: string;
+  debit: NumericDefault;
+  credit: NumericDefault;
+  description: string | null;
+  currency: Generated<string>;
+  amount_currency: NumericNullable;
+  fx_rate: NumericDefault;
+  party_type: PartyType | null;
+  party_id: string | null;
+  project_id: string | null;
+  wbs_id: string | null;
+  department_id: string | null;
+  tax_code_id: string | null;
+  is_tax: Generated<boolean>;
+  cost_category: string | null;
+  source_type: string | null;
+  source_id: string | null;
+  created_at: Timestamp;
+}
+
+export type InvoiceStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'posted'
+  | 'partially_paid'
+  | 'paid'
+  | 'cancelled';
+
+export interface CustomerInvoicesTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string | null;
+  kind: Generated<'invoice' | 'credit_note'>;
+  status: Generated<InvoiceStatus>;
+  customer_id: string;
+  sales_order_id: string | null;
+  project_id: string | null;
+  milestone_id: string | null;
+  original_invoice_id: string | null;
+  invoice_date: DateCol;
+  due_date: DateNullable;
+  currency: Generated<string>;
+  fx_rate: NumericDefault;
+  emirate: string | null;
+  customer_trn: string | null;
+  customer_reference: string | null;
+  payment_terms: string | null;
+  subtotal: NumericDefault;
+  vat_amount: NumericDefault;
+  total: NumericDefault;
+  total_base: NumericDefault;
+  amount_paid: NumericDefault;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  journal_id: string | null;
+  document_id: string | null;
+  notes: string | null;
+  reason: string | null;
+  posted_at: TimestampNullable;
+  posted_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface CustomerInvoiceLinesTable {
+  id: Generated<string>;
+  invoice_id: string;
+  line_no: number;
+  description: string;
+  quantity: Numeric;
+  uom: Generated<string>;
+  unit_price: Numeric;
+  line_total: NumericDefault;
+  tax_code_id: string;
+  vat_amount: NumericDefault;
+  account_id: string;
+  project_id: string | null;
+  wbs_id: string | null;
+  sales_order_line_id: string | null;
+}
+
+export type BillStatus = 'draft' | 'posted' | 'partially_paid' | 'paid' | 'cancelled';
+
+export interface VendorBillsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  kind: Generated<'bill' | 'debit_note'>;
+  status: Generated<BillStatus>;
+  supplier_id: string;
+  supplier_invoice_no: string;
+  purchase_order_id: string | null;
+  project_id: string | null;
+  bill_date: DateCol;
+  due_date: DateNullable;
+  currency: Generated<string>;
+  fx_rate: NumericDefault;
+  subtotal: NumericDefault;
+  vat_amount: NumericDefault;
+  total: NumericDefault;
+  total_base: NumericDefault;
+  amount_paid: NumericDefault;
+  match_issues: Json<{ line_no: number; issue: string }[]>;
+  journal_id: string | null;
+  notes: string | null;
+  posted_at: TimestampNullable;
+  posted_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface VendorBillLinesTable {
+  id: Generated<string>;
+  bill_id: string;
+  line_no: number;
+  description: string;
+  purchase_order_line_id: string | null;
+  quantity: Numeric;
+  unit_price: Numeric;
+  line_total: NumericDefault;
+  tax_code_id: string;
+  vat_amount: NumericDefault;
+  account_id: string | null;
+  project_id: string | null;
+  wbs_id: string | null;
+}
+
+export interface BankAccountsTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  bank_name: string | null;
+  iban: string | null;
+  account_no: string | null;
+  swift: string | null;
+  currency: Generated<string>;
+  account_id: string;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
+}
+
+export type PaymentStatus =
+  'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'cancelled';
+
+export interface PaymentsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  direction: 'in' | 'out';
+  status: Generated<PaymentStatus>;
+  party_type: PartyType;
+  party_id: string;
+  bank_account_id: string;
+  payment_date: DateCol;
+  currency: string;
+  fx_rate: NumericDefault;
+  amount: Numeric;
+  amount_base: NumericDefault;
+  allocated: NumericDefault;
+  method: Generated<'bank_transfer' | 'cheque' | 'cash' | 'card'>;
+  reference: string | null;
+  notes: string | null;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  journal_id: string | null;
+  posted_at: TimestampNullable;
+  posted_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface PaymentAllocationsTable {
+  id: Generated<string>;
+  company_id: string;
+  payment_id: string | null;
+  credit_note_id: string | null;
+  invoice_id: string | null;
+  bill_id: string | null;
+  amount: Numeric;
+  fx_difference: NumericDefault;
+  applied: Generated<boolean>;
+  created_at: Timestamp;
+}
+
+export interface BankStatementsTable {
+  id: Generated<string>;
+  company_id: string;
+  bank_account_id: string;
+  statement_date: string;
+  opening_balance: NumericNullable;
+  closing_balance: NumericNullable;
+  file_name: string | null;
+  line_count: Generated<number>;
+  imported_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface BankStatementLinesTable {
+  id: Generated<string>;
+  statement_id: string;
+  bank_account_id: string;
+  line_date: string;
+  description: string;
+  reference: string | null;
+  amount: Numeric;
+  status: Generated<'unmatched' | 'matched' | 'ignored'>;
+  matched_by: string | null;
+  matched_at: TimestampNullable;
+}
+
+export interface BankMatchesTable {
+  statement_line_id: string;
+  gl_entry_id: string;
+}
+
+export type AssetStatus = 'draft' | 'active' | 'fully_depreciated' | 'disposed';
+
+export interface FixedAssetsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  name: string;
+  category: string;
+  status: Generated<AssetStatus>;
+  acquisition_date: string;
+  in_service_date: string;
+  cost: Numeric;
+  salvage_value: NumericDefault;
+  useful_life_months: number;
+  method: Generated<'straight_line'>;
+  asset_account_id: string;
+  accumulated_account_id: string;
+  expense_account_id: string;
+  accumulated_depreciation: NumericDefault;
+  depreciated_through: DateNullable;
+  department_id: string | null;
+  project_id: string | null;
+  vendor_bill_id: string | null;
+  serial_no: string | null;
+  location: string | null;
+  acquisition_journal_id: string | null;
+  disposed_at: DateNullable;
+  disposal_proceeds: NumericNullable;
+  disposal_journal_id: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface DepreciationRunsTable {
+  id: Generated<string>;
+  company_id: string;
+  period_id: string;
+  period_end: string;
+  total: NumericDefault;
+  asset_count: Generated<number>;
+  journal_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface DepreciationLinesTable {
+  run_id: string;
+  asset_id: string;
+  amount: Numeric;
+}
+
+export interface VatReturnsTable {
+  id: Generated<string>;
+  company_id: string;
+  period_start: string;
+  period_end: string;
+  status: Generated<'draft' | 'filed'>;
+  boxes: Json<Record<string, unknown>>;
+  output_vat: NumericDefault;
+  input_vat: NumericDefault;
+  net_vat: NumericDefault;
+  filing_reference: string | null;
+  filed_at: TimestampNullable;
+  filed_by: string | null;
+  journal_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -1145,6 +1620,31 @@ export interface DB {
   count_lines: CountLinesTable;
   domain_events: DomainEventsTable;
   production_orders: ProductionOrdersTable;
+  accounts: AccountsTable;
+  account_mappings: AccountMappingsTable;
+  finance_settings: FinanceSettingsTable;
+  fiscal_periods: FiscalPeriodsTable;
+  tax_codes: TaxCodesTable;
+  projects: ProjectsTable;
+  project_wbs: ProjectWbsTable;
+  project_milestones: ProjectMilestonesTable;
+  journals: JournalsTable;
+  journal_lines: JournalLinesTable;
+  gl_entries: GlEntriesTable;
+  customer_invoices: CustomerInvoicesTable;
+  customer_invoice_lines: CustomerInvoiceLinesTable;
+  vendor_bills: VendorBillsTable;
+  vendor_bill_lines: VendorBillLinesTable;
+  bank_accounts: BankAccountsTable;
+  payments: PaymentsTable;
+  payment_allocations: PaymentAllocationsTable;
+  bank_statements: BankStatementsTable;
+  bank_statement_lines: BankStatementLinesTable;
+  bank_matches: BankMatchesTable;
+  fixed_assets: FixedAssetsTable;
+  depreciation_runs: DepreciationRunsTable;
+  depreciation_lines: DepreciationLinesTable;
+  vat_returns: VatReturnsTable;
 }
 
 export type User = Selectable<UsersTable>;

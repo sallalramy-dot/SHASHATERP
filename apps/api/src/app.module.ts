@@ -14,9 +14,12 @@ import { CrmModule } from './modules/crm/crm.module';
 import { EngineeringModule } from './modules/engineering/engineering.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { SalesSettingsModule } from './modules/sales-settings/sales-settings.service';
+import { FinanceCoreModule } from './modules/finance/finance-core.module';
 import { InventoryCoreModule } from './modules/inventory/inventory-core.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
+import { ProjectsModule } from './modules/projects/projects.module';
+import { FinanceModule } from './modules/finance/finance.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -39,9 +42,12 @@ import { ProcurementModule } from './modules/procurement/procurement.module';
     CrmModule,
     EngineeringModule,
     SalesModule,
+    FinanceCoreModule,
     InventoryCoreModule,
     ProcurementModule,
     InventoryModule,
+    ProjectsModule,
+    FinanceModule,
   ],
   controllers: [HealthController],
 })

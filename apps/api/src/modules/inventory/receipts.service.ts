@@ -13,6 +13,7 @@ import { emitEvent } from '../../common/domain-events';
 import { likePattern } from '../../common/columns';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { PostingService } from '../finance/posting.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
 import { LedgerService } from './ledger.service';
 import { WarehousesService } from './warehouses.service';
@@ -58,6 +59,7 @@ export class ReceiptsService {
     private readonly ledger: LedgerService,
     private readonly warehouses: WarehousesService,
     private readonly orders: PurchaseOrdersService,
+    private readonly posting: PostingService,
   ) {}
 
   list(
@@ -358,6 +360,7 @@ export class ReceiptsService {
             salesOrderId: po.sales_order_id,
             salesOrderLineId: p.pol.sales_order_line_id,
             projectReference: po.project_reference,
+            landedUnitCost: landed.div(p.qty),
           };
           await this.ledger.post(
             trx,
@@ -366,6 +369,31 @@ export class ReceiptsService {
               ? serialIds.map((serialId) => ({ ...common, serialId, quantity: 1 }))
               : [{ ...common, quantity: p.qty }],
           );
+        }
+        else {
+          // Services and non-stock items: the cost is incurred on receipt.
+          const value = p.base.plus(landed).toDecimalPlaces(2);
+          const projectId = await this.posting.projectFor(trx, companyId, {
+            projectReference: po.project_reference,
+            salesOrderId: po.sales_order_id,
+          });
+          await this.posting.post(trx, ctx, {
+            sourceType: 'goods_receipt',
+            sourceId: receipt.id,
+            sourceNumber: number,
+            description: `Services received: ${number}`,
+            lines: [
+              {
+                account: { key: projectId ? 'project_services' : 'default_expense' },
+                debit: value,
+                description: p.pol.description,
+                projectId,
+                costCategory: projectId ? 'subcontract' : null,
+              },
+              { account: { key: 'grni' }, credit: value.minus(landed.toDecimalPlaces(2)) },
+              { account: { key: 'landed_accrual' }, credit: landed.toDecimalPlaces(2) },
+            ],
+          });
         }
         await this.orders.applyReceipt(trx, po.id, p.pol.id, p.qty);
       }
