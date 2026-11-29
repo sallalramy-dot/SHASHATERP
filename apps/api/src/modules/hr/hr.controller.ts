@@ -375,8 +375,8 @@ export class HrController {
 
   @Get('me')
   @RequirePermissions('hr.self')
-  me(@Ctx() ctx: RequestContext) {
-    return this.employees.mine(ctx);
+  async me(@Ctx() ctx: RequestContext) {
+    return this.employees.get(ctx, await this.employees.mine(ctx));
   }
 
   @Get('employees')
