@@ -77,7 +77,16 @@ export class BillsService {
     private readonly salesSettings: SalesSettingsService,
   ) {}
 
-  list(ctx: RequestContext, f: { status?: string; supplierId?: string; search?: string; open?: boolean; purchaseOrderId?: string }) {
+  list(
+    ctx: RequestContext,
+    f: {
+      status?: string;
+      supplierId?: string;
+      search?: string;
+      open?: boolean;
+      purchaseOrderId?: string;
+    },
+  ) {
     let q = this.db
       .selectFrom('vendor_bills as b')
       .innerJoin('suppliers as s', 's.id', 'b.supplier_id')
@@ -95,7 +104,11 @@ export class BillsService {
     if (f.search) {
       const like = likePattern(f.search);
       q = q.where((eb) =>
-        eb.or([eb('b.number', 'ilike', like), eb('b.supplier_invoice_no', 'ilike', like), eb('s.name', 'ilike', like)]),
+        eb.or([
+          eb('b.number', 'ilike', like),
+          eb('b.supplier_invoice_no', 'ilike', like),
+          eb('s.name', 'ilike', like),
+        ]),
       );
     }
     return q.execute();
@@ -109,7 +122,13 @@ export class BillsService {
       .leftJoin('projects as p', 'p.id', 'b.project_id')
       .leftJoin('journals as j', 'j.id', 'b.journal_id')
       .selectAll('b')
-      .select(['s.name as supplier_name', 's.code as supplier_code', 'po.number as po_number', 'p.code as project_code', 'j.number as journal_number'])
+      .select([
+        's.name as supplier_name',
+        's.code as supplier_code',
+        'po.number as po_number',
+        'p.code as project_code',
+        'j.number as journal_number',
+      ])
       .where('b.id', '=', id)
       .where('b.company_id', '=', ctx.companyId!)
       .executeTakeFirst();
@@ -144,19 +163,33 @@ export class BillsService {
     const payments = await this.db
       .selectFrom('payment_allocations as pa')
       .innerJoin('payments as pay', 'pay.id', 'pa.payment_id')
-      .select(['pa.id', 'pa.amount', 'pay.id as payment_id', 'pay.number as payment_number', 'pay.payment_date', 'pay.status as payment_status'])
+      .select([
+        'pa.id',
+        'pa.amount',
+        'pay.id as payment_id',
+        'pay.number as payment_number',
+        'pay.payment_date',
+        'pay.status as payment_status',
+      ])
       .where('pa.bill_id', '=', id)
       .execute();
     return { ...b, balance: new Decimal(b.total).minus(b.amount_paid).toFixed(2), lines, payments };
   }
 
-  async create(ctx: RequestContext, input: BillInput & { supplierId: string; supplierInvoiceNo: string }) {
+  async create(
+    ctx: RequestContext,
+    input: BillInput & { supplierId: string; supplierInvoiceNo: string },
+  ) {
     const id = await this.db.transaction().execute((trx) => this.createIn(trx, ctx, input));
     return this.get(ctx, id);
   }
 
   /** Draft bill for what has been received on a PO and not yet billed. */
-  async fromPurchaseOrder(ctx: RequestContext, poId: string, input: { supplierInvoiceNo: string; billDate?: string | null }) {
+  async fromPurchaseOrder(
+    ctx: RequestContext,
+    poId: string,
+    input: { supplierInvoiceNo: string; billDate?: string | null },
+  ) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
       const po = await trx
@@ -175,12 +208,19 @@ export class BillsService {
       const open = lines
         .map((l) => ({ l, qty: new Decimal(l.received_qty).minus(l.billed_qty) }))
         .filter((x) => x.qty.gt(0));
-      if (!open.length) throw new UnprocessableEntityException('Nothing received on this PO is waiting to be billed');
+      if (!open.length)
+        throw new UnprocessableEntityException(
+          'Nothing received on this PO is waiting to be billed',
+        );
       const projectId = await this.posting.projectFor(trx, companyId, {
         projectReference: po.project_reference,
         salesOrderId: po.sales_order_id,
       });
-      const tax = await this.posting.taxCode(trx, companyId, new Decimal(po.vat_rate).gt(0) ? 'SR-P' : 'ZR-P');
+      const tax = await this.posting.taxCode(
+        trx,
+        companyId,
+        new Decimal(po.vat_rate).gt(0) ? 'SR-P' : 'ZR-P',
+      );
       return this.createIn(trx, ctx, {
         supplierId: po.supplier_id,
         supplierInvoiceNo: input.supplierInvoiceNo,
@@ -201,7 +241,11 @@ export class BillsService {
     return this.get(ctx, id);
   }
 
-  private async createIn(trx: Kysely<DB>, ctx: RequestContext, input: BillInput & { supplierId: string; supplierInvoiceNo: string }) {
+  private async createIn(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    input: BillInput & { supplierId: string; supplierInvoiceNo: string },
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(trx, companyId);
     const supplier = await trx
@@ -214,7 +258,8 @@ export class BillsService {
     await this.assertNotDuplicate(trx, companyId, supplier.id, input.supplierInvoiceNo);
     if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
     const currency = input.currency ?? supplier.currency;
-    const fx = input.fxRate ?? (await fxToBase(this.salesSettings, trx, companyId, currency)).toString();
+    const fx =
+      input.fxRate ?? (await fxToBase(this.salesSettings, trx, companyId, currency)).toString();
     const number = await this.sequences.next(trx, companyId, 'vendor_bill');
     const row = await trx
       .insertInto('vendor_bills')
@@ -249,13 +294,22 @@ export class BillsService {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const b = await this.lock(trx, companyId, id);
-      if (b.status !== 'draft') throw new ConflictException(`A ${b.status.replace('_', ' ')} bill cannot be edited`);
+      if (b.status !== 'draft')
+        throw new ConflictException(`A ${b.status.replace('_', ' ')} bill cannot be edited`);
       if (input.supplierInvoiceNo && input.supplierInvoiceNo !== b.supplier_invoice_no)
-        await this.assertNotDuplicate(trx, companyId, input.supplierId ?? b.supplier_id, input.supplierInvoiceNo, id);
+        await this.assertNotDuplicate(
+          trx,
+          companyId,
+          input.supplierId ?? b.supplier_id,
+          input.supplierInvoiceNo,
+          id,
+        );
       if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
       const set = {
         ...(input.supplierId !== undefined && { supplier_id: input.supplierId }),
-        ...(input.supplierInvoiceNo !== undefined && { supplier_invoice_no: input.supplierInvoiceNo }),
+        ...(input.supplierInvoiceNo !== undefined && {
+          supplier_invoice_no: input.supplierInvoiceNo,
+        }),
         ...(input.projectId !== undefined && { project_id: input.projectId }),
         ...(input.billDate && { bill_date: input.billDate }),
         ...(input.dueDate !== undefined && { due_date: input.dueDate }),
@@ -290,19 +344,28 @@ export class BillsService {
       throw new ForbiddenException('Only a finance manager can accept a price variance');
     const result = await this.db.transaction().execute(async (trx) => {
       const b = await this.lock(trx, companyId, id);
-      if (b.status !== 'draft') throw new ConflictException(`This bill is ${b.status.replace('_', ' ')}`);
+      if (b.status !== 'draft')
+        throw new ConflictException(`This bill is ${b.status.replace('_', ' ')}`);
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
       const issues = await this.matchIssues(trx, b);
       const blocking = issues.filter((i) => !(opts.acceptVariance && i.issue.startsWith('Price')));
       if (blocking.length) return { issues };
-      const supplier = await trx.selectFrom('suppliers').select(['id', 'name']).where('id', '=', b.supplier_id).executeTakeFirstOrThrow();
+      const supplier = await trx
+        .selectFrom('suppliers')
+        .select(['id', 'name'])
+        .where('id', '=', b.supplier_id)
+        .executeTakeFirstOrThrow();
       const settings = await this.posting.settings(trx, companyId);
       const fx = new Decimal(b.fx_rate);
       const pols = new Map(
-        (await this.orders.linesForBilling(trx, companyId, lines.map((l) => l.purchase_order_line_id).filter((x): x is string => !!x))).map(
-          (l) => [l.id, l],
-        ),
+        (
+          await this.orders.linesForBilling(
+            trx,
+            companyId,
+            lines.map((l) => l.purchase_order_line_id).filter((x): x is string => !!x),
+          )
+        ).map((l) => [l.id, l]),
       );
       const gl: PostingLine[] = [];
       let payable = new Decimal(0);
@@ -311,7 +374,12 @@ export class BillsService {
         const net = toBase(l.line_total, fx);
         const charged = toBase(l.vat_amount, fx);
         payable = payable.plus(net).plus(charged);
-        const common = { description: l.description, currency: b.currency, fxRate: fx, taxCodeId: tax.id };
+        const common = {
+          description: l.description,
+          currency: b.currency,
+          fxRate: fx,
+          taxCodeId: tax.id,
+        };
         if (l.purchase_order_line_id) {
           const pol = pols.get(l.purchase_order_line_id)!;
           const grni = toBase(new Decimal(l.quantity).times(pol.unit_price), pol.fx_rate);
@@ -319,7 +387,12 @@ export class BillsService {
             projectReference: pol.project_reference,
             salesOrderId: pol.sales_order_id,
           });
-          gl.push({ account: { key: 'grni' }, debit: grni, ...common, amountCurrency: l.line_total });
+          gl.push({
+            account: { key: 'grni' },
+            debit: grni,
+            ...common,
+            amountCurrency: l.line_total,
+          });
           if (!net.minus(grni).isZero())
             gl.push({
               account: { key: 'price_variance' },
@@ -341,12 +414,31 @@ export class BillsService {
           });
         }
         if (!charged.isZero())
-          gl.push({ account: { key: 'vat_input' }, debit: charged, ...common, description: `VAT: ${l.description}`.slice(0, 300), isTax: true, amountCurrency: l.vat_amount });
+          gl.push({
+            account: { key: 'vat_input' },
+            debit: charged,
+            ...common,
+            description: `VAT: ${l.description}`.slice(0, 300),
+            isTax: true,
+            amountCurrency: l.vat_amount,
+          });
         if (['reverse_charge', 'import'].includes(tax.kind)) {
           const self = net.times(tax.rate).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
           if (self.gt(0)) {
-            gl.push({ account: { key: 'vat_input' }, debit: self, taxCodeId: tax.id, isTax: true, description: `Reverse charge VAT: ${l.description}`.slice(0, 300) });
-            gl.push({ account: { key: 'vat_output' }, credit: self, taxCodeId: tax.id, isTax: true, description: `Reverse charge VAT: ${l.description}`.slice(0, 300) });
+            gl.push({
+              account: { key: 'vat_input' },
+              debit: self,
+              taxCodeId: tax.id,
+              isTax: true,
+              description: `Reverse charge VAT: ${l.description}`.slice(0, 300),
+            });
+            gl.push({
+              account: { key: 'vat_output' },
+              credit: self,
+              taxCodeId: tax.id,
+              isTax: true,
+              description: `Reverse charge VAT: ${l.description}`.slice(0, 300),
+            });
           }
         }
       }
@@ -387,14 +479,24 @@ export class BillsService {
         action: 'vendor_bill.posted',
         entityType: 'vendor_bill',
         entityId: id,
-        after: { total: b.total, total_base: payable.toFixed(2), journal: journal?.number, accepted_issues: issues },
+        after: {
+          total: b.total,
+          total_base: payable.toFixed(2),
+          journal: journal?.number,
+          accepted_issues: issues,
+        },
       });
       await emitEvent(trx, {
         companyId,
         type: 'vendor_bill.posted',
         aggregateType: 'vendor_bill',
         aggregateId: id,
-        payload: { number: b.number, supplier_id: b.supplier_id, total: b.total, currency: b.currency },
+        payload: {
+          number: b.number,
+          supplier_id: b.supplier_id,
+          total: b.total,
+          currency: b.currency,
+        },
       });
       return { issues: [] as MatchIssue[] };
     });
@@ -418,7 +520,8 @@ export class BillsService {
     await this.db.transaction().execute(async (trx) => {
       const b = await this.lock(trx, companyId, id);
       if (b.status === 'cancelled') throw new ConflictException('The bill is already cancelled');
-      if (['partially_paid', 'paid'].includes(b.status)) throw new ConflictException('Payments are allocated to this bill');
+      if (['partially_paid', 'paid'].includes(b.status))
+        throw new ConflictException('Payments are allocated to this bill');
       const pending = await trx
         .selectFrom('payment_allocations as pa')
         .innerJoin('payments as p', 'p.id', 'pa.payment_id')
@@ -426,13 +529,24 @@ export class BillsService {
         .where('pa.bill_id', '=', id)
         .where('p.status', 'not in', ['cancelled', 'rejected'])
         .executeTakeFirst();
-      if (pending) throw new ConflictException(`Payment ${pending.number} is planned for this bill`);
+      if (pending)
+        throw new ConflictException(`Payment ${pending.number} is planned for this bill`);
       if (b.status === 'posted') {
-        if (b.journal_id) await this.posting.reverse(trx, ctx, b.journal_id, { reason: reason ?? 'Bill voided' });
+        if (b.journal_id)
+          await this.posting.reverse(trx, ctx, b.journal_id, { reason: reason ?? 'Bill voided' });
         for (const l of await this.lines(trx, id))
-          if (l.purchase_order_line_id) await this.orders.applyBilled(trx, l.purchase_order_line_id, new Decimal(l.quantity).neg());
+          if (l.purchase_order_line_id)
+            await this.orders.applyBilled(
+              trx,
+              l.purchase_order_line_id,
+              new Decimal(l.quantity).neg(),
+            );
       }
-      await trx.updateTable('vendor_bills').set({ status: 'cancelled', updated_at: new Date() }).where('id', '=', id).execute();
+      await trx
+        .updateTable('vendor_bills')
+        .set({ status: 'cancelled', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
       await this.audit.record(trx, ctx, {
         action: b.status === 'posted' ? 'vendor_bill.voided' : 'vendor_bill.cancelled',
         entityType: 'vendor_bill',
@@ -464,7 +578,8 @@ export class BillsService {
         issues.push({ line_no: l.line_no, issue: 'The PO line no longer exists' });
         continue;
       }
-      if (pol.supplier_id !== b.supplier_id) issues.push({ line_no: l.line_no, issue: `${pol.po_number} is for another supplier` });
+      if (pol.supplier_id !== b.supplier_id)
+        issues.push({ line_no: l.line_no, issue: `${pol.po_number} is for another supplier` });
       const sum = (billedHere.get(pol.id) ?? new Decimal(0)).plus(l.quantity);
       billedHere.set(pol.id, sum);
       const billable = new Decimal(pol.received_qty).minus(pol.billed_qty);
@@ -487,7 +602,13 @@ export class BillsService {
     return issues;
   }
 
-  private async assertNotDuplicate(executor: Kysely<DB>, companyId: string, supplierId: string, invoiceNo: string, exceptId?: string) {
+  private async assertNotDuplicate(
+    executor: Kysely<DB>,
+    companyId: string,
+    supplierId: string,
+    invoiceNo: string,
+    exceptId?: string,
+  ) {
     const dup = await executor
       .selectFrom('vendor_bills')
       .select('number')
@@ -497,37 +618,56 @@ export class BillsService {
       .where('status', '!=', 'cancelled')
       .$if(!!exceptId, (q) => q.where('id', '!=', exceptId!))
       .executeTakeFirst();
-    if (dup) throw new ConflictException(`Supplier invoice ${invoiceNo} is already entered as ${dup.number}`);
+    if (dup)
+      throw new ConflictException(
+        `Supplier invoice ${invoiceNo} is already entered as ${dup.number}`,
+      );
   }
 
   private lines(executor: Kysely<DB>, billId: string) {
-    return executor.selectFrom('vendor_bill_lines').selectAll().where('bill_id', '=', billId).orderBy('line_no').execute();
+    return executor
+      .selectFrom('vendor_bill_lines')
+      .selectAll()
+      .where('bill_id', '=', billId)
+      .orderBy('line_no')
+      .execute();
   }
 
   private async writeLines(trx: Kysely<DB>, b: Bill, lines: BillLineInput[]) {
     const companyId = b.company_id;
     const defaultTax = await this.posting.taxCode(trx, companyId, 'SR-P');
     const pols = new Map(
-      (await this.orders.linesForBilling(trx, companyId, lines.map((l) => l.purchaseOrderLineId).filter((x): x is string => !!x))).map((p) => [
-        p.id,
-        p,
-      ]),
+      (
+        await this.orders.linesForBilling(
+          trx,
+          companyId,
+          lines.map((l) => l.purchaseOrderLineId).filter((x): x is string => !!x),
+        )
+      ).map((p) => [p.id, p]),
     );
     const prepared = [];
     for (const [i, l] of lines.entries()) {
-      const tax = l.taxCodeId ? await this.posting.taxCode(trx, companyId, l.taxCodeId) : defaultTax;
-      if (tax.direction !== 'input') throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is a sales tax code`);
+      const tax = l.taxCodeId
+        ? await this.posting.taxCode(trx, companyId, l.taxCodeId)
+        : defaultTax;
+      if (tax.direction !== 'input')
+        throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is a sales tax code`);
       let description = l.description ?? null;
       if (l.purchaseOrderLineId) {
         const pol = pols.get(l.purchaseOrderLineId);
         if (!pol) throw new UnprocessableEntityException(`Line ${i + 1}: unknown PO line`);
         if (pol.supplier_id !== b.supplier_id)
-          throw new UnprocessableEntityException(`Line ${i + 1}: ${pol.po_number} is for another supplier`);
+          throw new UnprocessableEntityException(
+            `Line ${i + 1}: ${pol.po_number} is for another supplier`,
+          );
         if (pol.currency !== b.currency)
-          throw new UnprocessableEntityException(`Line ${i + 1}: ${pol.po_number} is in ${pol.currency}, the bill in ${b.currency}`);
+          throw new UnprocessableEntityException(
+            `Line ${i + 1}: ${pol.po_number} is in ${pol.currency}, the bill in ${b.currency}`,
+          );
         description = description ?? `${pol.po_number}/${pol.line_no}: ${pol.description}`;
       } else {
-        if (!l.accountId) throw new UnprocessableEntityException(`Line ${i + 1}: choose an account or a PO line`);
+        if (!l.accountId)
+          throw new UnprocessableEntityException(`Line ${i + 1}: choose an account or a PO line`);
         const acc = await trx
           .selectFrom('accounts')
           .select(['code', 'is_postable', 'is_active', 'subtype'])
@@ -535,16 +675,22 @@ export class BillsService {
           .where('company_id', '=', companyId)
           .executeTakeFirst();
         if (!acc || !acc.is_postable || !acc.is_active)
-          throw new UnprocessableEntityException(`Line ${i + 1}: the account does not accept postings`);
+          throw new UnprocessableEntityException(
+            `Line ${i + 1}: the account does not accept postings`,
+          );
         if (['receivable', 'payable', 'bank'].includes(acc.subtype))
-          throw new UnprocessableEntityException(`Line ${i + 1}: account ${acc.code} cannot be used on a bill`);
-        if (!description) throw new UnprocessableEntityException(`Line ${i + 1}: add a description`);
+          throw new UnprocessableEntityException(
+            `Line ${i + 1}: account ${acc.code} cannot be used on a bill`,
+          );
+        if (!description)
+          throw new UnprocessableEntityException(`Line ${i + 1}: add a description`);
       }
       const projectId = l.projectId ?? null;
       if (projectId) await this.projects.assertOpenProject(trx, companyId, projectId);
       if (l.wbsId) {
         const p = projectId ?? b.project_id;
-        if (!p) throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
+        if (!p)
+          throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
         await this.projects.assertWbs(trx, p, l.wbsId);
       }
       // Reverse-charge and import VAT is not charged by the supplier.

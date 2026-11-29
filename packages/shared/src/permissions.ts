@@ -77,7 +77,8 @@ export const PERMISSIONS = {
   'inventory.adjustments.manage': 'Run stock counts, prepare and post stock adjustments',
   // Projects
   'projects.read': 'View projects, WBS, milestones and progress',
-  'projects.manage': 'Create and edit projects, budgets and milestones; submit budgets for approval',
+  'projects.manage':
+    'Create and edit projects, budgets and milestones; submit budgets for approval',
   'projects.costs.read': 'See project budgets, actual and committed costs and margins',
 
   // Finance

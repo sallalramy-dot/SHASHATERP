@@ -68,8 +68,16 @@ export class JournalsService implements OnModuleInit {
         .executeTakeFirst();
       if (!j || j.status !== 'pending_approval' || j.approval_round !== outcome.revision) return;
       const status: JournalStatus =
-        outcome.status === 'approved' ? 'approved' : outcome.status === 'rejected' ? 'rejected' : 'draft';
-      await trx.updateTable('journals').set({ status, updated_at: new Date() }).where('id', '=', j.id).execute();
+        outcome.status === 'approved'
+          ? 'approved'
+          : outcome.status === 'rejected'
+            ? 'rejected'
+            : 'draft';
+      await trx
+        .updateTable('journals')
+        .set({ status, updated_at: new Date() })
+        .where('id', '=', j.id)
+        .execute();
       await this.audit.record(trx, ctx, {
         action: `journal.${outcome.status}`,
         entityType: 'journal',
@@ -81,7 +89,14 @@ export class JournalsService implements OnModuleInit {
 
   async list(
     ctx: RequestContext,
-    f: { status?: string; kind?: string; search?: string; from?: string; to?: string; sourceType?: string },
+    f: {
+      status?: string;
+      kind?: string;
+      search?: string;
+      from?: string;
+      to?: string;
+      sourceType?: string;
+    },
   ) {
     let q = this.db
       .selectFrom('journals as j')
@@ -119,7 +134,11 @@ export class JournalsService implements OnModuleInit {
       .leftJoin('journals as orig', 'orig.id', 'j.reversal_of')
       .leftJoin('users as u', 'u.id', 'j.posted_by')
       .selectAll('j')
-      .select(['rev.number as reversed_by_number', 'orig.number as reversal_of_number', 'u.display_name as posted_by_name'])
+      .select([
+        'rev.number as reversed_by_number',
+        'orig.number as reversal_of_number',
+        'u.display_name as posted_by_name',
+      ])
       .where('j.id', '=', id)
       .where('j.company_id', '=', companyId)
       .executeTakeFirst();
@@ -187,7 +206,11 @@ export class JournalsService implements OnModuleInit {
             .where('l.journal_id', '=', id)
             .orderBy('l.line_no')
             .execute();
-    return { ...j, lines, approval: await this.approvals.summary(companyId, j.approval_request_id) };
+    return {
+      ...j,
+      lines,
+      approval: await this.approvals.summary(companyId, j.approval_request_id),
+    };
   }
 
   async create(ctx: RequestContext, input: JournalInput & { description: string }) {
@@ -211,7 +234,11 @@ export class JournalsService implements OnModuleInit {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await trx.updateTable('journals').set({ source_id: row.id, source_number: number }).where('id', '=', row.id).execute();
+      await trx
+        .updateTable('journals')
+        .set({ source_id: row.id, source_number: number })
+        .where('id', '=', row.id)
+        .execute();
       await this.writeLines(trx, companyId, row.id, input.lines ?? []);
       await this.audit.record(trx, ctx, {
         action: 'journal.created',
@@ -255,7 +282,8 @@ export class JournalsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const j = await this.lock(trx, companyId, id);
-      if (!['draft', 'rejected'].includes(j.status)) throw new ConflictException(`This journal is ${j.status}`);
+      if (!['draft', 'rejected'].includes(j.status))
+        throw new ConflictException(`This journal is ${j.status}`);
       const lines = await this.lines(trx, id);
       const total = this.checkBalanced(lines);
       await this.posting.assertOpen(trx, companyId, j.journal_date);
@@ -307,9 +335,16 @@ export class JournalsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const j = await this.lock(trx, companyId, id);
-      if (j.status !== 'approved') throw new ConflictException('Only an approved journal can be posted');
+      if (j.status !== 'approved')
+        throw new ConflictException('Only an approved journal can be posted');
       const lines = await this.lines(trx, id);
-      const check = await this.approvals.check(companyId, 'journal_entry', id, this.materialFields(j, lines), trx);
+      const check = await this.approvals.check(
+        companyId,
+        'journal_entry',
+        id,
+        this.materialFields(j, lines),
+        trx,
+      );
       if (!check.approved)
         throw new ConflictException(
           check.reason === 'changed_since_approval'
@@ -354,13 +389,25 @@ export class JournalsService implements OnModuleInit {
       const j = await this.lock(trx, ctx.companyId!, id);
       if (!['draft', 'rejected', 'approved'].includes(j.status))
         throw new ConflictException(`A ${j.status.replace('_', ' ')} journal cannot be cancelled`);
-      await trx.updateTable('journals').set({ status: 'cancelled', updated_at: new Date() }).where('id', '=', id).execute();
-      await this.audit.record(trx, ctx, { action: 'journal.cancelled', entityType: 'journal', entityId: id });
+      await trx
+        .updateTable('journals')
+        .set({ status: 'cancelled', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'journal.cancelled',
+        entityType: 'journal',
+        entityId: id,
+      });
     });
     return this.get(ctx, id);
   }
 
-  async reverse(ctx: RequestContext, id: string, input: { date?: string | null; reason?: string | null }) {
+  async reverse(
+    ctx: RequestContext,
+    id: string,
+    input: { date?: string | null; reason?: string | null },
+  ) {
     const companyId = ctx.companyId!;
     const j = await this.lock(this.db, companyId, id);
     if (j.kind !== 'manual' && j.kind !== 'opening')
@@ -376,7 +423,8 @@ export class JournalsService implements OnModuleInit {
   // -------------------------------------------------------------------------
 
   private checkBalanced(lines: { debit: string; credit: string }[]) {
-    if (lines.length < 2) throw new UnprocessableEntityException('A journal needs at least two lines');
+    if (lines.length < 2)
+      throw new UnprocessableEntityException('A journal needs at least two lines');
     const dr = lines.reduce((s, l) => s.plus(l.debit), new Decimal(0));
     const cr = lines.reduce((s, l) => s.plus(l.credit), new Decimal(0));
     if (!dr.eq(cr))
@@ -389,7 +437,14 @@ export class JournalsService implements OnModuleInit {
 
   private materialFields(
     j: { journal_date: string; kind: string },
-    lines: { account_id: string; debit: string; credit: string; project_id: string | null; party_id: string | null; tax_code_id: string | null }[],
+    lines: {
+      account_id: string;
+      debit: string;
+      credit: string;
+      project_id: string | null;
+      party_id: string | null;
+      tax_code_id: string | null;
+    }[],
   ) {
     return {
       date: j.journal_date,
@@ -406,16 +461,29 @@ export class JournalsService implements OnModuleInit {
   }
 
   private lines(executor: Kysely<DB>, journalId: string) {
-    return executor.selectFrom('journal_lines').selectAll().where('journal_id', '=', journalId).orderBy('line_no').execute();
+    return executor
+      .selectFrom('journal_lines')
+      .selectAll()
+      .where('journal_id', '=', journalId)
+      .orderBy('line_no')
+      .execute();
   }
 
-  private async writeLines(trx: Kysely<DB>, companyId: string, journalId: string, lines: JournalLineInput[]) {
+  private async writeLines(
+    trx: Kysely<DB>,
+    companyId: string,
+    journalId: string,
+    lines: JournalLineInput[],
+  ) {
     for (const [i, l] of lines.entries()) {
       const dr = new Decimal(l.debit || 0);
       const cr = new Decimal(l.credit || 0);
       if (dr.gt(0) && cr.gt(0))
-        throw new UnprocessableEntityException(`Line ${i + 1}: enter a debit or a credit, not both`);
-      if (dr.isZero() && cr.isZero()) throw new UnprocessableEntityException(`Line ${i + 1}: the amount is zero`);
+        throw new UnprocessableEntityException(
+          `Line ${i + 1}: enter a debit or a credit, not both`,
+        );
+      if (dr.isZero() && cr.isZero())
+        throw new UnprocessableEntityException(`Line ${i + 1}: the amount is zero`);
       const acc = await trx
         .selectFrom('accounts')
         .select(['code', 'is_postable', 'is_active', 'subtype'])
@@ -424,7 +492,9 @@ export class JournalsService implements OnModuleInit {
         .executeTakeFirst();
       if (!acc) throw new UnprocessableEntityException(`Line ${i + 1}: unknown account`);
       if (!acc.is_postable || !acc.is_active)
-        throw new UnprocessableEntityException(`Line ${i + 1}: account ${acc.code} does not accept postings`);
+        throw new UnprocessableEntityException(
+          `Line ${i + 1}: account ${acc.code} does not accept postings`,
+        );
       if (['receivable', 'payable'].includes(acc.subtype) && !l.partyId)
         throw new UnprocessableEntityException(
           `Line ${i + 1}: name the ${acc.subtype === 'receivable' ? 'customer' : 'supplier'} for account ${acc.code}`,
@@ -437,11 +507,15 @@ export class JournalsService implements OnModuleInit {
           .where('id', '=', l.partyId)
           .where('company_id', '=', companyId)
           .executeTakeFirst();
-        if (!party) throw new UnprocessableEntityException(`Line ${i + 1}: unknown ${l.partyType ?? 'customer'}`);
+        if (!party)
+          throw new UnprocessableEntityException(
+            `Line ${i + 1}: unknown ${l.partyType ?? 'customer'}`,
+          );
       }
       if (l.projectId) await this.projects.assertOpenProject(trx, companyId, l.projectId);
       if (l.wbsId) {
-        if (!l.projectId) throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
+        if (!l.projectId)
+          throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
         await this.projects.assertWbs(trx, l.projectId, l.wbsId);
       }
       if (l.taxCodeId) await this.posting.taxCode(trx, companyId, l.taxCodeId);
@@ -468,7 +542,11 @@ export class JournalsService implements OnModuleInit {
         )
         .execute();
     const total = lines.reduce((s, l) => s.plus(l.debit || 0), new Decimal(0));
-    await trx.updateTable('journals').set({ total: total.toFixed(2) }).where('id', '=', journalId).execute();
+    await trx
+      .updateTable('journals')
+      .set({ total: total.toFixed(2) })
+      .where('id', '=', journalId)
+      .execute();
   }
 
   private async lock(executor: Kysely<DB>, companyId: string, id: string) {

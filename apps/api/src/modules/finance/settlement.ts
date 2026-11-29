@@ -4,7 +4,10 @@ import type { Kysely } from 'kysely';
 import type { BillStatus, DB, InvoiceStatus } from '../../database/schema';
 
 /** Paid status from total and amount settled. */
-export function paidStatus<T extends InvoiceStatus | BillStatus>(total: Decimal.Value, paid: Decimal.Value): T {
+export function paidStatus<T extends InvoiceStatus | BillStatus>(
+  total: Decimal.Value,
+  paid: Decimal.Value,
+): T {
   const p = new Decimal(paid);
   if (p.lte(0)) return 'posted' as T;
   if (p.gte(total)) return 'paid' as T;
@@ -32,7 +35,11 @@ export async function settleInvoice(trx: Kysely<DB>, invoiceId: string, amount: 
   if (paid.lt(0)) throw new UnprocessableEntityException(`${inv.number}: settlement below zero`);
   await trx
     .updateTable('customer_invoices')
-    .set({ amount_paid: paid.toFixed(2), status: paidStatus<InvoiceStatus>(inv.total, paid), updated_at: new Date() })
+    .set({
+      amount_paid: paid.toFixed(2),
+      status: paidStatus<InvoiceStatus>(inv.total, paid),
+      updated_at: new Date(),
+    })
     .where('id', '=', inv.id)
     .execute();
 }
@@ -54,13 +61,21 @@ export async function settleBill(trx: Kysely<DB>, billId: string, amount: Decima
   if (paid.lt(0)) throw new UnprocessableEntityException(`${bill.number}: settlement below zero`);
   await trx
     .updateTable('vendor_bills')
-    .set({ amount_paid: paid.toFixed(2), status: paidStatus<BillStatus>(bill.total, paid), updated_at: new Date() })
+    .set({
+      amount_paid: paid.toFixed(2),
+      status: paidStatus<BillStatus>(bill.total, paid),
+      updated_at: new Date(),
+    })
     .where('id', '=', bill.id)
     .execute();
 }
 
 /** Line net and VAT rounded to fils, as on the tax invoice. */
-export function lineAmounts(quantity: Decimal.Value, unitPrice: Decimal.Value, ratePct: Decimal.Value) {
+export function lineAmounts(
+  quantity: Decimal.Value,
+  unitPrice: Decimal.Value,
+  ratePct: Decimal.Value,
+) {
   const net = new Decimal(quantity).times(unitPrice).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   const vat = net.times(ratePct).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
   return { net, vat };

@@ -74,8 +74,16 @@ export class PaymentsService implements OnModuleInit {
         .executeTakeFirst();
       if (!p || p.status !== 'pending_approval' || p.approval_round !== outcome.revision) return;
       const status: PaymentStatus =
-        outcome.status === 'approved' ? 'approved' : outcome.status === 'rejected' ? 'rejected' : 'draft';
-      await trx.updateTable('payments').set({ status, updated_at: new Date() }).where('id', '=', p.id).execute();
+        outcome.status === 'approved'
+          ? 'approved'
+          : outcome.status === 'rejected'
+            ? 'rejected'
+            : 'draft';
+      await trx
+        .updateTable('payments')
+        .set({ status, updated_at: new Date() })
+        .where('id', '=', p.id)
+        .execute();
       await this.audit.record(trx, ctx, {
         action: `payment.${outcome.status}`,
         entityType: 'payment',
@@ -87,12 +95,19 @@ export class PaymentsService implements OnModuleInit {
 
   // -------------------------------------------------------------------------
 
-  async list(ctx: RequestContext, f: { direction?: string; status?: string; partyId?: string; search?: string }) {
+  async list(
+    ctx: RequestContext,
+    f: { direction?: string; status?: string; partyId?: string; search?: string },
+  ) {
     let q = this.db
       .selectFrom('payments as p')
       .innerJoin('bank_accounts as b', 'b.id', 'p.bank_account_id')
-      .leftJoin('customers as c', (j) => j.onRef('c.id', '=', 'p.party_id').on('p.party_type', '=', 'customer'))
-      .leftJoin('suppliers as s', (j) => j.onRef('s.id', '=', 'p.party_id').on('p.party_type', '=', 'supplier'))
+      .leftJoin('customers as c', (j) =>
+        j.onRef('c.id', '=', 'p.party_id').on('p.party_type', '=', 'customer'),
+      )
+      .leftJoin('suppliers as s', (j) =>
+        j.onRef('s.id', '=', 'p.party_id').on('p.party_type', '=', 'supplier'),
+      )
       .selectAll('p')
       .select((eb) => [
         'b.code as bank_code',
@@ -108,7 +123,14 @@ export class PaymentsService implements OnModuleInit {
     if (f.partyId) q = q.where('p.party_id', '=', f.partyId);
     if (f.search) {
       const like = likePattern(f.search);
-      q = q.where((eb) => eb.or([eb('p.number', 'ilike', like), eb('p.reference', 'ilike', like), eb('c.name', 'ilike', like), eb('s.name', 'ilike', like)]));
+      q = q.where((eb) =>
+        eb.or([
+          eb('p.number', 'ilike', like),
+          eb('p.reference', 'ilike', like),
+          eb('c.name', 'ilike', like),
+          eb('s.name', 'ilike', like),
+        ]),
+      );
     }
     return q.execute();
   }
@@ -118,8 +140,12 @@ export class PaymentsService implements OnModuleInit {
     const p = await this.db
       .selectFrom('payments as p')
       .innerJoin('bank_accounts as b', 'b.id', 'p.bank_account_id')
-      .leftJoin('customers as c', (j) => j.onRef('c.id', '=', 'p.party_id').on('p.party_type', '=', 'customer'))
-      .leftJoin('suppliers as s', (j) => j.onRef('s.id', '=', 'p.party_id').on('p.party_type', '=', 'supplier'))
+      .leftJoin('customers as c', (j) =>
+        j.onRef('c.id', '=', 'p.party_id').on('p.party_type', '=', 'customer'),
+      )
+      .leftJoin('suppliers as s', (j) =>
+        j.onRef('s.id', '=', 'p.party_id').on('p.party_type', '=', 'supplier'),
+      )
       .leftJoin('journals as j', 'j.id', 'p.journal_id')
       .selectAll('p')
       .select((eb) => [
@@ -159,15 +185,29 @@ export class PaymentsService implements OnModuleInit {
     };
   }
 
-  async create(ctx: RequestContext, input: PaymentInput & { direction: 'in' | 'out'; partyId: string; bankAccountId: string; amount: string }) {
+  async create(
+    ctx: RequestContext,
+    input: PaymentInput & {
+      direction: 'in' | 'out';
+      partyId: string;
+      bankAccountId: string;
+      amount: string;
+    },
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(this.db, companyId);
     const id = await this.db.transaction().execute(async (trx) => {
       const partyType = input.direction === 'in' ? 'customer' : 'supplier';
       await this.party(trx, companyId, partyType, input.partyId);
       const bank = await this.bank(trx, companyId, input.bankAccountId);
-      const fx = input.fxRate ?? (await fxToBase(this.salesSettings, trx, companyId, bank.currency)).toString();
-      const number = await this.sequences.next(trx, companyId, input.direction === 'in' ? 'receipt_voucher' : 'payment_voucher');
+      const fx =
+        input.fxRate ??
+        (await fxToBase(this.salesSettings, trx, companyId, bank.currency)).toString();
+      const number = await this.sequences.next(
+        trx,
+        companyId,
+        input.direction === 'in' ? 'receipt_voucher' : 'payment_voucher',
+      );
       const row = await trx
         .insertInto('payments')
         .values({
@@ -195,7 +235,12 @@ export class PaymentsService implements OnModuleInit {
         action: 'payment.created',
         entityType: 'payment',
         entityId: row.id,
-        after: { number, direction: input.direction, amount: input.amount, currency: bank.currency },
+        after: {
+          number,
+          direction: input.direction,
+          amount: input.amount,
+          currency: bank.currency,
+        },
       });
       return row.id;
     });
@@ -210,8 +255,13 @@ export class PaymentsService implements OnModuleInit {
         throw new ConflictException(`A ${p.status.replace('_', ' ')} payment cannot be edited`);
       if (input.partyId) await this.party(trx, companyId, p.party_type, input.partyId);
       let currency = p.currency;
-      if (input.bankAccountId) currency = (await this.bank(trx, companyId, input.bankAccountId)).currency;
-      const fx = input.fxRate ?? (currency !== p.currency ? (await fxToBase(this.salesSettings, trx, companyId, currency)).toString() : p.fx_rate);
+      if (input.bankAccountId)
+        currency = (await this.bank(trx, companyId, input.bankAccountId)).currency;
+      const fx =
+        input.fxRate ??
+        (currency !== p.currency
+          ? (await fxToBase(this.salesSettings, trx, companyId, currency)).toString()
+          : p.fx_rate);
       const amount = input.amount ?? p.amount;
       const set = {
         ...(input.partyId && { party_id: input.partyId }),
@@ -230,7 +280,12 @@ export class PaymentsService implements OnModuleInit {
       const current = await this.lock(trx, companyId, id);
       if (input.allocations) await this.writeAllocations(trx, current, input.allocations);
       else await this.checkAllocationTotal(trx, current);
-      await this.audit.record(trx, ctx, { action: 'payment.updated', entityType: 'payment', entityId: id, after: { ...set, updated_at: undefined } });
+      await this.audit.record(trx, ctx, {
+        action: 'payment.updated',
+        entityType: 'payment',
+        entityId: id,
+        after: { ...set, updated_at: undefined },
+      });
     });
     return this.get(ctx, id);
   }
@@ -239,8 +294,10 @@ export class PaymentsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
-      if (p.direction !== 'out') throw new ConflictException('Customer receipts are posted directly');
-      if (!['draft', 'rejected'].includes(p.status)) throw new ConflictException(`This payment is ${p.status}`);
+      if (p.direction !== 'out')
+        throw new ConflictException('Customer receipts are posted directly');
+      if (!['draft', 'rejected'].includes(p.status))
+        throw new ConflictException(`This payment is ${p.status}`);
       const party = await this.party(trx, companyId, p.party_type, p.party_id);
       const round = p.approval_round + 1;
       const request = await this.approvals.submit(
@@ -267,7 +324,12 @@ export class PaymentsService implements OnModuleInit {
         })
         .where('id', '=', id)
         .execute();
-      await this.audit.record(trx, ctx, { action: 'payment.submitted', entityType: 'payment', entityId: id, after: { round, request_id: request.id } });
+      await this.audit.record(trx, ctx, {
+        action: 'payment.submitted',
+        entityType: 'payment',
+        entityId: id,
+        after: { round, request_id: request.id },
+      });
     });
     return this.get(ctx, id);
   }
@@ -284,10 +346,18 @@ export class PaymentsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
-      if (p.direction === 'in' && p.status !== 'draft') throw new ConflictException(`This receipt is ${p.status}`);
+      if (p.direction === 'in' && p.status !== 'draft')
+        throw new ConflictException(`This receipt is ${p.status}`);
       if (p.direction === 'out') {
-        if (p.status !== 'approved') throw new ConflictException('Only an approved payment can be posted');
-        const check = await this.approvals.check(companyId, 'payment_voucher', id, await this.materialFields(trx, p), trx);
+        if (p.status !== 'approved')
+          throw new ConflictException('Only an approved payment can be posted');
+        const check = await this.approvals.check(
+          companyId,
+          'payment_voucher',
+          id,
+          await this.materialFields(trx, p),
+          trx,
+        );
         if (!check.approved)
           throw new ConflictException(
             check.reason === 'changed_since_approval'
@@ -305,7 +375,14 @@ export class PaymentsService implements OnModuleInit {
         sourceNumber: p.number,
         description: `${p.direction === 'in' ? 'Receipt from' : 'Payment to'} ${party.name}: ${p.number}`,
         reference: p.reference,
-        lines: await this.glLines(trx, p, bank.account_id, party.name, allocations, new Decimal(p.amount)),
+        lines: await this.glLines(
+          trx,
+          p,
+          bank.account_id,
+          party.name,
+          allocations,
+          new Decimal(p.amount),
+        ),
       });
       let allocated = new Decimal(0);
       for (const a of allocations) {
@@ -341,7 +418,13 @@ export class PaymentsService implements OnModuleInit {
         type: p.direction === 'in' ? 'receipt.posted' : 'payment.posted',
         aggregateType: 'payment',
         aggregateId: id,
-        payload: { number: p.number, party_id: p.party_id, amount: p.amount, currency: p.currency, date: p.payment_date },
+        payload: {
+          number: p.number,
+          party_id: p.party_id,
+          amount: p.amount,
+          currency: p.currency,
+          date: p.payment_date,
+        },
       });
     });
     return this.get(ctx, id);
@@ -355,14 +438,22 @@ export class PaymentsService implements OnModuleInit {
       if (p.status !== 'posted') throw new ConflictException('Post the payment first');
       const free = new Decimal(p.amount).minus(p.allocated);
       const total = list.reduce((s, a) => s.plus(a.amount), new Decimal(0));
-      if (total.gt(free)) throw new UnprocessableEntityException(`Only ${free.toFixed(2)} is unallocated`);
+      if (total.gt(free))
+        throw new UnprocessableEntityException(`Only ${free.toFixed(2)} is unallocated`);
       const party = await this.party(trx, companyId, p.party_type, p.party_id);
       const ids: string[] = [];
       for (const a of list) {
         await this.checkDocument(trx, p, a);
         const row = await trx
           .insertInto('payment_allocations')
-          .values({ company_id: companyId, payment_id: id, invoice_id: a.invoiceId ?? null, bill_id: a.billId ?? null, amount: a.amount, applied: true })
+          .values({
+            company_id: companyId,
+            payment_id: id,
+            invoice_id: a.invoiceId ?? null,
+            bill_id: a.billId ?? null,
+            amount: a.amount,
+            applied: true,
+          })
           .returning('id')
           .executeTakeFirstOrThrow();
         ids.push(row.id);
@@ -377,18 +468,41 @@ export class PaymentsService implements OnModuleInit {
         const atDoc = toBase(a.amount, a.doc_fx_rate!);
         const advanceSide = p.direction === 'in' ? 'debit' : 'credit';
         const docSide = p.direction === 'in' ? 'credit' : 'debit';
-        lines.push({ account: { key }, [advanceSide]: atPay, partyType: p.party_type, partyId: p.party_id, description: `Advance ${p.number} applied` });
-        lines.push({ account: { key }, [docSide]: atDoc, partyType: p.party_type, partyId: p.party_id, description: `${a.document_number}` });
+        lines.push({
+          account: { key },
+          [advanceSide]: atPay,
+          partyType: p.party_type,
+          partyId: p.party_id,
+          description: `Advance ${p.number} applied`,
+        });
+        lines.push({
+          account: { key },
+          [docSide]: atDoc,
+          partyType: p.party_type,
+          partyId: p.party_id,
+          description: `${a.document_number}`,
+        });
         if (a.invoice_id) await settleInvoice(trx, a.invoice_id, new Decimal(a.amount));
         if (a.bill_id) await settleBill(trx, a.bill_id, new Decimal(a.amount));
-        await trx.updateTable('payment_allocations').set({ fx_difference: (await this.fxDiff(trx, p, a)).toFixed(2) }).where('id', '=', a.id).execute();
+        await trx
+          .updateTable('payment_allocations')
+          .set({ fx_difference: (await this.fxDiff(trx, p, a)).toFixed(2) })
+          .where('id', '=', a.id)
+          .execute();
       }
-      const residual = lines.reduce((s, l) => s.plus(l.debit ?? 0).minus(l.credit ?? 0), new Decimal(0));
+      const residual = lines.reduce(
+        (s, l) => s.plus(l.debit ?? 0).minus(l.credit ?? 0),
+        new Decimal(0),
+      );
       if (!residual.isZero()) {
         lines.push(
           residual.gt(0)
             ? { account: { key: 'fx_gain' }, credit: residual, description: 'Exchange difference' }
-            : { account: { key: 'fx_loss' }, debit: residual.neg(), description: 'Exchange difference' },
+            : {
+                account: { key: 'fx_loss' },
+                debit: residual.neg(),
+                description: 'Exchange difference',
+              },
         );
         await this.posting.post(trx, ctx, {
           sourceType: 'payment',
@@ -398,8 +512,17 @@ export class PaymentsService implements OnModuleInit {
           lines,
         });
       }
-      await trx.updateTable('payments').set({ allocated: new Decimal(p.allocated).plus(total).toFixed(2), updated_at: new Date() }).where('id', '=', id).execute();
-      await this.audit.record(trx, ctx, { action: 'payment.allocated', entityType: 'payment', entityId: id, after: { allocations: list } });
+      await trx
+        .updateTable('payments')
+        .set({ allocated: new Decimal(p.allocated).plus(total).toFixed(2), updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'payment.allocated',
+        entityType: 'payment',
+        entityId: id,
+        after: { allocations: list },
+      });
     });
     return this.get(ctx, id);
   }
@@ -410,7 +533,8 @@ export class PaymentsService implements OnModuleInit {
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
       if (p.status === 'cancelled') throw new ConflictException('Already cancelled');
-      if (p.status === 'pending_approval') throw new ConflictException('Withdraw it from approval first');
+      if (p.status === 'pending_approval')
+        throw new ConflictException('Withdraw it from approval first');
       if (p.status === 'posted') {
         const matched = await trx
           .selectFrom('bank_matches as m')
@@ -419,7 +543,10 @@ export class PaymentsService implements OnModuleInit {
           .where('e.source_type', '=', 'payment')
           .where('e.source_id', '=', id)
           .executeTakeFirst();
-        if (matched) throw new ConflictException('The payment is reconciled with the bank statement; unmatch it first');
+        if (matched)
+          throw new ConflictException(
+            'The payment is reconciled with the bank statement; unmatch it first',
+          );
         const journals = await trx
           .selectFrom('journals')
           .select('id')
@@ -428,15 +555,24 @@ export class PaymentsService implements OnModuleInit {
           .where('reversal_of', 'is', null)
           .where('reversed_by', 'is', null)
           .execute();
-        for (const j of journals) await this.posting.reverse(trx, ctx, j.id, { reason: reason ?? 'Payment voided' });
+        for (const j of journals)
+          await this.posting.reverse(trx, ctx, j.id, { reason: reason ?? 'Payment voided' });
         for (const a of await this.allocations(trx, id))
           if (a.applied) {
             if (a.invoice_id) await settleInvoice(trx, a.invoice_id, new Decimal(a.amount).neg());
             if (a.bill_id) await settleBill(trx, a.bill_id, new Decimal(a.amount).neg());
           }
-        await trx.updateTable('payment_allocations').set({ applied: false }).where('payment_id', '=', id).execute();
+        await trx
+          .updateTable('payment_allocations')
+          .set({ applied: false })
+          .where('payment_id', '=', id)
+          .execute();
       }
-      await trx.updateTable('payments').set({ status: 'cancelled', allocated: '0', updated_at: new Date() }).where('id', '=', id).execute();
+      await trx
+        .updateTable('payments')
+        .set({ status: 'cancelled', allocated: '0', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
       await this.audit.record(trx, ctx, {
         action: p.status === 'posted' ? 'payment.voided' : 'payment.cancelled',
         entityType: 'payment',
@@ -497,17 +633,28 @@ export class PaymentsService implements OnModuleInit {
         amountCurrency: advance,
         fxRate: p.fx_rate,
       });
-    const residual = lines.reduce((s, l) => s.plus(l.debit ?? 0).minus(l.credit ?? 0), new Decimal(0));
+    const residual = lines.reduce(
+      (s, l) => s.plus(l.debit ?? 0).minus(l.credit ?? 0),
+      new Decimal(0),
+    );
     if (!residual.isZero())
       lines.push(
         residual.gt(0)
           ? { account: { key: 'fx_gain' }, credit: residual, description: 'Exchange difference' }
-          : { account: { key: 'fx_loss' }, debit: residual.neg(), description: 'Exchange difference' },
+          : {
+              account: { key: 'fx_loss' },
+              debit: residual.neg(),
+              description: 'Exchange difference',
+            },
       );
     return lines;
   }
 
-  private async fxDiff(_trx: Kysely<DB>, p: Payment, a: { amount: string; doc_fx_rate: string | null }) {
+  private async fxDiff(
+    _trx: Kysely<DB>,
+    p: Payment,
+    a: { amount: string; doc_fx_rate: string | null },
+  ) {
     const diff = toBase(a.amount, p.fx_rate).minus(toBase(a.amount, a.doc_fx_rate ?? p.fx_rate));
     return p.direction === 'in' ? diff : diff.neg();
   }
@@ -521,7 +668,10 @@ export class PaymentsService implements OnModuleInit {
       currency: p.currency,
       amount: new Decimal(p.amount).toFixed(2),
       fx_rate: new Decimal(p.fx_rate).toString(),
-      allocations: allocations.map((a) => [a.invoice_id ?? a.bill_id, new Decimal(a.amount).toFixed(2)]),
+      allocations: allocations.map((a) => [
+        a.invoice_id ?? a.bill_id,
+        new Decimal(a.amount).toFixed(2),
+      ]),
     };
   }
 
@@ -548,7 +698,9 @@ export class PaymentsService implements OnModuleInit {
     for (const a of list) await this.checkDocument(trx, p, a);
     const total = list.reduce((s, a) => s.plus(a.amount), new Decimal(0));
     if (total.gt(p.amount))
-      throw new UnprocessableEntityException(`Allocations (${total.toFixed(2)}) exceed the payment (${new Decimal(p.amount).toFixed(2)})`);
+      throw new UnprocessableEntityException(
+        `Allocations (${total.toFixed(2)}) exceed the payment (${new Decimal(p.amount).toFixed(2)})`,
+      );
     await trx.deleteFrom('payment_allocations').where('payment_id', '=', p.id).execute();
     if (list.length)
       await trx
@@ -568,41 +720,82 @@ export class PaymentsService implements OnModuleInit {
   private async checkAllocationTotal(trx: Kysely<DB>, p: Payment) {
     const rows = await this.allocations(trx, p.id);
     const total = rows.reduce((s, a) => s.plus(a.amount), new Decimal(0));
-    if (total.gt(p.amount)) throw new UnprocessableEntityException('Allocations exceed the payment amount');
+    if (total.gt(p.amount))
+      throw new UnprocessableEntityException('Allocations exceed the payment amount');
   }
 
   private async checkDocument(trx: Kysely<DB>, p: Payment, a: AllocationInput) {
-    if (!!a.invoiceId === !!a.billId) throw new UnprocessableEntityException('Allocate to one invoice or one bill');
-    if (p.direction === 'in' && !a.invoiceId) throw new UnprocessableEntityException('Receipts settle customer invoices');
-    if (p.direction === 'out' && !a.billId) throw new UnprocessableEntityException('Payments settle supplier bills');
+    if (!!a.invoiceId === !!a.billId)
+      throw new UnprocessableEntityException('Allocate to one invoice or one bill');
+    if (p.direction === 'in' && !a.invoiceId)
+      throw new UnprocessableEntityException('Receipts settle customer invoices');
+    if (p.direction === 'out' && !a.billId)
+      throw new UnprocessableEntityException('Payments settle supplier bills');
     const doc = a.invoiceId
       ? await trx
           .selectFrom('customer_invoices')
-          .select(['number', 'kind', 'status', 'currency', 'total', 'amount_paid', 'customer_id as party_id'])
+          .select([
+            'number',
+            'kind',
+            'status',
+            'currency',
+            'total',
+            'amount_paid',
+            'customer_id as party_id',
+          ])
           .where('id', '=', a.invoiceId)
           .where('company_id', '=', p.company_id)
           .executeTakeFirst()
       : await trx
           .selectFrom('vendor_bills')
-          .select(['number', 'kind', 'status', 'currency', 'total', 'amount_paid', 'supplier_id as party_id'])
+          .select([
+            'number',
+            'kind',
+            'status',
+            'currency',
+            'total',
+            'amount_paid',
+            'supplier_id as party_id',
+          ])
           .where('id', '=', a.billId!)
           .where('company_id', '=', p.company_id)
           .executeTakeFirst();
     if (!doc) throw new UnprocessableEntityException('Unknown document to allocate to');
-    if (doc.kind === 'credit_note') throw new UnprocessableEntityException('Credit notes are applied to invoices, not paid');
-    if (doc.party_id !== p.party_id) throw new UnprocessableEntityException(`${doc.number} belongs to another ${p.party_type}`);
-    if (!['posted', 'partially_paid'].includes(doc.status)) throw new UnprocessableEntityException(`${doc.number ?? 'The document'} is not open`);
+    if (doc.kind === 'credit_note')
+      throw new UnprocessableEntityException('Credit notes are applied to invoices, not paid');
+    if (doc.party_id !== p.party_id)
+      throw new UnprocessableEntityException(`${doc.number} belongs to another ${p.party_type}`);
+    if (!['posted', 'partially_paid'].includes(doc.status))
+      throw new UnprocessableEntityException(`${doc.number ?? 'The document'} is not open`);
     if (doc.currency !== p.currency)
-      throw new UnprocessableEntityException(`${doc.number} is in ${doc.currency}; pay it from a ${doc.currency} account`);
+      throw new UnprocessableEntityException(
+        `${doc.number} is in ${doc.currency}; pay it from a ${doc.currency} account`,
+      );
     const open = new Decimal(doc.total).minus(doc.amount_paid);
-    if (new Decimal(a.amount).gt(open)) throw new UnprocessableEntityException(`${doc.number}: only ${open.toFixed(2)} is open`);
+    if (new Decimal(a.amount).gt(open))
+      throw new UnprocessableEntityException(`${doc.number}: only ${open.toFixed(2)} is open`);
   }
 
-  private async party(executor: Kysely<DB>, companyId: string, type: 'customer' | 'supplier', id: string) {
+  private async party(
+    executor: Kysely<DB>,
+    companyId: string,
+    type: 'customer' | 'supplier',
+    id: string,
+  ) {
     const row =
       type === 'customer'
-        ? await executor.selectFrom('customers').select(['id', 'name']).where('id', '=', id).where('company_id', '=', companyId).executeTakeFirst()
-        : await executor.selectFrom('suppliers').select(['id', 'name']).where('id', '=', id).where('company_id', '=', companyId).executeTakeFirst();
+        ? await executor
+            .selectFrom('customers')
+            .select(['id', 'name'])
+            .where('id', '=', id)
+            .where('company_id', '=', companyId)
+            .executeTakeFirst()
+        : await executor
+            .selectFrom('suppliers')
+            .select(['id', 'name'])
+            .where('id', '=', id)
+            .where('company_id', '=', companyId)
+            .executeTakeFirst();
     if (!row) throw new UnprocessableEntityException(`Unknown ${type}`);
     return row;
   }

@@ -91,8 +91,16 @@ export class InvoicesService implements OnModuleInit {
         .executeTakeFirst();
       if (!cn || cn.status !== 'pending_approval' || cn.approval_round !== outcome.revision) return;
       const status: InvoiceStatus =
-        outcome.status === 'approved' ? 'approved' : outcome.status === 'rejected' ? 'rejected' : 'draft';
-      await trx.updateTable('customer_invoices').set({ status, updated_at: new Date() }).where('id', '=', cn.id).execute();
+        outcome.status === 'approved'
+          ? 'approved'
+          : outcome.status === 'rejected'
+            ? 'rejected'
+            : 'draft';
+      await trx
+        .updateTable('customer_invoices')
+        .set({ status, updated_at: new Date() })
+        .where('id', '=', cn.id)
+        .execute();
       await this.audit.record(trx, ctx, {
         action: `credit_note.${outcome.status}`,
         entityType: 'customer_invoice',
@@ -108,7 +116,14 @@ export class InvoicesService implements OnModuleInit {
 
   list(
     ctx: RequestContext,
-    f: { status?: string; kind?: string; customerId?: string; projectId?: string; search?: string; open?: boolean },
+    f: {
+      status?: string;
+      kind?: string;
+      customerId?: string;
+      projectId?: string;
+      search?: string;
+      open?: boolean;
+    },
   ) {
     let q = this.db
       .selectFrom('customer_invoices as i')
@@ -128,7 +143,11 @@ export class InvoicesService implements OnModuleInit {
     if (f.search) {
       const like = likePattern(f.search);
       q = q.where((eb) =>
-        eb.or([eb('i.number', 'ilike', like), eb('c.name', 'ilike', like), eb('i.customer_reference', 'ilike', like)]),
+        eb.or([
+          eb('i.number', 'ilike', like),
+          eb('c.name', 'ilike', like),
+          eb('i.customer_reference', 'ilike', like),
+        ]),
       );
     }
     return q.execute();
@@ -166,7 +185,14 @@ export class InvoicesService implements OnModuleInit {
       .leftJoin('projects as p', 'p.id', 'l.project_id')
       .leftJoin('project_wbs as w', 'w.id', 'l.wbs_id')
       .selectAll('l')
-      .select(['t.code as tax_code', 't.rate as vat_rate', 'a.code as account_code', 'a.name as account_name', 'p.code as project_code', 'w.code as wbs_code'])
+      .select([
+        't.code as tax_code',
+        't.rate as vat_rate',
+        'a.code as account_code',
+        'a.name as account_name',
+        'p.code as project_code',
+        'w.code as wbs_code',
+      ])
       .where('l.invoice_id', '=', id)
       .orderBy('l.line_no')
       .execute();
@@ -212,12 +238,18 @@ export class InvoicesService implements OnModuleInit {
   // -------------------------------------------------------------------------
 
   async create(ctx: RequestContext, input: InvoiceInput & { customerId: string }) {
-    const id = await this.db.transaction().execute((trx) => this.createIn(trx, ctx, 'invoice', input));
+    const id = await this.db
+      .transaction()
+      .execute((trx) => this.createIn(trx, ctx, 'invoice', input));
     return this.get(ctx, id);
   }
 
   /** Draft invoice for what a sales order has delivered (or ordered) but not yet invoiced. */
-  async fromSalesOrder(ctx: RequestContext, salesOrderId: string, opts: { basis?: 'delivered' | 'ordered'; lineIds?: string[] }) {
+  async fromSalesOrder(
+    ctx: RequestContext,
+    salesOrderId: string,
+    opts: { basis?: 'delivered' | 'ordered'; lineIds?: string[] },
+  ) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
       const so = await trx
@@ -251,12 +283,20 @@ export class InvoicesService implements OnModuleInit {
         });
         gross = gross.plus(qty.times(l.unit_price));
       }
-      if (!lines.length) throw new UnprocessableEntityException('Nothing left to invoice on this order');
+      if (!lines.length)
+        throw new UnprocessableEntityException('Nothing left to invoice on this order');
       // The order's project discount, in proportion to what is invoiced now.
       if (new Decimal(so.discount_amount).gt(0) && new Decimal(so.subtotal).gt(0)) {
-        const share = new Decimal(so.discount_amount).times(gross).div(so.subtotal).toDecimalPlaces(2);
+        const share = new Decimal(so.discount_amount)
+          .times(gross)
+          .div(so.subtotal)
+          .toDecimalPlaces(2);
         if (share.gt(0))
-          lines.push({ description: 'Special project discount', quantity: '1', unitPrice: share.neg().toFixed(2) });
+          lines.push({
+            description: 'Special project discount',
+            quantity: '1',
+            unitPrice: share.neg().toFixed(2),
+          });
       }
       const projectId = await this.posting.projectFor(trx, companyId, {
         projectReference: so.project_reference,
@@ -279,7 +319,11 @@ export class InvoicesService implements OnModuleInit {
   async fromMilestone(ctx: RequestContext, milestoneId: string) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
-      const { milestone: m, amount } = await this.projects.milestoneForInvoice(trx, companyId, milestoneId);
+      const { milestone: m, amount } = await this.projects.milestoneForInvoice(
+        trx,
+        companyId,
+        milestoneId,
+      );
       const so = m.sales_order_id
         ? await trx
             .selectFrom('sales_orders')
@@ -303,7 +347,11 @@ export class InvoicesService implements OnModuleInit {
           },
         ],
       });
-      await trx.updateTable('customer_invoices').set({ milestone_id: m.id }).where('id', '=', invoiceId).execute();
+      await trx
+        .updateTable('customer_invoices')
+        .set({ milestone_id: m.id })
+        .where('id', '=', invoiceId)
+        .execute();
       await this.projects.linkMilestoneInvoice(trx, m.id, invoiceId);
       return invoiceId;
     });
@@ -311,7 +359,11 @@ export class InvoicesService implements OnModuleInit {
   }
 
   /** Draft credit note against a posted invoice (whole invoice unless lines are given). */
-  async creditNote(ctx: RequestContext, invoiceId: string, input: { reason: string; lines?: InvoiceLineInput[] }) {
+  async creditNote(
+    ctx: RequestContext,
+    invoiceId: string,
+    input: { reason: string; lines?: InvoiceLineInput[] },
+  ) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
       const inv = await this.lock(trx, companyId, invoiceId);
@@ -341,7 +393,11 @@ export class InvoicesService implements OnModuleInit {
         reason: input.reason,
         lines,
       });
-      await trx.updateTable('customer_invoices').set({ original_invoice_id: inv.id }).where('id', '=', cnId).execute();
+      await trx
+        .updateTable('customer_invoices')
+        .set({ original_invoice_id: inv.id })
+        .where('id', '=', cnId)
+        .execute();
       const cn = await this.lock(trx, companyId, cnId);
       if (new Decimal(cn.total).gt(inv.total))
         throw new UnprocessableEntityException('A credit note cannot exceed the invoice');
@@ -350,7 +406,12 @@ export class InvoicesService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
-  private async createIn(trx: Kysely<DB>, ctx: RequestContext, kind: 'invoice' | 'credit_note', input: InvoiceInput & { customerId: string }) {
+  private async createIn(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    kind: 'invoice' | 'credit_note',
+    input: InvoiceInput & { customerId: string },
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(trx, companyId);
     const customer = await trx
@@ -360,7 +421,8 @@ export class InvoicesService implements OnModuleInit {
       .where('company_id', '=', companyId)
       .executeTakeFirst();
     if (!customer) throw new UnprocessableEntityException('Unknown customer');
-    if (customer.status === 'inactive') throw new UnprocessableEntityException(`${customer.name} is inactive`);
+    if (customer.status === 'inactive')
+      throw new UnprocessableEntityException(`${customer.name} is inactive`);
     if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
     const settings = await this.posting.settings(trx, companyId);
     const currency = input.currency ?? customer.currency ?? 'AED';
@@ -392,7 +454,11 @@ export class InvoicesService implements OnModuleInit {
       action: `${kind}.created`,
       entityType: 'customer_invoice',
       entityId: row.id,
-      after: { customer: customer.name, lines: input.lines?.length ?? 0, sales_order_id: input.salesOrderId ?? null },
+      after: {
+        customer: customer.name,
+        lines: input.lines?.length ?? 0,
+        sales_order_id: input.salesOrderId ?? null,
+      },
     });
     return row.id;
   }
@@ -402,11 +468,18 @@ export class InvoicesService implements OnModuleInit {
     await this.db.transaction().execute(async (trx) => {
       const inv = await this.lock(trx, companyId, id);
       if (!['draft', 'rejected', 'approved'].includes(inv.status))
-        throw new ConflictException(`A ${inv.status.replace('_', ' ')} ${this.label(inv)} cannot be edited`);
+        throw new ConflictException(
+          `A ${inv.status.replace('_', ' ')} ${this.label(inv)} cannot be edited`,
+        );
       if (input.customerId && input.customerId !== inv.customer_id) {
         if (inv.sales_order_id || inv.original_invoice_id)
           throw new ConflictException('The customer comes from the order or invoice');
-        const c = await trx.selectFrom('customers').select('id').where('id', '=', input.customerId).where('company_id', '=', companyId).executeTakeFirst();
+        const c = await trx
+          .selectFrom('customers')
+          .select('id')
+          .where('id', '=', input.customerId)
+          .where('company_id', '=', companyId)
+          .executeTakeFirst();
         if (!c) throw new UnprocessableEntityException('Unknown customer');
       }
       if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
@@ -418,7 +491,9 @@ export class InvoicesService implements OnModuleInit {
         ...(input.currency !== undefined && { currency: input.currency }),
         ...(input.fxRate && { fx_rate: input.fxRate }),
         ...(input.emirate !== undefined && { emirate: input.emirate }),
-        ...(input.customerReference !== undefined && { customer_reference: input.customerReference }),
+        ...(input.customerReference !== undefined && {
+          customer_reference: input.customerReference,
+        }),
         ...(input.paymentTerms !== undefined && { payment_terms: input.paymentTerms }),
         ...(input.notes !== undefined && { notes: input.notes }),
         ...(input.reason !== undefined && { reason: input.reason }),
@@ -450,12 +525,18 @@ export class InvoicesService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const cn = await this.lock(trx, companyId, id);
-      if (cn.kind !== 'credit_note') throw new ConflictException('Invoices are posted directly; only credit notes are approved');
-      if (!['draft', 'rejected'].includes(cn.status)) throw new ConflictException(`This credit note is ${cn.status}`);
+      if (cn.kind !== 'credit_note')
+        throw new ConflictException('Invoices are posted directly; only credit notes are approved');
+      if (!['draft', 'rejected'].includes(cn.status))
+        throw new ConflictException(`This credit note is ${cn.status}`);
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
       const round = cn.approval_round + 1;
-      const customer = await trx.selectFrom('customers').select('name').where('id', '=', cn.customer_id).executeTakeFirstOrThrow();
+      const customer = await trx
+        .selectFrom('customers')
+        .select('name')
+        .where('id', '=', cn.customer_id)
+        .executeTakeFirstOrThrow();
       const request = await this.approvals.submit(
         ctx,
         {
@@ -505,13 +586,22 @@ export class InvoicesService implements OnModuleInit {
       const credit = inv.kind === 'credit_note';
       if (credit ? inv.status !== 'approved' : inv.status !== 'draft')
         throw new ConflictException(
-          credit ? 'Only an approved credit note can be posted' : `This invoice is ${inv.status.replace('_', ' ')}`,
+          credit
+            ? 'Only an approved credit note can be posted'
+            : `This invoice is ${inv.status.replace('_', ' ')}`,
         );
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
-      if (new Decimal(inv.total).lte(0)) throw new UnprocessableEntityException(`The ${this.label(inv)} total must be above zero`);
+      if (new Decimal(inv.total).lte(0))
+        throw new UnprocessableEntityException(`The ${this.label(inv)} total must be above zero`);
       if (credit) {
-        const check = await this.approvals.check(companyId, 'credit_note', id, this.materialFields(inv, lines), trx);
+        const check = await this.approvals.check(
+          companyId,
+          'credit_note',
+          id,
+          this.materialFields(inv, lines),
+          trx,
+        );
         if (!check.approved)
           throw new ConflictException(
             check.reason === 'changed_since_approval'
@@ -525,7 +615,11 @@ export class InvoicesService implements OnModuleInit {
         .where('id', '=', inv.customer_id)
         .executeTakeFirstOrThrow();
       const settings = await this.posting.settings(trx, companyId);
-      const number = await this.sequences.next(trx, companyId, credit ? 'credit_note' : 'customer_invoice');
+      const number = await this.sequences.next(
+        trx,
+        companyId,
+        credit ? 'credit_note' : 'customer_invoice',
+      );
       const dueDate = inv.due_date ?? addDays(inv.invoice_date, settings.customer_terms_days);
 
       // Journal: Dr receivable / Cr revenue and VAT (credit notes the other way round).
@@ -638,7 +732,13 @@ export class InvoicesService implements OnModuleInit {
         type: `${inv.kind}.posted`,
         aggregateType: 'customer_invoice',
         aggregateId: id,
-        payload: { number, customer_id: inv.customer_id, project_id: inv.project_id, total: inv.total, currency: inv.currency },
+        payload: {
+          number,
+          customer_id: inv.customer_id,
+          project_id: inv.project_id,
+          total: inv.total,
+          currency: inv.currency,
+        },
       });
     });
     await this.storePdf(ctx, id);
@@ -654,9 +754,17 @@ export class InvoicesService implements OnModuleInit {
             ? 'Withdraw it from approval first'
             : `A posted ${this.label(inv)} is corrected with a credit note, not cancelled`,
         );
-      await trx.updateTable('customer_invoices').set({ status: 'cancelled', updated_at: new Date() }).where('id', '=', id).execute();
+      await trx
+        .updateTable('customer_invoices')
+        .set({ status: 'cancelled', updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
       if (inv.milestone_id) await this.projects.linkMilestoneInvoice(trx, inv.milestone_id, null);
-      await this.audit.record(trx, ctx, { action: `${inv.kind}.cancelled`, entityType: 'customer_invoice', entityId: id });
+      await this.audit.record(trx, ctx, {
+        action: `${inv.kind}.cancelled`,
+        entityType: 'customer_invoice',
+        entityId: id,
+      });
     });
     return this.get(ctx, id);
   }
@@ -664,7 +772,11 @@ export class InvoicesService implements OnModuleInit {
   async pdf(ctx: RequestContext, id: string) {
     const companyId = ctx.companyId!;
     const inv = await this.get(ctx, id);
-    const company = await this.db.selectFrom('companies').select(['legal_name', 'vat_trn', 'address']).where('id', '=', companyId).executeTakeFirstOrThrow();
+    const company = await this.db
+      .selectFrom('companies')
+      .select(['legal_name', 'vat_trn', 'address'])
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
     const customer = await this.db
       .selectFrom('customers')
       .select(['code', 'name', 'vat_trn', 'billing_address'])
@@ -672,7 +784,11 @@ export class InvoicesService implements OnModuleInit {
       .executeTakeFirstOrThrow();
     const settings = await this.posting.settings(this.db, companyId);
     const buffer = await renderInvoicePdf({
-      watermark: ['posted', 'partially_paid', 'paid'].includes(inv.status) ? null : inv.status === 'cancelled' ? 'CANCELLED' : 'DRAFT',
+      watermark: ['posted', 'partially_paid', 'paid'].includes(inv.status)
+        ? null
+        : inv.status === 'cancelled'
+          ? 'CANCELLED'
+          : 'DRAFT',
       company,
       invoice: {
         ...inv,
@@ -704,7 +820,11 @@ export class InvoicesService implements OnModuleInit {
         { originalname: fileName, mimetype: 'application/pdf', size: buffer.length, buffer },
         { entityType: 'customer_invoice', entityId: id, category: 'tax_invoice' },
       );
-      await this.db.updateTable('customer_invoices').set({ document_id: doc.id }).where('id', '=', id).execute();
+      await this.db
+        .updateTable('customer_invoices')
+        .set({ document_id: doc.id })
+        .where('id', '=', id)
+        .execute();
     } catch (e) {
       this.logger.warn(`Could not store the PDF of invoice ${id}: ${(e as Error).message}`);
     }
@@ -715,8 +835,20 @@ export class InvoicesService implements OnModuleInit {
   }
 
   private materialFields(
-    inv: { customer_id: string; currency: string; fx_rate: string; invoice_date: string; original_invoice_id: string | null },
-    lines: { description: string; quantity: string; unit_price: string; tax_code_id: string; account_id: string }[],
+    inv: {
+      customer_id: string;
+      currency: string;
+      fx_rate: string;
+      invoice_date: string;
+      original_invoice_id: string | null;
+    },
+    lines: {
+      description: string;
+      quantity: string;
+      unit_price: string;
+      tax_code_id: string;
+      account_id: string;
+    }[],
   ) {
     return {
       customer: inv.customer_id,
@@ -724,12 +856,23 @@ export class InvoicesService implements OnModuleInit {
       fx_rate: new Decimal(inv.fx_rate).toString(),
       date: inv.invoice_date,
       original: inv.original_invoice_id,
-      lines: lines.map((l) => [l.description, new Decimal(l.quantity).toString(), new Decimal(l.unit_price).toString(), l.tax_code_id, l.account_id]),
+      lines: lines.map((l) => [
+        l.description,
+        new Decimal(l.quantity).toString(),
+        new Decimal(l.unit_price).toString(),
+        l.tax_code_id,
+        l.account_id,
+      ]),
     };
   }
 
   private lines(executor: Kysely<DB>, invoiceId: string) {
-    return executor.selectFrom('customer_invoice_lines').selectAll().where('invoice_id', '=', invoiceId).orderBy('line_no').execute();
+    return executor
+      .selectFrom('customer_invoice_lines')
+      .selectAll()
+      .where('invoice_id', '=', invoiceId)
+      .orderBy('line_no')
+      .execute();
   }
 
   private async writeLines(trx: Kysely<DB>, inv: Invoice, lines: InvoiceLineInput[]) {
@@ -738,9 +881,13 @@ export class InvoicesService implements OnModuleInit {
     const defaultTax = await this.posting.taxCode(trx, companyId, 'SR');
     const prepared = [];
     for (const [i, l] of lines.entries()) {
-      const tax = l.taxCodeId ? await this.posting.taxCode(trx, companyId, l.taxCodeId) : defaultTax;
-      if (tax.direction !== 'output') throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is a purchase tax code`);
-      if (!tax.is_active) throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is inactive`);
+      const tax = l.taxCodeId
+        ? await this.posting.taxCode(trx, companyId, l.taxCodeId)
+        : defaultTax;
+      if (tax.direction !== 'output')
+        throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is a purchase tax code`);
+      if (!tax.is_active)
+        throw new UnprocessableEntityException(`Line ${i + 1}: ${tax.code} is inactive`);
       const accountId = l.accountId ?? revenue;
       const acc = await trx
         .selectFrom('accounts')
@@ -749,11 +896,14 @@ export class InvoicesService implements OnModuleInit {
         .where('company_id', '=', companyId)
         .executeTakeFirst();
       if (!acc || !acc.is_postable || !acc.is_active)
-        throw new UnprocessableEntityException(`Line ${i + 1}: the account does not accept postings`);
+        throw new UnprocessableEntityException(
+          `Line ${i + 1}: the account does not accept postings`,
+        );
       const projectId = l.projectId ?? inv.project_id;
       if (l.projectId) await this.projects.assertOpenProject(trx, companyId, l.projectId);
       if (l.wbsId) {
-        if (!projectId) throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
+        if (!projectId)
+          throw new UnprocessableEntityException(`Line ${i + 1}: a WBS element needs its project`);
         await this.projects.assertWbs(trx, projectId, l.wbsId);
       }
       if (l.salesOrderLineId) {

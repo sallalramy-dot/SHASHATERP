@@ -23,6 +23,24 @@ import {
   SupplierList,
   SupplierPage,
 } from './Procurement';
+import {
+  AssetPage,
+  AssetsPage,
+  BankingPage,
+  BillList,
+  BillPage,
+  FinanceHome,
+  FinanceSettings,
+  InvoiceList,
+  InvoicePage,
+  JournalList,
+  JournalPage,
+  PaymentList,
+  PaymentPage,
+  ReportsPage,
+  VatPage,
+} from './Finance';
+import { ProjectList, ProjectPage } from './Projects';
 import { SalesOrderList, SalesOrderPage } from './SalesOrders';
 import {
   AdjustmentList,
@@ -149,6 +167,25 @@ export function App() {
       ],
     },
     {
+      label: 'Projects',
+      items: [{ path: 'projects', label: 'Projects', show: can('projects.read') }],
+    },
+    {
+      label: 'Finance',
+      items: [
+        { path: 'finance', label: 'Overview', show: can('finance.read') },
+        { path: 'invoices', label: 'Customer invoices', show: can('finance.read') },
+        { path: 'bills', label: 'Supplier bills', show: can('finance.read') },
+        { path: 'payments', label: 'Payments', show: can('finance.read') },
+        { path: 'journals', label: 'Journals', show: can('finance.read') },
+        { path: 'banking', label: 'Bank reconciliation', show: can('finance.read') },
+        { path: 'assets', label: 'Fixed assets', show: can('finance.read') },
+        { path: 'vat', label: 'VAT returns', show: can('finance.read') },
+        { path: 'finance-reports', label: 'Reports', show: can('finance.reports.read') },
+        { path: 'finance-settings', label: 'Settings', show: can('finance.read') },
+      ],
+    },
+    {
       label: 'Admin',
       items: [
         { path: 'users', label: 'Users', show: can('iam.users.read') },
@@ -222,6 +259,8 @@ export function App() {
             canManage={can('sales.orders.manage')}
             canRequisition={can('procurement.requisitions.manage')}
             canReserve={can('inventory.movements.manage')}
+            canProject={can('projects.manage')}
+            canInvoice={can('finance.invoices.manage')}
           />
         ) : (
           <SalesOrderList />
@@ -278,6 +317,60 @@ export function App() {
         ) : (
           <PurchaseOrderList canCreate={can('procurement.orders.manage')} />
         );
+      case 'projects':
+        return id ? (
+          <ProjectPage
+            id={id}
+            canManage={can('projects.manage')}
+            canInvoice={can('finance.invoices.manage')}
+          />
+        ) : (
+          <ProjectList canCreate={can('projects.manage')} />
+        );
+      case 'finance':
+        return <FinanceHome />;
+      case 'invoices':
+        return id ? (
+          <InvoicePage id={id} canManage={can('finance.invoices.manage')} />
+        ) : (
+          <InvoiceList canManage={can('finance.invoices.manage')} />
+        );
+      case 'bills':
+        return id ? (
+          <BillPage
+            id={id}
+            canManage={can('finance.bills.manage')}
+            canAcceptVariance={can('finance.settings.manage')}
+          />
+        ) : (
+          <BillList canManage={can('finance.bills.manage')} />
+        );
+      case 'payments':
+        return id ? (
+          <PaymentPage id={id} canManage={can('finance.payments.manage')} />
+        ) : (
+          <PaymentList canManage={can('finance.payments.manage')} />
+        );
+      case 'journals':
+        return id ? (
+          <JournalPage id={id} canManage={can('finance.journals.manage')} />
+        ) : (
+          <JournalList canManage={can('finance.journals.manage')} />
+        );
+      case 'banking':
+        return <BankingPage id={id} canManage={can('finance.banking.manage')} />;
+      case 'assets':
+        return id ? (
+          <AssetPage id={id} canManage={can('finance.assets.manage')} />
+        ) : (
+          <AssetsPage canManage={can('finance.assets.manage')} />
+        );
+      case 'vat':
+        return <VatPage canManage={can('finance.vat.manage')} />;
+      case 'finance-reports':
+        return <ReportsPage />;
+      case 'finance-settings':
+        return <FinanceSettings canManage={can('finance.settings.manage')} />;
       case 'stock':
         return <StockPage />;
       case 'goods-receipts':

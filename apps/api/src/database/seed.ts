@@ -346,7 +346,8 @@ export const SYSTEM_ROLES: {
   {
     code: 'accountant',
     name: 'Accountant',
-    description: 'Invoices, supplier bills, payments, journals, bank reconciliation and fixed assets',
+    description:
+      'Invoices, supplier bills, payments, journals, bank reconciliation and fixed assets',
     permissions: [
       'org.companies.read',
       'iam.users.read',
@@ -398,7 +399,8 @@ export const SYSTEM_ROLES: {
   {
     code: 'read_only_auditor',
     name: 'Auditor (read only)',
-    description: 'Reads every record, ledger and report, including the audit trail; changes nothing',
+    description:
+      'Reads every record, ledger and report, including the audit trail; changes nothing',
     permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.read')),
   },
 ];
@@ -803,7 +805,10 @@ export async function seed(db: Database, opts: SeedOptions) {
       {
         type: 'project_budget',
         name: 'Project budget approval (starter DoA)',
-        steps: [role(10, 'Operations Director', 'ops_director', null), role(20, 'CEO', 'ceo', '1000000.00')],
+        steps: [
+          role(10, 'Operations Director', 'ops_director', null),
+          role(20, 'CEO', 'ceo', '1000000.00'),
+        ],
       },
     ];
     for (const sp of starterPolicies) {

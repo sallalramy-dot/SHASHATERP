@@ -57,7 +57,9 @@ export class VatService {
     const rows = await executor
       .selectFrom('gl_entries as e')
       .innerJoin('tax_codes as t', 't.id', 'e.tax_code_id')
-      .leftJoin('customer_invoices as ci', (j) => j.onRef('ci.id', '=', 'e.source_id').on('e.source_type', '=', 'customer_invoice'))
+      .leftJoin('customer_invoices as ci', (j) =>
+        j.onRef('ci.id', '=', 'e.source_id').on('e.source_type', '=', 'customer_invoice'),
+      )
       .select([
         't.kind',
         't.direction',
@@ -83,12 +85,14 @@ export class VatService {
       const cr = D(r.credit).minus(D(r.debit));
       const dr = cr.neg();
       if (r.direction === 'output') {
-        if (r.kind === 'standard') add(`1:${r.emirate}`, r.is_tax ? D(0) : cr, r.is_tax ? cr : D(0));
+        if (r.kind === 'standard')
+          add(`1:${r.emirate}`, r.is_tax ? D(0) : cr, r.is_tax ? cr : D(0));
         else if (r.kind === 'zero' && !r.is_tax) add('4', cr, D(0));
         else if (r.kind === 'exempt' && !r.is_tax) add('5', cr, D(0));
       } else {
         const rc = r.kind === 'reverse_charge' ? '3' : r.kind === 'import' ? '6' : null;
-        if (r.kind === 'standard') add('9', r.is_tax ? D(0) : dr, r.is_tax && r.account_id === inputAcc ? dr : D(0));
+        if (r.kind === 'standard')
+          add('9', r.is_tax ? D(0) : dr, r.is_tax && r.account_id === inputAcc ? dr : D(0));
         else if (rc) {
           if (!r.is_tax) {
             add(rc, dr, D(0));
@@ -134,7 +138,12 @@ export class VatService {
     push('12', 'Total value of due tax for the period', { amount: D(0), vat: outVat });
     push('13', 'Total value of recoverable tax for the period', { amount: D(0), vat: inVat });
     push('14', 'Payable tax for the period', { amount: D(0), vat: outVat.minus(inVat) });
-    return { boxes, output_vat: outVat.toFixed(2), input_vat: inVat.toFixed(2), net_vat: outVat.minus(inVat).toFixed(2) };
+    return {
+      boxes,
+      output_vat: outVat.toFixed(2),
+      input_vat: inVat.toFixed(2),
+      net_vat: outVat.minus(inVat).toFixed(2),
+    };
   }
 
   list(ctx: RequestContext) {
@@ -165,7 +174,8 @@ export class VatService {
 
   async create(ctx: RequestContext, input: { periodStart: string; periodEnd: string }) {
     const companyId = ctx.companyId!;
-    if (input.periodEnd < input.periodStart) throw new UnprocessableEntityException('The period ends before it starts');
+    if (input.periodEnd < input.periodStart)
+      throw new UnprocessableEntityException('The period ends before it starts');
     const id = await this.db.transaction().execute(async (trx) => {
       await sql`SELECT pg_advisory_xact_lock(hashtext(${`vat:${companyId}`}))`.execute(trx);
       const overlap = await trx
@@ -175,7 +185,10 @@ export class VatService {
         .where('period_start', '<=', input.periodEnd)
         .where('period_end', '>=', input.periodStart)
         .executeTakeFirst();
-      if (overlap) throw new ConflictException(`A return for ${overlap.period_start} to ${overlap.period_end} overlaps this period`);
+      if (overlap)
+        throw new ConflictException(
+          `A return for ${overlap.period_start} to ${overlap.period_end} overlaps this period`,
+        );
       const c = await this.compute(trx, companyId, input.periodStart, input.periodEnd);
       const row = await trx
         .insertInto('vat_returns')
@@ -191,7 +204,12 @@ export class VatService {
         })
         .returning('id')
         .executeTakeFirstOrThrow();
-      await this.audit.record(trx, ctx, { action: 'vat_return.created', entityType: 'vat_return', entityId: row.id, after: input });
+      await this.audit.record(trx, ctx, {
+        action: 'vat_return.created',
+        entityType: 'vat_return',
+        entityId: row.id,
+        after: input,
+      });
       return row.id;
     });
     return this.get(ctx, id);
@@ -202,7 +220,12 @@ export class VatService {
       const v = await this.lock(trx, ctx.companyId!, id);
       if (v.status !== 'draft') throw new ConflictException('A filed return cannot be deleted');
       await trx.deleteFrom('vat_returns').where('id', '=', id).execute();
-      await this.audit.record(trx, ctx, { action: 'vat_return.deleted', entityType: 'vat_return', entityId: id, before: { period_start: v.period_start, period_end: v.period_end } });
+      await this.audit.record(trx, ctx, {
+        action: 'vat_return.deleted',
+        entityType: 'vat_return',
+        entityId: id,
+        before: { period_start: v.period_start, period_end: v.period_end },
+      });
     });
     return { ok: true };
   }
@@ -219,10 +242,18 @@ export class VatService {
       const net = out.minus(inp);
       const lines: PostingLine[] = [
         { account: { key: 'vat_output' }, debit: out, description: 'Output VAT for the period' },
-        { account: { key: 'vat_input' }, credit: inp, description: 'Recoverable VAT for the period' },
+        {
+          account: { key: 'vat_input' },
+          credit: inp,
+          description: 'Recoverable VAT for the period',
+        },
         net.gte(0)
           ? { account: { key: 'vat_payable' }, credit: net, description: 'VAT payable to the FTA' }
-          : { account: { key: 'vat_refundable' }, debit: net.neg(), description: 'VAT refundable by the FTA' },
+          : {
+              account: { key: 'vat_refundable' },
+              debit: net.neg(),
+              description: 'VAT refundable by the FTA',
+            },
       ];
       const j = await this.posting.post(trx, ctx, {
         date: v.period_end,
@@ -249,7 +280,12 @@ export class VatService {
         })
         .where('id', '=', id)
         .execute();
-      await this.audit.record(trx, ctx, { action: 'vat_return.filed', entityType: 'vat_return', entityId: id, after: { net_vat: c.net_vat, reference: input.filingReference ?? null, journal: j?.number } });
+      await this.audit.record(trx, ctx, {
+        action: 'vat_return.filed',
+        entityType: 'vat_return',
+        entityId: id,
+        after: { net_vat: c.net_vat, reference: input.filingReference ?? null, journal: j?.number },
+      });
     });
     return this.get(ctx, id);
   }

@@ -67,7 +67,8 @@ export class BankingService {
     };
     return rows.slice(1).map((r, i) => {
       const date = toIsoDate(r[iDate]);
-      if (!date) throw new UnprocessableEntityException(`Row ${i + 2}: cannot read the date "${r[iDate]}"`);
+      if (!date)
+        throw new UnprocessableEntityException(`Row ${i + 2}: cannot read the date "${r[iDate]}"`);
       let amount: Decimal;
       try {
         amount = iAmount >= 0 ? num(r[iAmount]) : num(r[iCredit]).minus(num(r[iDebit]));
@@ -77,7 +78,7 @@ export class BankingService {
       return {
         date,
         description: (r[iDesc] ?? '').slice(0, 500) || '(no description)',
-        reference: iRef >= 0 ? (r[iRef] || null) : null,
+        reference: iRef >= 0 ? r[iRef] || null : null,
         amount: amount.toFixed(2),
       };
     });
@@ -86,14 +87,28 @@ export class BankingService {
   async importStatement(
     ctx: RequestContext,
     bankAccountId: string,
-    input: { csv?: string; lines?: StatementLineInput[]; statementDate?: string | null; openingBalance?: string | null; closingBalance?: string | null; fileName?: string | null },
+    input: {
+      csv?: string;
+      lines?: StatementLineInput[];
+      statementDate?: string | null;
+      openingBalance?: string | null;
+      closingBalance?: string | null;
+      fileName?: string | null;
+    },
   ) {
     const companyId = ctx.companyId!;
     const bank = await this.setup.bankAccount(companyId, bankAccountId);
-    const lines = (input.lines ?? (input.csv ? this.parseCsv(input.csv) : [])).filter((l) => !new Decimal(l.amount).isZero());
+    const lines = (input.lines ?? (input.csv ? this.parseCsv(input.csv) : [])).filter(
+      (l) => !new Decimal(l.amount).isZero(),
+    );
     if (!lines.length) throw new UnprocessableEntityException('No statement lines with an amount');
     const id = await this.db.transaction().execute(async (trx) => {
-      const statementDate = input.statementDate ?? lines.map((l) => l.date).sort().at(-1)!;
+      const statementDate =
+        input.statementDate ??
+        lines
+          .map((l) => l.date)
+          .sort()
+          .at(-1)!;
       const st = await trx
         .insertInto('bank_statements')
         .values({
@@ -134,7 +149,11 @@ export class BankingService {
   }
 
   /** Statement lines and ledger entries of a bank account, with the reconciliation summary. */
-  async reconciliation(ctx: RequestContext, bankAccountId: string, opts: { includeMatched?: boolean } = {}) {
+  async reconciliation(
+    ctx: RequestContext,
+    bankAccountId: string,
+    opts: { includeMatched?: boolean } = {},
+  ) {
     const companyId = ctx.companyId!;
     const bank = await this.setup.bankAccount(companyId, bankAccountId);
     const lines = await this.db
@@ -143,7 +162,11 @@ export class BankingService {
       .selectAll('l')
       .select([
         'u.display_name as matched_by_name',
-        sql<string[]>`ARRAY(SELECT gl_entry_id::text FROM bank_matches m WHERE m.statement_line_id = l.id)`.as('entry_ids'),
+        sql<
+          string[]
+        >`ARRAY(SELECT gl_entry_id::text FROM bank_matches m WHERE m.statement_line_id = l.id)`.as(
+          'entry_ids',
+        ),
       ])
       .where('l.bank_account_id', '=', bank.id)
       .$if(!opts.includeMatched, (q) => q.where('l.status', '=', 'unmatched'))
@@ -173,7 +196,9 @@ export class BankingService {
       .execute();
     const totals = await this.db
       .selectFrom('gl_entries')
-      .select((eb) => [eb.fn.coalesce(eb.fn.sum<string>(sql`debit - credit`), sql<string>`0`).as('book')])
+      .select((eb) => [
+        eb.fn.coalesce(eb.fn.sum<string>(sql`debit - credit`), sql<string>`0`).as('book'),
+      ])
       .where('account_id', '=', bank.account_id)
       .executeTakeFirstOrThrow();
     const statement = await this.db
@@ -192,13 +217,19 @@ export class BankingService {
     const unreconciled = await this.db
       .selectFrom('gl_entries as e')
       .leftJoin('bank_matches as m', 'm.gl_entry_id', 'e.id')
-      .select((eb) => [eb.fn.coalesce(eb.fn.sum<string>(sql`e.debit - e.credit`), sql<string>`0`).as('amount'), eb.fn.countAll<string>().as('count')])
+      .select((eb) => [
+        eb.fn.coalesce(eb.fn.sum<string>(sql`e.debit - e.credit`), sql<string>`0`).as('amount'),
+        eb.fn.countAll<string>().as('count'),
+      ])
       .where('e.account_id', '=', bank.account_id)
       .where('m.statement_line_id', 'is', null)
       .executeTakeFirstOrThrow();
     const unmatchedLines = await this.db
       .selectFrom('bank_statement_lines')
-      .select((eb) => [eb.fn.coalesce(eb.fn.sum<string>('amount'), sql<string>`0`).as('amount'), eb.fn.countAll<string>().as('count')])
+      .select((eb) => [
+        eb.fn.coalesce(eb.fn.sum<string>('amount'), sql<string>`0`).as('amount'),
+        eb.fn.countAll<string>().as('count'),
+      ])
       .where('bank_account_id', '=', bank.id)
       .where('status', '=', 'unmatched')
       .executeTakeFirstOrThrow();
@@ -215,7 +246,10 @@ export class BankingService {
         unmatched_line_count: Number(unmatchedLines.count),
       },
       lines,
-      entries: entries.map((e) => ({ ...e, amount: new Decimal(e.debit).minus(e.credit).toFixed(2) })),
+      entries: entries.map((e) => ({
+        ...e,
+        amount: new Decimal(e.debit).minus(e.credit).toFixed(2),
+      })),
     };
   }
 
@@ -237,8 +271,19 @@ export class BankingService {
         .selectFrom('gl_entries as e')
         .innerJoin('journals as j', 'j.id', 'e.journal_id')
         .leftJoin('bank_matches as m', 'm.gl_entry_id', 'e.id')
-        .leftJoin('payments as p', (j) => j.onRef('p.id', '=', 'e.source_id').on('e.source_type', '=', 'payment'))
-        .select(['e.id', 'e.posting_date', 'e.debit', 'e.credit', 'e.description', 'j.number', 'j.source_number', 'p.reference'])
+        .leftJoin('payments as p', (j) =>
+          j.onRef('p.id', '=', 'e.source_id').on('e.source_type', '=', 'payment'),
+        )
+        .select([
+          'e.id',
+          'e.posting_date',
+          'e.debit',
+          'e.credit',
+          'e.description',
+          'j.number',
+          'j.source_number',
+          'p.reference',
+        ])
         .where('e.account_id', '=', bank.account_id)
         .where('m.statement_line_id', 'is', null)
         .execute();
@@ -251,16 +296,22 @@ export class BankingService {
           .map((e) => ({ e, days: Math.abs(daysBetween(e.posting_date, l.line_date)) }))
           .filter((c) => c.days <= MATCH_WINDOW_DAYS)
           .map((c) => {
-            const refs = [c.e.reference, c.e.source_number, c.e.number].filter((x): x is string => !!x && x.length >= 4);
+            const refs = [c.e.reference, c.e.source_number, c.e.number].filter(
+              (x): x is string => !!x && x.length >= 4,
+            );
             return { ...c, ref: refs.some((r) => text.includes(r.toLowerCase())) };
           })
           .sort((a, b) => Number(b.ref) - Number(a.ref) || a.days - b.days);
         const best = candidates[0];
         if (!best) continue;
         // Two equally good candidates without a reference: leave it to a person.
-        if (!best.ref && candidates[1] && !candidates[1].ref && candidates[1].days === best.days) continue;
+        if (!best.ref && candidates[1] && !candidates[1].ref && candidates[1].days === best.days)
+          continue;
         used.add(best.e.id);
-        await trx.insertInto('bank_matches').values({ statement_line_id: l.id, gl_entry_id: best.e.id }).execute();
+        await trx
+          .insertInto('bank_matches')
+          .values({ statement_line_id: l.id, gl_entry_id: best.e.id })
+          .execute();
         await trx
           .updateTable('bank_statement_lines')
           .set({ status: 'matched', matched_by: ctx.user!.id, matched_at: new Date() })
@@ -290,15 +341,22 @@ export class BankingService {
         .select(['e.id', 'e.debit', 'e.credit', 'e.account_id', 'm.statement_line_id'])
         .where('e.id', 'in', entryIds)
         .execute();
-      if (entries.length !== entryIds.length || entries.some((e) => e.account_id !== bank.account_id))
+      if (
+        entries.length !== entryIds.length ||
+        entries.some((e) => e.account_id !== bank.account_id)
+      )
         throw new UnprocessableEntityException("Choose entries on this bank's ledger account");
-      if (entries.some((e) => e.statement_line_id)) throw new ConflictException('An entry is already reconciled');
+      if (entries.some((e) => e.statement_line_id))
+        throw new ConflictException('An entry is already reconciled');
       const sum = entries.reduce((s, e) => s.plus(e.debit).minus(e.credit), new Decimal(0));
       if (!sum.eq(line.amount))
         throw new UnprocessableEntityException(
           `The entries add up to ${sum.toFixed(2)}, the statement line is ${new Decimal(line.amount).toFixed(2)}`,
         );
-      await trx.insertInto('bank_matches').values(entries.map((e) => ({ statement_line_id: line.id, gl_entry_id: e.id }))).execute();
+      await trx
+        .insertInto('bank_matches')
+        .values(entries.map((e) => ({ statement_line_id: line.id, gl_entry_id: e.id })))
+        .execute();
       await trx
         .updateTable('bank_statement_lines')
         .set({ status: 'matched', matched_by: ctx.user!.id, matched_at: new Date() })
@@ -338,14 +396,26 @@ export class BankingService {
     await this.db.transaction().execute(async (trx) => {
       const { line } = await this.lockLine(trx, ctx.companyId!, lineId);
       if (line.status !== 'unmatched') throw new ConflictException(`The line is ${line.status}`);
-      await trx.updateTable('bank_statement_lines').set({ status: 'ignored', matched_by: ctx.user!.id, matched_at: new Date() }).where('id', '=', line.id).execute();
-      await this.audit.record(trx, ctx, { action: 'bank_reconciliation.ignored', entityType: 'bank_statement_line', entityId: line.id });
+      await trx
+        .updateTable('bank_statement_lines')
+        .set({ status: 'ignored', matched_by: ctx.user!.id, matched_at: new Date() })
+        .where('id', '=', line.id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'bank_reconciliation.ignored',
+        entityType: 'bank_statement_line',
+        entityId: line.id,
+      });
     });
     return { ok: true };
   }
 
   /** Book a statement line that has no ledger entry yet (bank charges, interest) and match it. */
-  async bookLine(ctx: RequestContext, lineId: string, input: { accountId: string; description?: string | null; taxCodeId?: string | null }) {
+  async bookLine(
+    ctx: RequestContext,
+    lineId: string,
+    input: { accountId: string; description?: string | null; taxCodeId?: string | null },
+  ) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const { line, bank } = await this.lockLine(trx, companyId, lineId);
@@ -360,7 +430,12 @@ export class BankingService {
         description: `Bank ${bank.code}: ${description}`.slice(0, 500),
         lines: [
           { account: bank.account_id, [amt.gt(0) ? 'debit' : 'credit']: amt.abs(), description },
-          { account: input.accountId, [amt.gt(0) ? 'credit' : 'debit']: amt.abs(), description, taxCodeId: input.taxCodeId ?? null },
+          {
+            account: input.accountId,
+            [amt.gt(0) ? 'credit' : 'debit']: amt.abs(),
+            description,
+            taxCodeId: input.taxCodeId ?? null,
+          },
         ],
       });
       const entry = await trx
@@ -369,7 +444,10 @@ export class BankingService {
         .where('journal_id', '=', journal!.id)
         .where('account_id', '=', bank.account_id)
         .executeTakeFirstOrThrow();
-      await trx.insertInto('bank_matches').values({ statement_line_id: line.id, gl_entry_id: entry.id }).execute();
+      await trx
+        .insertInto('bank_matches')
+        .values({ statement_line_id: line.id, gl_entry_id: entry.id })
+        .execute();
       await trx
         .updateTable('bank_statement_lines')
         .set({ status: 'matched', matched_by: ctx.user!.id, matched_at: new Date() })

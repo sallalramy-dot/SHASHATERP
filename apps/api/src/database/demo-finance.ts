@@ -23,10 +23,21 @@ export async function seedDemoFinance(trx: Kysely<DB>, companyId: string, adminI
   if (exists) return;
 
   const audit = new AuditService(trx as Database);
-  const posting = new PostingService(trx as Database, audit, new SequencesService(trx as Database, audit));
+  const posting = new PostingService(
+    trx as Database,
+    audit,
+    new SequencesService(trx as Database, audit),
+  );
   await posting.ensureSetup(trx, companyId);
-  const admin = await trx.selectFrom('users').select(['id', 'email', 'display_name']).where('id', '=', adminId).executeTakeFirstOrThrow();
-  const ctx = { companyId, user: { id: admin.id, email: admin.email, displayName: admin.display_name } };
+  const admin = await trx
+    .selectFrom('users')
+    .select(['id', 'email', 'display_name'])
+    .where('id', '=', adminId)
+    .executeTakeFirstOrThrow();
+  const ctx = {
+    companyId,
+    user: { id: admin.id, email: admin.email, displayName: admin.display_name },
+  };
 
   const bankAccountId = await posting.mapping(trx, companyId, 'default_bank');
   const bank = await trx
@@ -62,8 +73,20 @@ export async function seedDemoFinance(trx: Kysely<DB>, companyId: string, adminI
     description: 'Demo opening balances',
     lines: [
       { account: bankAccountId, debit: bankOpening, description: 'Demo opening bank balance' },
-      ...(stockOpening.gt(0) ? [{ account: { key: 'inventory' as const }, debit: stockOpening, description: 'Demo opening stock' }] : []),
-      { account: { key: 'opening_equity' }, credit: bankOpening.plus(stockOpening), description: 'Opening balance equity' },
+      ...(stockOpening.gt(0)
+        ? [
+            {
+              account: { key: 'inventory' as const },
+              debit: stockOpening,
+              description: 'Demo opening stock',
+            },
+          ]
+        : []),
+      {
+        account: { key: 'opening_equity' },
+        credit: bankOpening.plus(stockOpening),
+        description: 'Opening balance equity',
+      },
     ],
   });
 
@@ -74,7 +97,11 @@ export async function seedDemoFinance(trx: Kysely<DB>, companyId: string, adminI
     .where('company_id', '=', companyId)
     .where('code', '=', 'DEMO-MEDIA')
     .executeTakeFirst();
-  const pm = await trx.selectFrom('users').select('id').where('email', '=', 'pm@shashat.local').executeTakeFirst();
+  const pm = await trx
+    .selectFrom('users')
+    .select('id')
+    .where('email', '=', 'pm@shashat.local')
+    .executeTakeFirst();
   const project = await trx
     .insertInto('projects')
     .values({
@@ -92,7 +119,12 @@ export async function seedDemoFinance(trx: Kysely<DB>, companyId: string, adminI
     })
     .returning('id')
     .executeTakeFirstOrThrow();
-  const wbs: [string, string, 'materials' | 'engineering' | 'subcontract' | 'logistics' | 'labour', string][] = [
+  const wbs: [
+    string,
+    string,
+    'materials' | 'engineering' | 'subcontract' | 'logistics' | 'labour',
+    string,
+  ][] = [
     ['1', 'Engineering and design', 'engineering', '25000.00'],
     ['2', 'LED cabinets and controllers', 'materials', '210000.00'],
     ['3', 'Steel structure (subcontract)', 'subcontract', '35000.00'],
@@ -111,9 +143,29 @@ export async function seedDemoFinance(trx: Kysely<DB>, companyId: string, adminI
   await trx
     .insertInto('project_milestones')
     .values([
-      { project_id: project.id, name: 'Advance payment on order', billing_pct: '30.00', amount: '126000.00', sort_order: 0 },
-      { project_id: project.id, wbs_id: wbsIds['2'], name: 'Delivery of LED cabinets to site', billing_pct: '50.00', amount: '210000.00', sort_order: 1 },
-      { project_id: project.id, wbs_id: wbsIds['5'], name: 'Commissioning and handover', billing_pct: '20.00', amount: '84000.00', sort_order: 2 },
+      {
+        project_id: project.id,
+        name: 'Advance payment on order',
+        billing_pct: '30.00',
+        amount: '126000.00',
+        sort_order: 0,
+      },
+      {
+        project_id: project.id,
+        wbs_id: wbsIds['2'],
+        name: 'Delivery of LED cabinets to site',
+        billing_pct: '50.00',
+        amount: '210000.00',
+        sort_order: 1,
+      },
+      {
+        project_id: project.id,
+        wbs_id: wbsIds['5'],
+        name: 'Commissioning and handover',
+        billing_pct: '20.00',
+        amount: '84000.00',
+        sort_order: 2,
+      },
     ])
     .execute();
 }

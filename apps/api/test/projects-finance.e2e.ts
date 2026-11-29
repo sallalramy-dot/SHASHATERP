@@ -57,7 +57,8 @@ describe('projects and finance (e2e)', () => {
       .execute();
   const net = (rows: { code: string; debit: string; credit: string }[]) => {
     const m: Record<string, number> = {};
-    for (const r of rows) m[r.code] = Math.round(((m[r.code] ?? 0) + Number(r.debit) - Number(r.credit)) * 100) / 100;
+    for (const r of rows)
+      m[r.code] = Math.round(((m[r.code] ?? 0) + Number(r.debit) - Number(r.credit)) * 100) / 100;
     for (const k of Object.keys(m)) if (m[k] === 0) delete m[k];
     return m;
   };
@@ -80,12 +81,20 @@ describe('projects and finance (e2e)', () => {
     const wh = await admin.get(`/warehouses/${whs.body[0].id}`).expect(200);
     for (const l of wh.body.locations) loc[l.code] = l.id;
     productId = (
-      await admin.post('/products').send({ sku: 'PSU-200W', name: 'Power supply', kind: 'component' }).expect(201)
+      await admin
+        .post('/products')
+        .send({ sku: 'PSU-200W', name: 'Power supply', kind: 'component' })
+        .expect(201)
     ).body.id;
     supplierId = (
       await admin
         .post('/suppliers')
-        .send({ name: 'Gulf Power Trading', currency: 'AED', status: 'approved', vatTrn: '100000000000003' })
+        .send({
+          name: 'Gulf Power Trading',
+          currency: 'AED',
+          status: 'approved',
+          vatTrn: '100000000000003',
+        })
         .expect(201)
     ).body.id;
 
@@ -104,7 +113,13 @@ describe('projects and finance (e2e)', () => {
     customerId = customer.id;
     const q = await t.db
       .insertInto('quotations')
-      .values({ company_id: t.companyId, number: 'Q-1', customer_id: customerId, project_name: 'Video wall', fx_rates: '{}' })
+      .values({
+        company_id: t.companyId,
+        number: 'Q-1',
+        customer_id: customerId,
+        project_name: 'Video wall',
+        fx_rates: '{}',
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
     const opt = await t.db
@@ -161,15 +176,22 @@ describe('projects and finance (e2e)', () => {
       const acc = await as(t, ACC);
       const accounts = await acc.get('/finance/accounts').expect(200);
       const codes = accounts.body.map((a: { code: string }) => a.code);
-      expect(codes).toEqual(expect.arrayContaining(['1120', '1200', '1300', '1400', '2100', '4000', '5000']));
+      expect(codes).toEqual(
+        expect.arrayContaining(['1120', '1200', '1300', '1400', '2100', '4000', '5000']),
+      );
       const tax = await acc.get('/finance/tax-codes').expect(200);
-      expect(tax.body.map((x: { code: string }) => x.code)).toEqual(expect.arrayContaining(['SR', 'ZR', 'EX', 'SR-P', 'RC-P']));
+      expect(tax.body.map((x: { code: string }) => x.code)).toEqual(
+        expect.arrayContaining(['SR', 'ZR', 'EX', 'SR-P', 'RC-P']),
+      );
       const tb = await acc.get('/finance/reports/trial-balance').expect(200);
       expect(tb.body).toMatchObject({ balanced: true, total_debit: '0.00' });
       today = tb.body.as_of;
 
       // Accountants cannot change the chart or the VAT settings.
-      await acc.post('/finance/accounts').send({ code: '6999', name: 'x', type: 'expense', subtype: 'operating_expense' }).expect(403);
+      await acc
+        .post('/finance/accounts')
+        .send({ code: '6999', name: 'x', type: 'expense', subtype: 'operating_expense' })
+        .expect(403);
       const emp = await as(t, EMP);
       await emp.get('/finance/invoices').expect(403);
       await emp.get('/projects').expect(403);
@@ -179,11 +201,19 @@ describe('projects and finance (e2e)', () => {
       const fin = await as(t, FIN);
       const bank = await fin
         .post('/finance/bank-accounts')
-        .send({ code: 'ENBD-AED', name: 'Current account AED', bankName: 'Test Bank', currency: 'AED' })
+        .send({
+          code: 'ENBD-AED',
+          name: 'Current account AED',
+          bankName: 'Test Bank',
+          currency: 'AED',
+        })
         .expect(201);
       bankId = bank.body.id;
       const list = await fin.get('/finance/bank-accounts').expect(200);
-      expect(list.body.find((b: { id: string }) => b.id === bankId)).toMatchObject({ code: 'ENBD-AED', book_balance: '0.00' });
+      expect(list.body.find((b: { id: string }) => b.id === bankId)).toMatchObject({
+        code: 'ENBD-AED',
+        book_balance: '0.00',
+      });
     });
   });
 
@@ -197,7 +227,11 @@ describe('projects and finance (e2e)', () => {
       expect(p.body).toMatchObject({ status: 'draft', contract_value: '1000.00' });
       expect(p.body.wbs.length).toBeGreaterThanOrEqual(3);
       expect(p.body.milestones).toHaveLength(2);
-      const so = await t.db.selectFrom('sales_orders').select('project_reference').where('id', '=', soId).executeTakeFirstOrThrow();
+      const so = await t.db
+        .selectFrom('sales_orders')
+        .select('project_reference')
+        .where('id', '=', soId)
+        .executeTakeFirstOrThrow();
       expect(so.project_reference).toBe(projectCode);
       await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(409);
     });
@@ -228,7 +262,8 @@ describe('projects and finance (e2e)', () => {
         .expect(201);
       poId = po.body.id;
       await buyer.post(`/purchase-orders/${poId}/submit`).expect(201);
-      if ((await buyer.get(`/purchase-orders/${poId}`)).body.status !== 'approved') await approve(PROC, poId);
+      if ((await buyer.get(`/purchase-orders/${poId}`)).body.status !== 'approved')
+        await approve(PROC, poId);
       const issued = await buyer.post(`/purchase-orders/${poId}/issue`).expect(201);
 
       // Open PO value shows as committed cost on the project.
@@ -239,7 +274,10 @@ describe('projects and finance (e2e)', () => {
       const stores = await as(t, STORES);
       const grn = await stores
         .post('/goods-receipts')
-        .send({ purchaseOrderId: poId, lines: [{ purchaseOrderLineId: issued.body.lines[0].id, quantity: '10' }] })
+        .send({
+          purchaseOrderId: poId,
+          lines: [{ purchaseOrderLineId: issued.body.lines[0].id, quantity: '10' }],
+        })
         .expect(201);
       expect(net(await glFor(grn.body.id))).toEqual({ '1300': 400, '2150': -400 });
     });
@@ -257,14 +295,32 @@ describe('projects and finance (e2e)', () => {
       const line = bill.body.lines[0];
       await acc
         .patch(`/finance/bills/${billId}`)
-        .send({ lines: [{ purchaseOrderLineId: line.purchase_order_line_id, quantity: '10', unitPrice: '45', taxCodeId: line.tax_code_id }] })
+        .send({
+          lines: [
+            {
+              purchaseOrderLineId: line.purchase_order_line_id,
+              quantity: '10',
+              unitPrice: '45',
+              taxCodeId: line.tax_code_id,
+            },
+          ],
+        })
         .expect(200);
       const m = await acc.post(`/finance/bills/${billId}/match`).expect(201);
       expect(m.body.issues.length).toBeGreaterThan(0);
       await acc.post(`/finance/bills/${billId}/post`).send({}).expect(422);
       await acc
         .patch(`/finance/bills/${billId}`)
-        .send({ lines: [{ purchaseOrderLineId: line.purchase_order_line_id, quantity: '10', unitPrice: '40', taxCodeId: line.tax_code_id }] })
+        .send({
+          lines: [
+            {
+              purchaseOrderLineId: line.purchase_order_line_id,
+              quantity: '10',
+              unitPrice: '40',
+              taxCodeId: line.tax_code_id,
+            },
+          ],
+        })
         .expect(200);
       const posted = await acc.post(`/finance/bills/${billId}/post`).send({}).expect(201);
       expect(posted.body.status).toBe('posted');
@@ -272,7 +328,11 @@ describe('projects and finance (e2e)', () => {
 
       await acc
         .post('/finance/bills')
-        .send({ supplierId, supplierInvoiceNo: 'GP-INV-1', lines: [{ description: 'x', quantity: '1', unitPrice: '1' }] })
+        .send({
+          supplierId,
+          supplierInvoiceNo: 'GP-INV-1',
+          lines: [{ description: 'x', quantity: '1', unitPrice: '1' }],
+        })
         .expect(409);
     });
 
@@ -280,7 +340,13 @@ describe('projects and finance (e2e)', () => {
       const acc = await as(t, ACC);
       const pay = await acc
         .post('/finance/payments')
-        .send({ direction: 'out', partyId: supplierId, bankAccountId: bankId, amount: '420.00', allocations: [{ billId, amount: '420.00' }] })
+        .send({
+          direction: 'out',
+          partyId: supplierId,
+          bankAccountId: bankId,
+          amount: '420.00',
+          allocations: [{ billId, amount: '420.00' }],
+        })
         .expect(201);
       await acc.post(`/finance/payments/${pay.body.id}/post`).expect(409);
       const s = await acc.post(`/finance/payments/${pay.body.id}/submit`).expect(201);
@@ -302,7 +368,10 @@ describe('projects and finance (e2e)', () => {
       const locationId = stock.body[0].location_id ?? loc.RECV;
       const gi = await stores
         .post('/goods-issues')
-        .send({ salesOrderId: soId, lines: [{ productId, quantity: '10', locationId, salesOrderLineId: soLineId }] })
+        .send({
+          salesOrderId: soId,
+          lines: [{ productId, quantity: '10', locationId, salesOrderLineId: soLineId }],
+        })
         .expect(201);
       const gl = await glFor(gi.body.id);
       expect(net(gl)).toEqual({ '5200': 400, '1300': -400 });
@@ -315,16 +384,29 @@ describe('projects and finance (e2e)', () => {
 
     it('invoices the order with VAT, numbers it on posting and renders a tax invoice', async () => {
       const acc = await as(t, ACC);
-      const draft = await acc.post(`/finance/invoices/from-sales-order/${soId}`).send({ basis: 'delivered' }).expect(201);
+      const draft = await acc
+        .post(`/finance/invoices/from-sales-order/${soId}`)
+        .send({ basis: 'delivered' })
+        .expect(201);
       invoiceId = draft.body.id;
-      expect(draft.body).toMatchObject({ status: 'draft', number: null, subtotal: '1000.00', vat_amount: '50.00', total: '1050.00', project_id: projectId });
+      expect(draft.body).toMatchObject({
+        status: 'draft',
+        number: null,
+        subtotal: '1000.00',
+        vat_amount: '50.00',
+        total: '1050.00',
+        project_id: projectId,
+      });
       const posted = await acc.post(`/finance/invoices/${invoiceId}/post`).expect(201);
       expect(posted.body.number).toMatch(/^SHA-INV-/);
       expect(net(await glFor(invoiceId))).toEqual({ '1200': 1050, '4100': -1000, '2200': -50 });
       const pdf = await acc.get(`/finance/invoices/${invoiceId}/pdf`).expect(200);
       expect(pdf.headers['content-type']).toBe('application/pdf');
       // Everything ordered is now invoiced.
-      await acc.post(`/finance/invoices/from-sales-order/${soId}`).send({ basis: 'delivered' }).expect(422);
+      await acc
+        .post(`/finance/invoices/from-sales-order/${soId}`)
+        .send({ basis: 'delivered' })
+        .expect(422);
     });
 
     it('needs approval for a credit note and applies it to the invoice', async () => {
@@ -332,7 +414,10 @@ describe('projects and finance (e2e)', () => {
       const inv = await acc.get(`/finance/invoices/${invoiceId}`).expect(200);
       const cn = await acc
         .post(`/finance/invoices/${invoiceId}/credit-note`)
-        .send({ reason: 'One unit returned', lines: [{ ...lineOf(inv.body.lines[0]), quantity: '1' }] })
+        .send({
+          reason: 'One unit returned',
+          lines: [{ ...lineOf(inv.body.lines[0]), quantity: '1' }],
+        })
         .expect(201);
       await acc.post(`/finance/invoices/${cn.body.id}/post`).expect(409);
       await acc.post(`/finance/invoices/${cn.body.id}/submit`).expect(201);
@@ -348,7 +433,14 @@ describe('projects and finance (e2e)', () => {
       const acc = await as(t, ACC);
       const r = await acc
         .post('/finance/payments')
-        .send({ direction: 'in', partyId: customerId, bankAccountId: bankId, amount: '945.00', reference: 'TT-1', allocations: [{ invoiceId, amount: '945.00' }] })
+        .send({
+          direction: 'in',
+          partyId: customerId,
+          bankAccountId: bankId,
+          amount: '945.00',
+          reference: 'TT-1',
+          allocations: [{ invoiceId, amount: '945.00' }],
+        })
         .expect(201);
       const posted = await acc.post(`/finance/payments/${r.body.id}/post`).expect(201);
       expect(posted.body.number).toMatch(/^RV-/);
@@ -356,8 +448,14 @@ describe('projects and finance (e2e)', () => {
 
       const pm = await as(t, PM);
       const costs = await pm.get(`/projects/${projectId}/costs`).expect(200);
-      expect(costs.body).toMatchObject({ invoiced: '900.00', revenue_posted: '900.00', actual_cost: '400.00' });
-      const pl = await acc.get(`/finance/reports/profit-and-loss?projectId=${projectId}`).expect(200);
+      expect(costs.body).toMatchObject({
+        invoiced: '900.00',
+        revenue_posted: '900.00',
+        actual_cost: '400.00',
+      });
+      const pl = await acc
+        .get(`/finance/reports/profit-and-loss?projectId=${projectId}`)
+        .expect(200);
       expect(pl.body).toMatchObject({ gross_profit: '500.00' });
     });
   });
@@ -368,18 +466,33 @@ describe('projects and finance (e2e)', () => {
 
     it('refuses an unbalanced journal and posts an approved one, then reverses it', async () => {
       const acc = await as(t, ACC);
-      const accounts = (await acc.get('/finance/accounts').expect(200)).body as { id: string; code: string }[];
+      const accounts = (await acc.get('/finance/accounts').expect(200)).body as {
+        id: string;
+        code: string;
+      }[];
       const id = (code: string) => accounts.find((a) => a.code === code)!.id;
       // Drafts may be saved unbalanced, but cannot go for approval.
       const bad = await acc
         .post('/finance/journals')
-        .send({ description: 'Bad', lines: [{ accountId: id('6200'), debit: '10' }, { accountId: id('1120'), credit: '9' }] })
+        .send({
+          description: 'Bad',
+          lines: [
+            { accountId: id('6200'), debit: '10' },
+            { accountId: id('1120'), credit: '9' },
+          ],
+        })
         .expect(201);
       await acc.post(`/finance/journals/${bad.body.id}/submit`).expect(422);
       await acc.post(`/finance/journals/${bad.body.id}/cancel`).expect(201);
       const j = await acc
         .post('/finance/journals')
-        .send({ description: 'Accrued rent', lines: [{ accountId: id('6200'), debit: '300' }, { accountId: id('2300'), credit: '300' }] })
+        .send({
+          description: 'Accrued rent',
+          lines: [
+            { accountId: id('6200'), debit: '300' },
+            { accountId: id('2300'), credit: '300' },
+          ],
+        })
         .expect(201);
       await acc.post(`/finance/journals/${j.body.id}/post`).expect(409);
       await acc.post(`/finance/journals/${j.body.id}/submit`).expect(201);
@@ -387,7 +500,10 @@ describe('projects and finance (e2e)', () => {
       const posted = await acc.post(`/finance/journals/${j.body.id}/post`).expect(201);
       expect(posted.body.status).toBe('posted');
       expect(posted.body.number).toMatch(/^JV-/);
-      const rev = await acc.post(`/finance/journals/${j.body.id}/reverse`).send({ reason: 'Paid in advance after all' }).expect(201);
+      const rev = await acc
+        .post(`/finance/journals/${j.body.id}/reverse`)
+        .send({ reason: 'Paid in advance after all' })
+        .expect(201);
       expect(rev.body.kind).toBe('reversal');
       await acc.post(`/finance/journals/${j.body.id}/reverse`).send({}).expect(409);
     });
@@ -400,17 +516,28 @@ describe('projects and finance (e2e)', () => {
         `${today},Payment to Gulf Power,,-420.00`,
         `${today},Monthly account fee,,-25.00`,
       ].join('\n');
-      const st = await acc.post(`/finance/bank-accounts/${bankId}/statements`).send({ csv }).expect(201);
+      const st = await acc
+        .post(`/finance/bank-accounts/${bankId}/statements`)
+        .send({ csv })
+        .expect(201);
       expect(st.body.lines ?? st.body).toBeTruthy();
       const rec = await acc.get(`/finance/bank-accounts/${bankId}/reconciliation`).expect(200);
       const open = rec.body.lines.filter((l: { status: string }) => l.status === 'unmatched');
       expect(open).toHaveLength(1);
       feeLineId = open[0].id;
-      const accounts = (await acc.get('/finance/accounts').expect(200)).body as { id: string; code: string }[];
+      const accounts = (await acc.get('/finance/accounts').expect(200)).body as {
+        id: string;
+        code: string;
+      }[];
       const charges = accounts.find((a) => a.code === '6500')!;
-      await acc.post(`/finance/statement-lines/${feeLineId}/book`).send({ accountId: charges.id }).expect(201);
+      await acc
+        .post(`/finance/statement-lines/${feeLineId}/book`)
+        .send({ accountId: charges.id })
+        .expect(201);
       const after = await acc.get(`/finance/bank-accounts/${bankId}/reconciliation`).expect(200);
-      expect(after.body.lines.filter((l: { status: string }) => l.status === 'unmatched')).toHaveLength(0);
+      expect(
+        after.body.lines.filter((l: { status: string }) => l.status === 'unmatched'),
+      ).toHaveLength(0);
       expect(after.body.summary.book_balance).toBe('500.00');
     });
   });
@@ -419,20 +546,39 @@ describe('projects and finance (e2e)', () => {
   describe('fixed assets', () => {
     it('activates an asset, depreciates it monthly and disposes of it with a gain or loss', async () => {
       const fin = await as(t, FIN);
-      const accounts = (await fin.get('/finance/accounts').expect(200)).body as { id: string; code: string }[];
+      const accounts = (await fin.get('/finance/accounts').expect(200)).body as {
+        id: string;
+        code: string;
+      }[];
       const id = (code: string) => accounts.find((a) => a.code === code)!.id;
       const monthStart = `${today.slice(0, 7)}-01`;
       const a = await fin
         .post('/finance/assets')
-        .send({ name: 'Laptop', category: 'IT', acquisitionDate: monthStart, cost: '1200.00', usefulLifeMonths: 12, assetAccountId: id('1630') })
+        .send({
+          name: 'Laptop',
+          category: 'IT',
+          acquisitionDate: monthStart,
+          cost: '1200.00',
+          usefulLifeMonths: 12,
+          assetAccountId: id('1630'),
+        })
         .expect(201);
-      await fin.post(`/finance/assets/${a.body.id}/activate`).send({ offsetAccountId: id('3900') }).expect(201);
+      await fin
+        .post(`/finance/assets/${a.body.id}/activate`)
+        .send({ offsetAccountId: id('3900') })
+        .expect(201);
       const monthEnd = endOfMonth(today);
-      const run = await fin.post('/finance/assets/depreciation-runs').send({ periodEnd: monthEnd }).expect(201);
+      const run = await fin
+        .post('/finance/assets/depreciation-runs')
+        .send({ periodEnd: monthEnd })
+        .expect(201);
       expect(run.body.total ?? run.body.total_amount).toBe('100.00');
       await fin.post('/finance/assets/depreciation-runs').send({ periodEnd: monthEnd }).expect(409);
       const asset = await fin.get(`/finance/assets/${a.body.id}`).expect(200);
-      expect(asset.body).toMatchObject({ accumulated_depreciation: '100.00', net_book_value: '1100.00' });
+      expect(asset.body).toMatchObject({
+        accumulated_depreciation: '100.00',
+        net_book_value: '1100.00',
+      });
       const disposed = await fin
         .post(`/finance/assets/${a.body.id}/dispose`)
         .send({ date: monthEnd, proceeds: '1000.00', proceedsAccountId: id('1120') })
@@ -447,23 +593,38 @@ describe('projects and finance (e2e)', () => {
       const fin = await as(t, FIN);
       const start = `${today.slice(0, 7)}-01`;
       const end = endOfMonth(today);
-      const prev = await fin.get(`/finance/vat-returns/preview?start=${start}&end=${end}`).expect(200);
+      const prev = await fin
+        .get(`/finance/vat-returns/preview?start=${start}&end=${end}`)
+        .expect(200);
       const box = (b: string) => prev.body.boxes.find((x: { box: string }) => x.box === b);
       // Default emirate is Dubai (1b): 1000 − 100 credit note.
       expect(box('1b')).toMatchObject({ amount: '900.00', vat: '45.00' });
       expect(box('9')).toMatchObject({ amount: '400.00', vat: '20.00' });
       expect(prev.body.net_vat).toBe('25.00');
 
-      const v = await fin.post('/finance/vat-returns').send({ periodStart: start, periodEnd: end }).expect(201);
-      await fin.post('/finance/vat-returns').send({ periodStart: start, periodEnd: end }).expect(409);
-      const filed = await fin.post(`/finance/vat-returns/${v.body.id}/file`).send({ filingReference: 'FTA-TEST-1' }).expect(201);
+      const v = await fin
+        .post('/finance/vat-returns')
+        .send({ periodStart: start, periodEnd: end })
+        .expect(201);
+      await fin
+        .post('/finance/vat-returns')
+        .send({ periodStart: start, periodEnd: end })
+        .expect(409);
+      const filed = await fin
+        .post(`/finance/vat-returns/${v.body.id}/file`)
+        .send({ filingReference: 'FTA-TEST-1' })
+        .expect(201);
       expect(filed.body.status).toBe('filed');
 
       // A new VAT posting dated inside the filed period is refused.
       const acc = await as(t, ACC);
       const inv = await acc
         .post('/finance/invoices')
-        .send({ customerId, invoiceDate: today, lines: [{ description: 'Late extra', quantity: '1', unitPrice: '10' }] })
+        .send({
+          customerId,
+          invoiceDate: today,
+          lines: [{ description: 'Late extra', quantity: '1', unitPrice: '10' }],
+        })
         .expect(201);
       const res = await acc.post(`/finance/invoices/${inv.body.id}/post`);
       expect([409, 422]).toContain(res.status);
@@ -487,14 +648,30 @@ describe('projects and finance (e2e)', () => {
     it('closes a period so nothing more can post into it', async () => {
       const fin = await as(t, FIN);
       const periods = await fin.get(`/finance/periods?year=${today.slice(0, 4)}`).expect(200);
-      const current = periods.body.find((p: { start_date: string; end_date: string }) => p.start_date <= today && p.end_date >= today);
-      await fin.post(`/finance/periods/${current.id}/status`).send({ status: 'closed' }).expect(201);
+      const current = periods.body.find(
+        (p: { start_date: string; end_date: string }) =>
+          p.start_date <= today && p.end_date >= today,
+      );
+      await fin
+        .post(`/finance/periods/${current.id}/status`)
+        .send({ status: 'closed' })
+        .expect(201);
       const acc = await as(t, ACC);
-      const accounts = (await acc.get('/finance/accounts').expect(200)).body as { id: string; code: string }[];
+      const accounts = (await acc.get('/finance/accounts').expect(200)).body as {
+        id: string;
+        code: string;
+      }[];
       const id = (code: string) => accounts.find((a) => a.code === code)!.id;
       const j = await acc
         .post('/finance/journals')
-        .send({ description: 'Late', journalDate: today, lines: [{ accountId: id('6200'), debit: '5' }, { accountId: id('2300'), credit: '5' }] })
+        .send({
+          description: 'Late',
+          journalDate: today,
+          lines: [
+            { accountId: id('6200'), debit: '5' },
+            { accountId: id('2300'), credit: '5' },
+          ],
+        })
         .expect(201);
       // Refused as soon as it is submitted, not only when posting.
       const res = await acc.post(`/finance/journals/${j.body.id}/submit`);
@@ -512,7 +689,13 @@ function endOfMonth(date: string) {
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
 }
 
-function lineOf(l: { description: string; quantity: string; unit_price: string; tax_code_id: string | null; sales_order_line_id: string | null }) {
+function lineOf(l: {
+  description: string;
+  quantity: string;
+  unit_price: string;
+  tax_code_id: string | null;
+  sales_order_line_id: string | null;
+}) {
   return {
     description: l.description,
     quantity: l.quantity,

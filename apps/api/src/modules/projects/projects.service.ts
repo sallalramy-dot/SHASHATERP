@@ -158,7 +158,11 @@ export class ProjectsService implements OnModuleInit {
     if (f.search) {
       const like = likePattern(f.search);
       q = q.where((eb) =>
-        eb.or([eb('p.code', 'ilike', like), eb('p.name', 'ilike', like), eb('c.name', 'ilike', like)]),
+        eb.or([
+          eb('p.code', 'ilike', like),
+          eb('p.name', 'ilike', like),
+          eb('c.name', 'ilike', like),
+        ]),
       );
     }
     const rows = await q.execute();
@@ -290,14 +294,22 @@ export class ProjectsService implements OnModuleInit {
       // before pickup). Edit them per contract.
       await this.writeMilestones(trx, project, [
         { name: 'Advance payment on purchase order', billingPct: '50' },
-        { name: 'Balance before pickup / delivery', billingPct: '50', dueDate: so.requested_delivery },
+        {
+          name: 'Balance before pickup / delivery',
+          billingPct: '50',
+          dueDate: so.requested_delivery,
+        },
       ]);
       return projectId;
     });
     return this.get(ctx, id);
   }
 
-  private async createIn(trx: Kysely<DB>, ctx: RequestContext, input: ProjectInput & { name: string }) {
+  private async createIn(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    input: ProjectInput & { name: string },
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(trx, companyId);
     await this.checkRefs(trx, companyId, input);
@@ -414,7 +426,12 @@ export class ProjectsService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
-  async achieveMilestone(ctx: RequestContext, id: string, milestoneId: string, date?: string | null) {
+  async achieveMilestone(
+    ctx: RequestContext,
+    id: string,
+    milestoneId: string,
+    date?: string | null,
+  ) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
@@ -470,7 +487,11 @@ export class ProjectsService implements OnModuleInit {
         p.status !== 'draft' &&
         p.approved_budget_cost !== null &&
         new Decimal(p.approved_budget_cost).eq(p.budget_cost) &&
-        wbs.every((w) => w.approved_budget_cost !== null && new Decimal(w.approved_budget_cost).eq(w.budget_cost))
+        wbs.every(
+          (w) =>
+            w.approved_budget_cost !== null &&
+            new Decimal(w.approved_budget_cost).eq(w.budget_cost),
+        )
       )
         throw new ConflictException('The budget has not changed since it was approved');
       const round = p.approval_round + 1;
@@ -519,7 +540,8 @@ export class ProjectsService implements OnModuleInit {
     const p = await this.lock(this.db, ctx.companyId!, id);
     if (!p.approval_request_id) throw new ConflictException('Nothing is waiting for approval');
     const summary = await this.approvals.summary(p.company_id, p.approval_request_id);
-    if (summary?.status !== 'pending') throw new ConflictException('Nothing is waiting for approval');
+    if (summary?.status !== 'pending')
+      throw new ConflictException('Nothing is waiting for approval');
     await this.approvals.cancel(ctx, p.approval_request_id, 'Withdrawn for changes');
     return this.get(ctx, id);
   }
@@ -593,7 +615,11 @@ export class ProjectsService implements OnModuleInit {
     });
     const invoices = await this.db
       .selectFrom('customer_invoices')
-      .select(['kind', (eb) => eb.fn.sum<string>('subtotal').as('net'), (eb) => eb.fn.sum<string>('total_base').as('gross')])
+      .select([
+        'kind',
+        (eb) => eb.fn.sum<string>('subtotal').as('net'),
+        (eb) => eb.fn.sum<string>('total_base').as('gross'),
+      ])
       .where('company_id', '=', companyId)
       .where('project_id', '=', id)
       .where('status', 'in', ['posted', 'partially_paid', 'paid'])
@@ -858,7 +884,8 @@ export class ProjectsService implements OnModuleInit {
   ) {
     const codes = new Set<string>();
     for (const n of nodes) {
-      if (codes.has(n.code)) throw new UnprocessableEntityException(`WBS code ${n.code} is repeated`);
+      if (codes.has(n.code))
+        throw new UnprocessableEntityException(`WBS code ${n.code} is repeated`);
       codes.add(n.code);
       if (n.parentCode && !nodes.some((x) => x.code === n.parentCode))
         throw new UnprocessableEntityException(`WBS ${n.code}: unknown parent ${n.parentCode}`);
@@ -887,7 +914,11 @@ export class ProjectsService implements OnModuleInit {
         throw new ConflictException(`WBS ${e.code} has costs or milestones and cannot be removed`);
     }
     // Clear parents first so nodes can be re-parented or removed freely.
-    await trx.updateTable('project_wbs').set({ parent_id: null }).where('project_id', '=', p.id).execute();
+    await trx
+      .updateTable('project_wbs')
+      .set({ parent_id: null })
+      .where('project_id', '=', p.id)
+      .execute();
     const removed = existing.filter((e) => !keep.has(e.id)).map((e) => e.id);
     if (removed.length) await trx.deleteFrom('project_wbs').where('id', 'in', removed).execute();
     // Temporarily free codes so they can be swapped between nodes.
@@ -943,7 +974,8 @@ export class ProjectsService implements OnModuleInit {
       if (!keep.has(e.id) && e.status === 'invoiced')
         throw new ConflictException(`"${e.name}" is invoiced and cannot be removed`);
     const removed = existing.filter((e) => !keep.has(e.id)).map((e) => e.id);
-    if (removed.length) await trx.deleteFrom('project_milestones').where('id', 'in', removed).execute();
+    if (removed.length)
+      await trx.deleteFrom('project_milestones').where('id', 'in', removed).execute();
     const pct = list.reduce((s, m) => s.plus(m.billingPct ?? 0), new Decimal(0));
     if (pct.gt(100))
       throw new UnprocessableEntityException(`Billing milestones add up to ${pct.toString()}%`);
@@ -982,7 +1014,11 @@ export class ProjectsService implements OnModuleInit {
           if (!same)
             throw new ConflictException(`"${prior.name}" is invoiced; its amount cannot change`);
         }
-        await trx.updateTable('project_milestones').set(values).where('id', '=', prior.id).execute();
+        await trx
+          .updateTable('project_milestones')
+          .set(values)
+          .where('id', '=', prior.id)
+          .execute();
       } else {
         await trx
           .insertInto('project_milestones')
@@ -993,7 +1029,11 @@ export class ProjectsService implements OnModuleInit {
   }
 
   private async checkRefs(executor: Kysely<DB>, companyId: string, input: ProjectInput) {
-    const check = async (table: 'customers' | 'sales_orders' | 'sites', id: string, label: string) => {
+    const check = async (
+      table: 'customers' | 'sales_orders' | 'sites',
+      id: string,
+      label: string,
+    ) => {
       const row = await executor
         .selectFrom(table)
         .select('id')
@@ -1011,7 +1051,8 @@ export class ProjectsService implements OnModuleInit {
         .select(['id', 'status'])
         .where('id', '=', input.projectManagerId)
         .executeTakeFirst();
-      if (!u || u.status !== 'active') throw new UnprocessableEntityException('Unknown project manager');
+      if (!u || u.status !== 'active')
+        throw new UnprocessableEntityException('Unknown project manager');
     }
   }
 

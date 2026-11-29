@@ -23,7 +23,12 @@ export interface InvoicePdfData {
     total: string;
     total_base: string;
   };
-  customer: { code: string; name: string; vat_trn: string | null; billing_address: Record<string, unknown> };
+  customer: {
+    code: string;
+    name: string;
+    vat_trn: string | null;
+    billing_address: Record<string, unknown>;
+  };
   lines: {
     line_no: number;
     description: string;
@@ -86,7 +91,11 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
   doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(14).text(d.company.legal_name, left, 40);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(addr(d.company.address));
   if (d.company.vat_trn) doc.text(`TRN: ${d.company.vat_trn}`);
-  doc.font('Helvetica-Bold').fontSize(18).fillColor(NAVY).text(title, left, 40, { width, align: 'right' });
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(18)
+    .fillColor(NAVY)
+    .text(title, left, 40, { width, align: 'right' });
   doc
     .font('Helvetica')
     .fontSize(9)
@@ -98,7 +107,10 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
   const top = Math.max(doc.y, 110);
   const col = width / 2 - 10;
   doc.font('Helvetica-Bold').fontSize(9).fillColor(NAVY).text('BILL TO', left, top);
-  doc.font('Helvetica').fillColor('#000').text(`${d.customer.name} (${d.customer.code})`, { width: col });
+  doc
+    .font('Helvetica')
+    .fillColor('#000')
+    .text(`${d.customer.name} (${d.customer.code})`, { width: col });
   if (addr(d.customer.billing_address)) doc.text(addr(d.customer.billing_address), { width: col });
   if (d.customer.vat_trn) doc.text(`Customer TRN: ${d.customer.vat_trn}`, { width: col });
   const leftEnd = doc.y;
@@ -115,8 +127,14 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
   for (const [k, v] of terms) {
     if (!v) continue;
     const y = doc.y;
-    doc.font('Helvetica-Bold').fillColor(NAVY).text(k, left + col + 20, y, { width: 85 });
-    doc.font('Helvetica').fillColor('#000').text(v, left + col + 105, y, { width: col - 85 });
+    doc
+      .font('Helvetica-Bold')
+      .fillColor(NAVY)
+      .text(k, left + col + 20, y, { width: 85 });
+    doc
+      .font('Helvetica')
+      .fillColor('#000')
+      .text(v, left + col + 105, y, { width: col - 85 });
   }
   doc.y = Math.max(doc.y, leftEnd) + 16;
 
@@ -140,10 +158,17 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
       x += cols[i].w;
     });
     doc.y = y + h + 4;
-    doc.moveTo(left, doc.y - 2).lineTo(left + width, doc.y - 2).strokeColor(LINE).stroke();
+    doc
+      .moveTo(left, doc.y - 2)
+      .lineTo(left + width, doc.y - 2)
+      .strokeColor(LINE)
+      .stroke();
   };
   doc.fillColor(NAVY);
-  row(cols.map((c) => c.h), true);
+  row(
+    cols.map((c) => c.h),
+    true,
+  );
   doc.fillColor('#000');
   for (const l of d.lines) {
     if (doc.y > doc.page.height - 140) doc.addPage();
@@ -195,11 +220,16 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
     doc
       .fontSize(7.5)
       .fillColor(GREY)
-      .text(`${title} ${ref} · Page ${p - range.start + 1} of ${range.count}`, 40, doc.page.height - 30, {
-        width,
-        align: 'center',
-        lineBreak: false,
-      });
+      .text(
+        `${title} ${ref} · Page ${p - range.start + 1} of ${range.count}`,
+        40,
+        doc.page.height - 30,
+        {
+          width,
+          align: 'center',
+          lineBreak: false,
+        },
+      );
     if (d.watermark) {
       doc.save();
       doc.rotate(-35, { origin: [doc.page.width / 2, doc.page.height / 2] });
@@ -207,7 +237,11 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
         .fontSize(64)
         .fillColor('#b42318')
         .opacity(0.12)
-        .text(d.watermark, 0, doc.page.height / 2 - 40, { width: doc.page.width, align: 'center', lineBreak: false });
+        .text(d.watermark, 0, doc.page.height / 2 - 40, {
+          width: doc.page.width,
+          align: 'center',
+          lineBreak: false,
+        });
       doc.restore();
       doc.opacity(1);
     }

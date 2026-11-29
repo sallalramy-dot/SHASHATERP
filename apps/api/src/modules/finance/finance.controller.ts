@@ -1,4 +1,17 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
@@ -29,7 +42,8 @@ const price = z
 const rate = positive(6, 8);
 const bool = (v?: string) => v === 'true' || v === '1';
 const qdate = (v: string | undefined, name: string) => {
-  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new BadRequestException(`${name} must be a date as YYYY-MM-DD`);
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v))
+    throw new BadRequestException(`${name} must be a date as YYYY-MM-DD`);
   return v;
 };
 
@@ -38,7 +52,11 @@ const qdate = (v: string | undefined, name: string) => {
 // ---------------------------------------------------------------------------
 
 const accountBody = z.object({
-  code: z.string().trim().regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,19}$/).optional(),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,19}$/)
+    .optional(),
   name: z.string().trim().min(1).max(200).optional(),
   type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']).optional(),
   subtype: z.string().trim().min(1).max(40).optional(),
@@ -48,14 +66,20 @@ const accountBody = z.object({
   description: text(1000),
 });
 const accountCreate = accountBody.extend({
-  code: z.string().trim().regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,19}$/),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,19}$/),
   name: z.string().trim().min(1).max(200),
   type: z.enum(['asset', 'liability', 'equity', 'revenue', 'expense']),
   subtype: z.string().trim().min(1).max(40),
 });
 
 const taxCodeBody = z.object({
-  code: z.string().trim().regex(/^[A-Z0-9][A-Z0-9-]{0,14}$/),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[A-Z0-9][A-Z0-9-]{0,14}$/),
   name: z.string().trim().min(1).max(200),
   direction: z.enum(['output', 'input']),
   kind: z.enum(['standard', 'zero', 'exempt', 'reverse_charge', 'import', 'out_of_scope']),
@@ -76,13 +100,26 @@ const settingsBody = z.object({
 const bankAccountBody = z.object({
   name: z.string().trim().min(1).max(200).optional(),
   bankName: text(200),
-  iban: z.string().trim().regex(/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/, 'IBAN').nullable().optional(),
+  iban: z
+    .string()
+    .trim()
+    .regex(/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/, 'IBAN')
+    .nullable()
+    .optional(),
   accountNo: text(50),
-  swift: z.string().trim().regex(/^[A-Z0-9]{8}([A-Z0-9]{3})?$/, 'SWIFT/BIC').nullable().optional(),
+  swift: z
+    .string()
+    .trim()
+    .regex(/^[A-Z0-9]{8}([A-Z0-9]{3})?$/, 'SWIFT/BIC')
+    .nullable()
+    .optional(),
   isActive: z.boolean().optional(),
 });
 const bankAccountCreate = bankAccountBody.extend({
-  code: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,19}$/),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,19}$/),
   name: z.string().trim().min(1).max(200),
   currency: currency.optional(),
   accountId: uuid.nullable().optional(),
@@ -129,7 +166,10 @@ const invoiceBody = z.object({
   dueDate: day,
   currency: currency.optional(),
   fxRate: rate.nullable().optional(),
-  emirate: z.enum(EMIRATES as unknown as [string, ...string[]]).nullable().optional(),
+  emirate: z
+    .enum(EMIRATES as unknown as [string, ...string[]])
+    .nullable()
+    .optional(),
   customerReference: text(200),
   paymentTerms: text(500),
   notes: text(4000),
@@ -160,10 +200,17 @@ const billBody = z.object({
   notes: text(4000),
   lines: z.array(billLine).max(500).optional(),
 });
-const billCreate = billBody.extend({ supplierId: uuid, supplierInvoiceNo: z.string().trim().min(1).max(100) });
+const billCreate = billBody.extend({
+  supplierId: uuid,
+  supplierInvoiceNo: z.string().trim().min(1).max(100),
+});
 
 const allocation = z
-  .object({ invoiceId: uuid.nullable().optional(), billId: uuid.nullable().optional(), amount: positive(14, 2) })
+  .object({
+    invoiceId: uuid.nullable().optional(),
+    billId: uuid.nullable().optional(),
+    amount: positive(14, 2),
+  })
   .refine((a) => !!a.invoiceId !== !!a.billId, 'allocate to either an invoice or a bill');
 const paymentBody = z.object({
   partyId: uuid.optional(),
@@ -187,7 +234,14 @@ const statementBody = z
   .object({
     csv: z.string().max(2_000_000).optional(),
     lines: z
-      .array(z.object({ date, description: z.string().trim().min(1).max(500), reference: text(200), amount: signed }))
+      .array(
+        z.object({
+          date,
+          description: z.string().trim().min(1).max(500),
+          reference: text(200),
+          amount: signed,
+        }),
+      )
       .max(5000)
       .optional(),
     statementDate: day,
@@ -264,7 +318,11 @@ export class FinanceController {
     @Query('to') to?: string,
     @Query('projectId') projectId?: string,
   ) {
-    return this.reports.profitAndLoss(ctx, { from: from || undefined, to: to || undefined, projectId: projectId || null });
+    return this.reports.profitAndLoss(ctx, {
+      from: from || undefined,
+      to: to || undefined,
+      projectId: projectId || null,
+    });
   }
 
   @Get('reports/balance-sheet')
@@ -287,7 +345,10 @@ export class FinanceController {
     @Query('from') from?: string,
     @Query('to') to?: string,
   ) {
-    return this.reports.accountLedger(ctx, accountId, { from: from || undefined, to: to || undefined });
+    return this.reports.accountLedger(ctx, accountId, {
+      from: from || undefined,
+      to: to || undefined,
+    });
   }
 
   // ---- Setup -------------------------------------------------------------
@@ -300,7 +361,10 @@ export class FinanceController {
 
   @Post('accounts')
   @RequirePermissions('finance.settings.manage')
-  createAccount(@Ctx() ctx: RequestContext, @Body(zbody(accountCreate)) body: z.infer<typeof accountCreate>) {
+  createAccount(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(accountCreate)) body: z.infer<typeof accountCreate>,
+  ) {
     return this.setup.createAccount(ctx, body);
   }
 
@@ -338,7 +402,10 @@ export class FinanceController {
 
   @Put('tax-codes')
   @RequirePermissions('finance.settings.manage')
-  upsertTaxCode(@Ctx() ctx: RequestContext, @Body(zbody(taxCodeBody)) body: z.infer<typeof taxCodeBody>) {
+  upsertTaxCode(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(taxCodeBody)) body: z.infer<typeof taxCodeBody>,
+  ) {
     return this.setup.upsertTaxCode(ctx, body);
   }
 
@@ -353,7 +420,8 @@ export class FinanceController {
   setPeriodStatus(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ status: z.enum(['open', 'closed']) }))) body: { status: 'open' | 'closed' },
+    @Body(zbody(z.object({ status: z.enum(['open', 'closed']) })))
+    body: { status: 'open' | 'closed' },
   ) {
     return this.setup.setPeriodStatus(ctx, id, body.status);
   }
@@ -366,7 +434,10 @@ export class FinanceController {
 
   @Patch('settings')
   @RequirePermissions('finance.settings.manage')
-  updateSettings(@Ctx() ctx: RequestContext, @Body(zbody(settingsBody)) body: z.infer<typeof settingsBody>) {
+  updateSettings(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(settingsBody)) body: z.infer<typeof settingsBody>,
+  ) {
     return this.setup.updateSettings(ctx, body);
   }
 
@@ -380,7 +451,10 @@ export class FinanceController {
 
   @Post('bank-accounts')
   @RequirePermissions('finance.settings.manage')
-  createBankAccount(@Ctx() ctx: RequestContext, @Body(zbody(bankAccountCreate)) body: z.infer<typeof bankAccountCreate>) {
+  createBankAccount(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(bankAccountCreate)) body: z.infer<typeof bankAccountCreate>,
+  ) {
     return this.setup.createBankAccount(ctx, body);
   }
 
@@ -447,7 +521,15 @@ export class FinanceController {
   bookLine(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ accountId: uuid, description: text(500), taxCodeId: uuid.nullable().optional() })))
+    @Body(
+      zbody(
+        z.object({
+          accountId: uuid,
+          description: text(500),
+          taxCodeId: uuid.nullable().optional(),
+        }),
+      ),
+    )
     body: { accountId: string; description?: string | null; taxCodeId?: string | null },
   ) {
     return this.banking.bookLine(ctx, id, body);
@@ -477,7 +559,10 @@ export class FinanceController {
 
   @Post('journals')
   @RequirePermissions('finance.journals.manage')
-  createJournal(@Ctx() ctx: RequestContext, @Body(zbody(journalCreate)) body: z.infer<typeof journalCreate>) {
+  createJournal(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(journalCreate)) body: z.infer<typeof journalCreate>,
+  ) {
     return this.journals.create(ctx, body);
   }
 
@@ -520,7 +605,8 @@ export class FinanceController {
   reverseJournal(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ date: day, reason: text(500) }))) body: { date?: string | null; reason?: string | null },
+    @Body(zbody(z.object({ date: day, reason: text(500) })))
+    body: { date?: string | null; reason?: string | null },
   ) {
     return this.journals.reverse(ctx, id, body);
   }
@@ -538,7 +624,14 @@ export class FinanceController {
     @Query('search') search?: string,
     @Query('open') open?: string,
   ) {
-    return this.invoices.list(ctx, { status, kind, customerId, projectId, search, open: bool(open) });
+    return this.invoices.list(ctx, {
+      status,
+      kind,
+      customerId,
+      projectId,
+      search,
+      open: bool(open),
+    });
   }
 
   @Get('invoices/:id')
@@ -549,7 +642,11 @@ export class FinanceController {
 
   @Get('invoices/:id/pdf')
   @RequirePermissions('finance.read')
-  async invoicePdf(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  async invoicePdf(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
     const { buffer, fileName } = await this.invoices.pdf(ctx, id);
     res.setHeader('content-type', 'application/pdf');
     res.setHeader('content-disposition', `inline; filename="${fileName}"`);
@@ -558,7 +655,10 @@ export class FinanceController {
 
   @Post('invoices')
   @RequirePermissions('finance.invoices.manage')
-  createInvoice(@Ctx() ctx: RequestContext, @Body(zbody(invoiceCreate)) body: z.infer<typeof invoiceCreate>) {
+  createInvoice(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(invoiceCreate)) body: z.infer<typeof invoiceCreate>,
+  ) {
     return this.invoices.create(ctx, body);
   }
 
@@ -567,7 +667,14 @@ export class FinanceController {
   invoiceFromSalesOrder(
     @Ctx() ctx: RequestContext,
     @Param('salesOrderId', ParseUUIDPipe) salesOrderId: string,
-    @Body(zbody(z.object({ basis: z.enum(['delivered', 'ordered']).optional(), lineIds: z.array(uuid).max(500).optional() })))
+    @Body(
+      zbody(
+        z.object({
+          basis: z.enum(['delivered', 'ordered']).optional(),
+          lineIds: z.array(uuid).max(500).optional(),
+        }),
+      ),
+    )
     body: { basis?: 'delivered' | 'ordered'; lineIds?: string[] },
   ) {
     return this.invoices.fromSalesOrder(ctx, salesOrderId, body);
@@ -575,7 +682,10 @@ export class FinanceController {
 
   @Post('invoices/from-milestone/:milestoneId')
   @RequirePermissions('finance.invoices.manage')
-  invoiceFromMilestone(@Ctx() ctx: RequestContext, @Param('milestoneId', ParseUUIDPipe) milestoneId: string) {
+  invoiceFromMilestone(
+    @Ctx() ctx: RequestContext,
+    @Param('milestoneId', ParseUUIDPipe) milestoneId: string,
+  ) {
     return this.invoices.fromMilestone(ctx, milestoneId);
   }
 
@@ -584,7 +694,14 @@ export class FinanceController {
   creditNote(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ reason: z.string().trim().min(1).max(1000), lines: z.array(invoiceLine).max(500).optional() })))
+    @Body(
+      zbody(
+        z.object({
+          reason: z.string().trim().min(1).max(1000),
+          lines: z.array(invoiceLine).max(500).optional(),
+        }),
+      ),
+    )
     body: { reason: string; lines?: z.infer<typeof invoiceLine>[] },
   ) {
     return this.invoices.creditNote(ctx, id, body);
@@ -647,7 +764,10 @@ export class FinanceController {
 
   @Post('bills')
   @RequirePermissions('finance.bills.manage')
-  createBill(@Ctx() ctx: RequestContext, @Body(zbody(billCreate)) body: z.infer<typeof billCreate>) {
+  createBill(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(billCreate)) body: z.infer<typeof billCreate>,
+  ) {
     return this.bills.create(ctx, body);
   }
 
@@ -683,7 +803,8 @@ export class FinanceController {
   postBill(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ acceptVariance: z.boolean().optional() }))) body: { acceptVariance?: boolean },
+    @Body(zbody(z.object({ acceptVariance: z.boolean().optional() })))
+    body: { acceptVariance?: boolean },
   ) {
     return this.bills.post(ctx, id, body);
   }
@@ -720,7 +841,10 @@ export class FinanceController {
 
   @Post('payments')
   @RequirePermissions('finance.payments.manage')
-  createPayment(@Ctx() ctx: RequestContext, @Body(zbody(paymentCreate)) body: z.infer<typeof paymentCreate>) {
+  createPayment(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(paymentCreate)) body: z.infer<typeof paymentCreate>,
+  ) {
     return this.payments.create(ctx, body);
   }
 
@@ -777,7 +901,11 @@ export class FinanceController {
 
   @Get('assets')
   @RequirePermissions('finance.read')
-  listAssets(@Ctx() ctx: RequestContext, @Query('status') status?: string, @Query('search') search?: string) {
+  listAssets(
+    @Ctx() ctx: RequestContext,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
     return this.assets.list(ctx, { status, search });
   }
 
@@ -795,7 +923,10 @@ export class FinanceController {
 
   @Post('assets/depreciation-runs')
   @RequirePermissions('finance.assets.manage')
-  runDepreciation(@Ctx() ctx: RequestContext, @Body(zbody(z.object({ periodEnd: date }))) body: { periodEnd: string }) {
+  runDepreciation(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(z.object({ periodEnd: date }))) body: { periodEnd: string },
+  ) {
     return this.assets.runDepreciation(ctx, body.periodEnd);
   }
 
@@ -807,7 +938,10 @@ export class FinanceController {
 
   @Post('assets')
   @RequirePermissions('finance.assets.manage')
-  createAsset(@Ctx() ctx: RequestContext, @Body(zbody(assetCreate)) body: z.infer<typeof assetCreate>) {
+  createAsset(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(assetCreate)) body: z.infer<typeof assetCreate>,
+  ) {
     return this.assets.create(ctx, body);
   }
 
@@ -826,7 +960,14 @@ export class FinanceController {
   activateAsset(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ offsetAccountId: uuid.nullable().optional(), accumulatedToDate: num(14, 2).nullable().optional() })))
+    @Body(
+      zbody(
+        z.object({
+          offsetAccountId: uuid.nullable().optional(),
+          accumulatedToDate: num(14, 2).nullable().optional(),
+        }),
+      ),
+    )
     body: { offsetAccountId?: string | null; accumulatedToDate?: string | null },
   ) {
     return this.assets.activate(ctx, id, body);
@@ -847,7 +988,12 @@ export class FinanceController {
         }),
       ),
     )
-    body: { date: string; proceeds?: string | null; proceedsAccountId?: string | null; notes?: string | null },
+    body: {
+      date: string;
+      proceeds?: string | null;
+      proceedsAccountId?: string | null;
+      notes?: string | null;
+    },
   ) {
     return this.assets.dispose(ctx, id, body);
   }
@@ -876,7 +1022,8 @@ export class FinanceController {
   @RequirePermissions('finance.vat.manage')
   createVatReturn(
     @Ctx() ctx: RequestContext,
-    @Body(zbody(z.object({ periodStart: date, periodEnd: date }))) body: { periodStart: string; periodEnd: string },
+    @Body(zbody(z.object({ periodStart: date, periodEnd: date })))
+    body: { periodStart: string; periodEnd: string },
   ) {
     return this.vat.create(ctx, body);
   }
@@ -892,7 +1039,8 @@ export class FinanceController {
   fileVatReturn(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(z.object({ filingReference: text(100) }))) body: { filingReference?: string | null },
+    @Body(zbody(z.object({ filingReference: text(100) })))
+    body: { filingReference?: string | null },
   ) {
     return this.vat.file(ctx, id, body);
   }

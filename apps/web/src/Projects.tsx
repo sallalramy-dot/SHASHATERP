@@ -1,0 +1,1045 @@
+import { useState } from 'react';
+import { api } from './api';
+import {
+  ApprovalCard,
+  type ApprovalSummary,
+  Card,
+  date,
+  ErrorText,
+  Field,
+  go,
+  labelOf,
+  Link,
+  money,
+  pct,
+  plain,
+  post,
+  Status,
+  useAction,
+  useApi,
+} from './ui';
+
+interface ProjectRow {
+  id: string;
+  code: string;
+  name: string;
+  status: string;
+  customer_name: string | null;
+  project_manager_name: string | null;
+  sales_order_number: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  contract_value: string;
+  budget_cost?: string | null;
+  approved_budget_cost?: string | null;
+}
+interface Wbs {
+  id: string;
+  code: string;
+  name: string;
+  parent_id: string | null;
+  category: string;
+  budget_cost: string | null;
+  approved_budget_cost: string | null;
+}
+interface Milestone {
+  id: string;
+  name: string;
+  wbs_id: string | null;
+  wbs_code: string | null;
+  due_date: string | null;
+  billing_pct: string | null;
+  amount: string | null;
+  billing_amount: string;
+  status: string;
+  achieved_at: string | null;
+  invoice_id: string | null;
+  invoice_number: string | null;
+  invoice_status: string | null;
+  notes: string | null;
+}
+interface Project extends ProjectRow {
+  customer_id: string | null;
+  sales_order_id: string | null;
+  location: string | null;
+  description: string | null;
+  budget_revision: number;
+  budget_changed: boolean;
+  wbs: Wbs[];
+  milestones: Milestone[];
+  approval: ApprovalSummary | null;
+}
+interface Costs {
+  contract_value: string;
+  budget_cost: string;
+  approved_budget_cost: string | null;
+  actual_cost: string;
+  committed_cost: string;
+  forecast_cost: string;
+  variance: string;
+  budget_margin: string;
+  forecast_margin: string;
+  forecast_margin_pct: string | null;
+  progress_pct: string;
+  earned_revenue: string;
+  invoiced: string;
+  revenue_posted: string;
+  cash_received: string;
+  unbilled_revenue: string;
+  wbs: {
+    id: string | null;
+    code: string;
+    name: string;
+    category: string;
+    budget_cost: string;
+    approved_budget_cost: string | null;
+    actual_cost: string;
+    remaining: string;
+    used_pct: string | null;
+  }[];
+  by_category: { category: string; amount: string }[];
+  commitments?: { po_number: string; open_value_base: string }[];
+}
+interface LedgerRow {
+  id: string;
+  posting_date: string;
+  journal_number: string;
+  source_type: string | null;
+  source_number: string | null;
+  account_code: string;
+  account_name: string;
+  wbs_code: string | null;
+  cost_category: string | null;
+  description: string | null;
+  debit: string;
+  credit: string;
+}
+
+const CATEGORIES = [
+  'materials',
+  'labour',
+  'subcontract',
+  'equipment',
+  'engineering',
+  'logistics',
+  'other',
+];
+
+const NEXT: Record<string, { status: string; label: string }[]> = {
+  draft: [{ status: 'cancelled', label: 'Cancel project' }],
+  active: [
+    { status: 'on_hold', label: 'Put on hold' },
+    { status: 'completed', label: 'Mark completed' },
+  ],
+  on_hold: [
+    { status: 'active', label: 'Resume' },
+    { status: 'completed', label: 'Mark completed' },
+  ],
+  completed: [
+    { status: 'active', label: 'Reopen' },
+    { status: 'closed', label: 'Close project' },
+  ],
+};
+
+export function ProjectList({ canCreate }: { canCreate: boolean }) {
+  const [status, setStatus] = useState('');
+  const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
+  const qs = new URLSearchParams({ ...(status && { status }), ...(search && { search }) });
+  const { data, error } = useApi<ProjectRow[]>(`/projects?${qs}`);
+  const showCost = data?.some((p) => p.budget_cost !== undefined);
+  return (
+    <section>
+      <div className="toolbar">
+        <h2>Projects</h2>
+        <input placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <select value={status} onChange={(e) => setStatus(e.target.value)}>
+          <option value="">All</option>
+          {[
+            'draft',
+            'pending_approval',
+            'active',
+            'on_hold',
+            'completed',
+            'closed',
+            'cancelled',
+          ].map((s) => (
+            <option key={s} value={s}>
+              {labelOf(s)}
+            </option>
+          ))}
+        </select>
+        <span className="grow" />
+        {canCreate && (
+          <button className="primary" onClick={() => setAdding(true)}>
+            New project
+          </button>
+        )}
+      </div>
+      <ErrorText error={error} />
+      {adding && <NewProject onCancel={() => setAdding(false)} />}
+      <table>
+        <thead>
+          <tr>
+            <th>Project</th>
+            <th>Customer</th>
+            <th>Manager</th>
+            <th>Dates</th>
+            <th>Status</th>
+            <th className="num">Contract</th>
+            {showCost && <th className="num">Budget cost</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data?.map((p) => (
+            <tr key={p.id} className="click" onClick={() => go(`/projects/${p.id}`)}>
+              <td>
+                <strong>{p.code}</strong>
+                <div className="muted">{p.name}</div>
+              </td>
+              <td>
+                {p.customer_name ?? '–'}
+                {p.sales_order_number && <div className="muted">{p.sales_order_number}</div>}
+              </td>
+              <td>{p.project_manager_name ?? '–'}</td>
+              <td>
+                {date(p.start_date)} – {date(p.end_date)}
+              </td>
+              <td>
+                <Status value={p.status} />
+              </td>
+              <td className="num">{money(p.contract_value)}</td>
+              {showCost && (
+                <td className="num">{money(p.approved_budget_cost ?? p.budget_cost)}</td>
+              )}
+            </tr>
+          ))}
+          {data?.length === 0 && (
+            <tr>
+              <td colSpan={7} className="muted">
+                No projects yet. Create one here, or from a sales order.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function NewProject({ onCancel }: { onCancel: () => void }) {
+  const customers = useApi<{ id: string; code: string; name: string }[]>('/customers').data;
+  const [f, setF] = useState({
+    code: '',
+    name: '',
+    customerId: '',
+    contractValue: '',
+    startDate: '',
+    endDate: '',
+    location: '',
+  });
+  const action = useAction();
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) =>
+    setF({ ...f, [k]: e.target.value });
+  return (
+    <Card title="New project">
+      <div className="grid">
+        <Field label="Code (blank: next number)">
+          <input value={f.code} onChange={set('code')} />
+        </Field>
+        <Field label="Name" wide>
+          <input value={f.name} onChange={set('name')} />
+        </Field>
+        <Field label="Customer">
+          <select value={f.customerId} onChange={set('customerId')}>
+            <option value="">–</option>
+            {customers?.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.code} {c.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Contract value (AED, ex VAT)">
+          <input value={f.contractValue} onChange={set('contractValue')} inputMode="decimal" />
+        </Field>
+        <Field label="Start">
+          <input type="date" value={f.startDate} onChange={set('startDate')} />
+        </Field>
+        <Field label="End">
+          <input type="date" value={f.endDate} onChange={set('endDate')} />
+        </Field>
+        <Field label="Location">
+          <input value={f.location} onChange={set('location')} />
+        </Field>
+      </div>
+      <ErrorText error={action.error} />
+      <div className="buttons">
+        <button
+          className="primary"
+          disabled={action.busy || !f.name}
+          onClick={() =>
+            action.run(async () => {
+              const p = await post<{ id: string }>('/projects', {
+                name: f.name,
+                ...(f.code && { code: f.code }),
+                customerId: f.customerId || null,
+                contractValue: f.contractValue || undefined,
+                startDate: f.startDate || null,
+                endDate: f.endDate || null,
+                location: f.location || null,
+              });
+              go(`/projects/${p.id}`);
+            })
+          }
+        >
+          Create
+        </button>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </Card>
+  );
+}
+
+export function ProjectPage({
+  id,
+  canManage,
+  canInvoice,
+}: {
+  id: string;
+  canManage: boolean;
+  canInvoice: boolean;
+}) {
+  const { data: p, error, setData, reload } = useApi<Project>(`/projects/${id}`);
+  const showCosts = p ? p.budget_cost !== undefined && p.budget_cost !== null : false;
+  const costs = useApi<Costs>(showCosts ? `/projects/${id}/costs` : null);
+  const [tab, setTab] = useState<'plan' | 'costs' | 'ledger'>('plan');
+  const action = useAction();
+  if (!p) return <ErrorText error={error} />;
+  const editable = canManage && ['draft', 'active', 'on_hold'].includes(p.status);
+  const refresh = async (next?: Project) => {
+    if (next) setData(next);
+    else await reload();
+    if (showCosts) await costs.reload();
+  };
+  return (
+    <section className="page">
+      <div className="toolbar">
+        <Link to="/projects">← Projects</Link>
+      </div>
+      <div className="toolbar">
+        <h2>
+          {p.code} <span className="muted">{p.name}</span>
+        </h2>
+        <Status value={p.status} />
+        <span className="grow" />
+        {canManage && (p.status === 'draft' || p.budget_changed) && showCosts && (
+          <button
+            className="primary"
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => refresh(await post<Project>(`/projects/${id}/submit`)))
+            }
+          >
+            {p.status === 'draft' ? 'Submit budget for approval' : 'Submit revised budget'}
+          </button>
+        )}
+        {canManage && p.approval?.status === 'pending' && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => refresh(await post<Project>(`/projects/${id}/withdraw`)))
+            }
+          >
+            Withdraw
+          </button>
+        )}
+        {canManage &&
+          NEXT[p.status]?.map((n) => (
+            <button
+              key={n.status}
+              disabled={action.busy}
+              onClick={() => {
+                if (
+                  ['cancelled', 'closed'].includes(n.status) &&
+                  !window.confirm(`${n.label}? This is recorded in the audit trail.`)
+                )
+                  return;
+                void action.run(async () =>
+                  refresh(await post<Project>(`/projects/${id}/status`, { status: n.status })),
+                );
+              }}
+            >
+              {n.label}
+            </button>
+          ))}
+      </div>
+      <ErrorText error={action.error} />
+      <Card>
+        <dl className="facts">
+          <dt>Customer</dt>
+          <dd>
+            {p.customer_id ? (
+              <Link to={`/customers/${p.customer_id}`}>{p.customer_name}</Link>
+            ) : (
+              '–'
+            )}
+          </dd>
+          <dt>Sales order</dt>
+          <dd>
+            {p.sales_order_id ? (
+              <Link to={`/sales-orders/${p.sales_order_id}`}>{p.sales_order_number}</Link>
+            ) : (
+              '–'
+            )}
+          </dd>
+          <dt>Project manager</dt>
+          <dd>{p.project_manager_name ?? '–'}</dd>
+          <dt>Dates</dt>
+          <dd>
+            {date(p.start_date)} – {date(p.end_date)}
+          </dd>
+          <dt>Location</dt>
+          <dd>{p.location ?? '–'}</dd>
+          <dt>Contract value</dt>
+          <dd>{money(p.contract_value, 'AED')} ex VAT</dd>
+          {showCosts && (
+            <>
+              <dt>Budget cost</dt>
+              <dd>
+                {money(p.budget_cost)}
+                {p.approved_budget_cost !== null && (
+                  <span className="muted">
+                    {' '}
+                    · approved {money(p.approved_budget_cost)} (revision {p.budget_revision})
+                  </span>
+                )}
+                {p.budget_changed && <span className="warning"> · changed since approval</span>}
+              </dd>
+            </>
+          )}
+        </dl>
+        {p.description && <p className="pre">{p.description}</p>}
+      </Card>
+      <ApprovalCard
+        approval={p.approval}
+        note="The budget becomes the project's cost baseline once approved."
+      />
+      <div className="toolbar">
+        <button className={tab === 'plan' ? 'primary' : ''} onClick={() => setTab('plan')}>
+          WBS and milestones
+        </button>
+        {showCosts && (
+          <>
+            <button className={tab === 'costs' ? 'primary' : ''} onClick={() => setTab('costs')}>
+              Costs and progress
+            </button>
+            <button className={tab === 'ledger' ? 'primary' : ''} onClick={() => setTab('ledger')}>
+              Ledger postings
+            </button>
+          </>
+        )}
+      </div>
+      {tab === 'plan' && (
+        <>
+          <WbsCard project={p} editable={editable && showCosts} onSaved={refresh} />
+          <MilestonesCard
+            project={p}
+            editable={editable}
+            canManage={canManage}
+            canInvoice={canInvoice}
+            onSaved={refresh}
+          />
+        </>
+      )}
+      {tab === 'costs' && costs.data && <CostsCard c={costs.data} />}
+      {tab === 'ledger' && <ProjectLedger id={id} />}
+    </section>
+  );
+}
+
+function WbsCard({
+  project,
+  editable,
+  onSaved,
+}: {
+  project: Project;
+  editable: boolean;
+  onSaved: (p: Project) => Promise<void>;
+}) {
+  const parentCode = (w: Wbs) => project.wbs.find((x) => x.id === w.parent_id)?.code ?? '';
+  const toRows = () =>
+    project.wbs.map((w) => ({
+      id: w.id as string | undefined,
+      code: w.code,
+      name: w.name,
+      parentCode: parentCode(w),
+      category: w.category,
+      budgetCost: plain(w.budget_cost),
+    }));
+  const [rows, setRows] = useState(toRows);
+  const [editing, setEditing] = useState(false);
+  const action = useAction();
+  const total = rows.reduce((s, r) => s + Number(r.budgetCost || 0), 0);
+  const set = (i: number, k: string, v: string) =>
+    setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  if (!editing)
+    return (
+      <Card
+        title="Work breakdown structure"
+        actions={
+          editable && (
+            <button
+              onClick={() => {
+                setRows(toRows());
+                setEditing(true);
+              }}
+            >
+              Edit WBS and budget
+            </button>
+          )
+        }
+      >
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Element</th>
+              <th>Category</th>
+              <th className="num">Budget</th>
+              <th className="num">Approved</th>
+            </tr>
+          </thead>
+          <tbody>
+            {project.wbs.map((w) => (
+              <tr key={w.id}>
+                <td>{w.code}</td>
+                <td>
+                  {w.parent_id && <span className="muted">↳ </span>}
+                  {w.name}
+                </td>
+                <td>{labelOf(w.category)}</td>
+                <td className="num">{money(w.budget_cost)}</td>
+                <td className="num muted">{money(w.approved_budget_cost)}</td>
+              </tr>
+            ))}
+            {!project.wbs.length && (
+              <tr>
+                <td colSpan={5} className="muted">
+                  No WBS yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </Card>
+    );
+  return (
+    <Card title="Work breakdown structure">
+      <p className="muted small">
+        The budget is the sum of the elements. Changing it after approval needs a new approval.
+      </p>
+      <table className="lines">
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Parent</th>
+            <th>Element</th>
+            <th>Category</th>
+            <th className="num">Budget (AED)</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <td>
+                <input value={r.code} onChange={(e) => set(i, 'code', e.target.value)} size={6} />
+              </td>
+              <td>
+                <input
+                  value={r.parentCode}
+                  onChange={(e) => set(i, 'parentCode', e.target.value)}
+                  size={6}
+                />
+              </td>
+              <td>
+                <input value={r.name} onChange={(e) => set(i, 'name', e.target.value)} />
+              </td>
+              <td>
+                <select value={r.category} onChange={(e) => set(i, 'category', e.target.value)}>
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {labelOf(c)}
+                    </option>
+                  ))}
+                </select>
+              </td>
+              <td className="num">
+                <input
+                  value={r.budgetCost}
+                  onChange={(e) => set(i, 'budgetCost', e.target.value)}
+                  size={10}
+                  inputMode="decimal"
+                />
+              </td>
+              <td>
+                <button onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+              </td>
+            </tr>
+          ))}
+          <tr>
+            <td colSpan={4}>
+              <button
+                onClick={() =>
+                  setRows([
+                    ...rows,
+                    {
+                      id: undefined,
+                      code: String(rows.length + 1),
+                      name: '',
+                      parentCode: '',
+                      category: 'other',
+                      budgetCost: '',
+                    },
+                  ])
+                }
+              >
+                Add element
+              </button>
+            </td>
+            <td className="num">
+              <strong>{money(total)}</strong>
+            </td>
+            <td />
+          </tr>
+        </tbody>
+      </table>
+      <ErrorText error={action.error} />
+      <div className="buttons">
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() =>
+            action.run(async () => {
+              const next = await api<Project>(`/projects/${project.id}/wbs`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                  nodes: rows.map((r) => ({
+                    ...(r.id && { id: r.id }),
+                    code: r.code,
+                    name: r.name,
+                    parentCode: r.parentCode || null,
+                    category: r.category,
+                    budgetCost: r.budgetCost || '0',
+                  })),
+                }),
+              });
+              setEditing(false);
+              await onSaved(next);
+            })
+          }
+        >
+          Save
+        </button>
+        <button onClick={() => setEditing(false)}>Cancel</button>
+      </div>
+    </Card>
+  );
+}
+
+function MilestonesCard({
+  project,
+  editable,
+  canManage,
+  canInvoice,
+  onSaved,
+}: {
+  project: Project;
+  editable: boolean;
+  canManage: boolean;
+  canInvoice: boolean;
+  onSaved: (p?: Project) => Promise<void>;
+}) {
+  const toRows = () =>
+    project.milestones.map((m) => ({
+      id: m.id as string | undefined,
+      name: m.name,
+      wbsCode: m.wbs_code ?? '',
+      dueDate: m.due_date ?? '',
+      billingPct: plain(m.billing_pct),
+      amount: plain(m.amount),
+      locked: m.status !== 'planned',
+    }));
+  const [rows, setRows] = useState(toRows);
+  const [editing, setEditing] = useState(false);
+  const action = useAction();
+  const set = (i: number, k: string, v: string) =>
+    setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const billedPct = project.milestones.reduce((s, m) => s + Number(m.billing_amount), 0);
+  if (!editing)
+    return (
+      <Card
+        title="Milestones and billing plan"
+        actions={
+          editable && (
+            <button
+              onClick={() => {
+                setRows(toRows());
+                setEditing(true);
+              }}
+            >
+              Edit milestones
+            </button>
+          )
+        }
+      >
+        <ErrorText error={action.error} />
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Milestone</th>
+              <th>WBS</th>
+              <th>Due</th>
+              <th className="num">Billing</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {project.milestones.map((m) => (
+              <tr key={m.id}>
+                <td>
+                  {m.name}
+                  {m.notes && <div className="muted small">{m.notes}</div>}
+                </td>
+                <td>{m.wbs_code ?? '–'}</td>
+                <td>{date(m.due_date)}</td>
+                <td className="num">
+                  {money(m.billing_amount)}
+                  {m.billing_pct && <div className="muted small">{pct(m.billing_pct)}</div>}
+                </td>
+                <td>
+                  <Status value={m.status} />
+                  {m.achieved_at && <div className="muted small">{date(m.achieved_at)}</div>}
+                </td>
+                <td>
+                  {m.invoice_id ? (
+                    <Link to={`/invoices/${m.invoice_id}`}>
+                      {m.invoice_number ?? 'Draft invoice'}
+                    </Link>
+                  ) : (
+                    <>
+                      {canManage && m.status === 'planned' && project.status === 'active' && (
+                        <button
+                          disabled={action.busy}
+                          onClick={() =>
+                            action.run(async () =>
+                              onSaved(
+                                await post<Project>(
+                                  `/projects/${project.id}/milestones/${m.id}/achieve`,
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          Mark achieved
+                        </button>
+                      )}
+                      {canInvoice && m.status === 'achieved' && Number(m.billing_amount) > 0 && (
+                        <button
+                          className="primary"
+                          disabled={action.busy}
+                          onClick={() =>
+                            action.run(async () => {
+                              const inv = await post<{ id: string }>(
+                                `/finance/invoices/from-milestone/${m.id}`,
+                              );
+                              go(`/invoices/${inv.id}`);
+                            })
+                          }
+                        >
+                          Draft invoice
+                        </button>
+                      )}
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {!project.milestones.length && (
+              <tr>
+                <td colSpan={6} className="muted">
+                  No milestones yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+        {project.milestones.length > 0 && (
+          <p className="muted small">
+            Planned billing {money(billedPct)} of {money(project.contract_value)} contract value.
+          </p>
+        )}
+      </Card>
+    );
+  return (
+    <Card title="Milestones and billing plan">
+      <p className="muted small">
+        Bill by percentage of the contract value or by a fixed amount. Achieved and invoiced
+        milestones cannot change.
+      </p>
+      <table className="lines">
+        <thead>
+          <tr>
+            <th>Milestone</th>
+            <th>WBS code</th>
+            <th>Due</th>
+            <th className="num">%</th>
+            <th className="num">or amount</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <td>
+                <input
+                  value={r.name}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'name', e.target.value)}
+                />
+              </td>
+              <td>
+                <input
+                  value={r.wbsCode}
+                  size={6}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'wbsCode', e.target.value)}
+                />
+              </td>
+              <td>
+                <input
+                  type="date"
+                  value={r.dueDate}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'dueDate', e.target.value)}
+                />
+              </td>
+              <td className="num">
+                <input
+                  value={r.billingPct}
+                  size={5}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'billingPct', e.target.value)}
+                />
+              </td>
+              <td className="num">
+                <input
+                  value={r.amount}
+                  size={10}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'amount', e.target.value)}
+                />
+              </td>
+              <td>
+                {!r.locked && (
+                  <button onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+                )}
+              </td>
+            </tr>
+          ))}
+          <tr>
+            <td colSpan={6}>
+              <button
+                onClick={() =>
+                  setRows([
+                    ...rows,
+                    {
+                      id: undefined,
+                      name: '',
+                      wbsCode: '',
+                      dueDate: '',
+                      billingPct: '',
+                      amount: '',
+                      locked: false,
+                    },
+                  ])
+                }
+              >
+                Add milestone
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <ErrorText error={action.error} />
+      <div className="buttons">
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() =>
+            action.run(async () => {
+              const next = await api<Project>(`/projects/${project.id}/milestones`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                  milestones: rows.map((r) => ({
+                    ...(r.id && { id: r.id }),
+                    name: r.name,
+                    wbsCode: r.wbsCode || null,
+                    dueDate: r.dueDate || null,
+                    billingPct: r.billingPct || null,
+                    amount: r.amount || null,
+                  })),
+                }),
+              });
+              setEditing(false);
+              await onSaved(next);
+            })
+          }
+        >
+          Save
+        </button>
+        <button onClick={() => setEditing(false)}>Cancel</button>
+      </div>
+    </Card>
+  );
+}
+
+function CostsCard({ c }: { c: Costs }) {
+  const over = Number(c.variance) < 0;
+  return (
+    <>
+      <Card title="Budget, actual and forecast">
+        <dl className="facts">
+          <dt>Contract value</dt>
+          <dd>{money(c.contract_value)}</dd>
+          <dt>Budget cost</dt>
+          <dd>
+            {money(c.approved_budget_cost ?? c.budget_cost)}
+            {c.approved_budget_cost === null && <span className="muted"> (not yet approved)</span>}
+          </dd>
+          <dt>Actual cost</dt>
+          <dd>{money(c.actual_cost)}</dd>
+          <dt>Committed (open POs)</dt>
+          <dd>{money(c.committed_cost)}</dd>
+          <dt>Forecast at completion</dt>
+          <dd>
+            {money(c.forecast_cost)}{' '}
+            <span className={over ? 'warning' : 'muted'}>
+              ({over ? 'over' : 'within'} budget by {money(Math.abs(Number(c.variance)))})
+            </span>
+          </dd>
+          <dt>Forecast margin</dt>
+          <dd>
+            {money(c.forecast_margin)} · {pct(c.forecast_margin_pct)}
+          </dd>
+        </dl>
+      </Card>
+      <Card title="Progress and revenue (cost-to-cost)">
+        <p className="muted small">
+          Progress is actual cost over forecast cost. Earned revenue less invoiced is unbilled
+          revenue (a contract asset) when positive, or billing in advance (a contract liability)
+          when negative.
+        </p>
+        <dl className="facts">
+          <dt>Progress</dt>
+          <dd>{pct(c.progress_pct)}</dd>
+          <dt>Earned revenue</dt>
+          <dd>{money(c.earned_revenue)}</dd>
+          <dt>Invoiced (net)</dt>
+          <dd>{money(c.invoiced)}</dd>
+          <dt>{Number(c.unbilled_revenue) >= 0 ? 'Unbilled revenue' : 'Billed in advance'}</dt>
+          <dd>{money(Math.abs(Number(c.unbilled_revenue)))}</dd>
+          <dt>Cash received</dt>
+          <dd>{money(c.cash_received)}</dd>
+        </dl>
+      </Card>
+      <Card title="By WBS element">
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th>Element</th>
+              <th className="num">Budget</th>
+              <th className="num">Actual</th>
+              <th className="num">Remaining</th>
+              <th className="num">Used</th>
+            </tr>
+          </thead>
+          <tbody>
+            {c.wbs.map((w) => (
+              <tr key={w.id ?? 'none'}>
+                <td>{w.code}</td>
+                <td>{w.name}</td>
+                <td className="num">{money(w.approved_budget_cost ?? w.budget_cost)}</td>
+                <td className="num">{money(w.actual_cost)}</td>
+                <td className={`num${Number(w.remaining) < 0 ? ' warning' : ''}`}>
+                  {money(w.remaining)}
+                </td>
+                <td className="num">{pct(w.used_pct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {c.by_category.length > 0 && (
+          <p className="muted small">
+            By kind:{' '}
+            {c.by_category.map((b) => `${labelOf(b.category)} ${money(b.amount)}`).join(' · ')}
+          </p>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function ProjectLedger({ id }: { id: string }) {
+  const { data, error } = useApi<LedgerRow[]>(`/projects/${id}/ledger`);
+  return (
+    <Card title="Ledger postings tagged to the project">
+      <ErrorText error={error} />
+      <div className="scroll">
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Journal</th>
+              <th>Source</th>
+              <th>Account</th>
+              <th>WBS</th>
+              <th>Description</th>
+              <th className="num">Debit</th>
+              <th className="num">Credit</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data?.map((e) => (
+              <tr key={e.id}>
+                <td>{date(e.posting_date)}</td>
+                <td>{e.journal_number}</td>
+                <td>
+                  {e.source_number ?? '–'}
+                  {e.source_type && <div className="muted small">{labelOf(e.source_type)}</div>}
+                </td>
+                <td>
+                  {e.account_code} <span className="muted">{e.account_name}</span>
+                </td>
+                <td>{e.wbs_code ?? '–'}</td>
+                <td>{e.description}</td>
+                <td className="num">{Number(e.debit) ? money(e.debit) : ''}</td>
+                <td className="num">{Number(e.credit) ? money(e.credit) : ''}</td>
+              </tr>
+            ))}
+            {data?.length === 0 && (
+              <tr>
+                <td colSpan={8} className="muted">
+                  Nothing posted to this project yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}

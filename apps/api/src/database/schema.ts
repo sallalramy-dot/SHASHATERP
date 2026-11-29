@@ -1136,8 +1136,7 @@ export interface FiscalPeriodsTable {
   closed_at: TimestampNullable;
 }
 
-export type TaxKind =
-  'standard' | 'zero' | 'exempt' | 'reverse_charge' | 'import' | 'out_of_scope';
+export type TaxKind = 'standard' | 'zero' | 'exempt' | 'reverse_charge' | 'import' | 'out_of_scope';
 
 export interface TaxCodesTable {
   id: Generated<string>;

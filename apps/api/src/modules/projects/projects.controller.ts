@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
 import { z } from 'zod';
 import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
 import { zbody } from '../../common/zod-validation.pipe';
@@ -31,11 +41,22 @@ const wbsBody = z.object({
     .array(
       z.object({
         id: uuid.optional(),
-        code: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,29}$/),
+        code: z
+          .string()
+          .trim()
+          .regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,29}$/),
         name: z.string().trim().min(1).max(300),
         parentCode: z.string().trim().max(30).nullable().optional(),
         category: z
-          .enum(['materials', 'labour', 'subcontract', 'equipment', 'engineering', 'logistics', 'other'])
+          .enum([
+            'materials',
+            'labour',
+            'subcontract',
+            'equipment',
+            'engineering',
+            'logistics',
+            'other',
+          ])
           .optional(),
         budgetCost: num(14, 2).optional(),
       }),
@@ -70,7 +91,11 @@ export class ProjectsController {
 
   @Get()
   @RequirePermissions('projects.read')
-  list(@Ctx() ctx: RequestContext, @Query('status') status?: string, @Query('search') search?: string) {
+  list(
+    @Ctx() ctx: RequestContext,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
     return this.projects.list(ctx, { status, search });
   }
 
@@ -94,7 +119,10 @@ export class ProjectsController {
 
   @Post()
   @RequirePermissions('projects.manage')
-  create(@Ctx() ctx: RequestContext, @Body(zbody(projectCreate)) body: z.infer<typeof projectCreate>) {
+  create(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(projectCreate)) body: z.infer<typeof projectCreate>,
+  ) {
     return this.projects.create(ctx, body);
   }
 

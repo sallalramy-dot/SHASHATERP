@@ -41,15 +41,22 @@ export class ReportsService {
   ) {}
 
   private async fyStart(companyId: string, date: string) {
-    const c = await this.db.selectFrom('companies').select('fiscal_year_start_month').where('id', '=', companyId).executeTakeFirstOrThrow();
+    const c = await this.db
+      .selectFrom('companies')
+      .select('fiscal_year_start_month')
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
     const [y, m] = date.split('-').map(Number);
     const start = c.fiscal_year_start_month;
     const fy = m >= start ? y : y - 1;
     return `${fy}-${String(start).padStart(2, '0')}-01`;
   }
 
-  private balances(companyId: string, opts: { from?: string; to: string; projectId?: string | null }) {
-    let q = this.db
+  private balances(
+    companyId: string,
+    opts: { from?: string; to: string; projectId?: string | null },
+  ) {
+    const q = this.db
       .selectFrom('accounts as a')
       .leftJoin('gl_entries as e', (j) => {
         let jj = j.onRef('e.account_id', '=', 'a.id').on('e.posting_date', '<=', opts.to);
@@ -86,7 +93,8 @@ export class ReportsService {
       .reduce((s, a) => s.plus(D(a.credit).minus(a.debit)), D(0));
     const rows = bs
       .map((a) => {
-        const src = a.type === 'revenue' || a.type === 'expense' ? pl.find((p) => p.id === a.id)! : a;
+        const src =
+          a.type === 'revenue' || a.type === 'expense' ? pl.find((p) => p.id === a.id)! : a;
         const net = D(src.debit).minus(src.credit);
         return {
           account_id: a.id,
@@ -109,27 +117,48 @@ export class ReportsService {
       });
     const totalDr = rows.reduce((s, r) => s.plus(r.debit), D(0));
     const totalCr = rows.reduce((s, r) => s.plus(r.credit), D(0));
-    return { as_of: to, fiscal_year_start: fyStart, rows, total_debit: totalDr.toFixed(2), total_credit: totalCr.toFixed(2), balanced: totalDr.eq(totalCr) };
+    return {
+      as_of: to,
+      fiscal_year_start: fyStart,
+      rows,
+      total_debit: totalDr.toFixed(2),
+      total_credit: totalCr.toFixed(2),
+      balanced: totalDr.eq(totalCr),
+    };
   }
 
-  async profitAndLoss(ctx: RequestContext, f: { from?: string; to?: string; projectId?: string | null }) {
+  async profitAndLoss(
+    ctx: RequestContext,
+    f: { from?: string; to?: string; projectId?: string | null },
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(this.db, companyId);
     const to = f.to ?? (await this.posting.today(this.db, companyId));
     const from = f.from ?? (await this.fyStart(companyId, to));
-    const rows = (await this.balances(companyId, { from, to, projectId: f.projectId })).filter((a) => a.type === 'revenue' || a.type === 'expense');
+    const rows = (await this.balances(companyId, { from, to, projectId: f.projectId })).filter(
+      (a) => a.type === 'revenue' || a.type === 'expense',
+    );
     const section = (subtypes: string[], sign: 1 | -1) => {
       const accounts = rows
         .filter((a) => subtypes.includes(a.subtype))
-        .map((a) => ({ code: a.code, name: a.name, amount: D(a.credit).minus(a.debit).times(sign) }))
+        .map((a) => ({
+          code: a.code,
+          name: a.name,
+          amount: D(a.credit).minus(a.debit).times(sign),
+        }))
         .filter((a) => !a.amount.isZero());
-      return { accounts: accounts.map((a) => ({ ...a, amount: a.amount.toFixed(2) })), total: accounts.reduce((s, a) => s.plus(a.amount), D(0)) };
+      return {
+        accounts: accounts.map((a) => ({ ...a, amount: a.amount.toFixed(2) })),
+        total: accounts.reduce((s, a) => s.plus(a.amount), D(0)),
+      };
     };
     const revenue = section(['revenue'], 1);
     const cos = section(['cost_of_sales'], -1);
     const opex = section(['operating_expense'], -1);
     const other = section(['other_income'], 1);
-    const otherExp = rows.filter((a) => a.type === 'expense' && !['cost_of_sales', 'operating_expense'].includes(a.subtype));
+    const otherExp = rows.filter(
+      (a) => a.type === 'expense' && !['cost_of_sales', 'operating_expense'].includes(a.subtype),
+    );
     const misc = otherExp.reduce((s, a) => s.plus(D(a.debit).minus(a.credit)), D(0));
     const gross = revenue.total.minus(cos.total);
     const net = gross.minus(opex.total).plus(other.total).minus(misc);
@@ -140,7 +169,12 @@ export class ReportsService {
       sections: [
         { key: 'revenue', label: 'Revenue', ...revenue, total: revenue.total.toFixed(2) },
         { key: 'cost_of_sales', label: 'Cost of sales', ...cos, total: cos.total.toFixed(2) },
-        { key: 'operating_expense', label: 'Operating expenses', ...opex, total: opex.total.toFixed(2) },
+        {
+          key: 'operating_expense',
+          label: 'Operating expenses',
+          ...opex,
+          total: opex.total.toFixed(2),
+        },
         { key: 'other_income', label: 'Other income', ...other, total: other.total.toFixed(2) },
       ],
       gross_profit: gross.toFixed(2),
@@ -157,7 +191,9 @@ export class ReportsService {
     const all = await this.balances(companyId, { to });
     const ytd = await this.balances(companyId, { from: fyStart, to });
     const pnl = (rows: typeof all) =>
-      rows.filter((a) => a.type === 'revenue' || a.type === 'expense').reduce((s, a) => s.plus(D(a.credit).minus(a.debit)), D(0));
+      rows
+        .filter((a) => a.type === 'revenue' || a.type === 'expense')
+        .reduce((s, a) => s.plus(D(a.credit).minus(a.debit)), D(0));
     const yearProfit = pnl(ytd);
     const priorProfit = pnl(all).minus(yearProfit);
     const group = (type: 'asset' | 'liability' | 'equity') => {
@@ -166,7 +202,10 @@ export class ReportsService {
       for (const a of all.filter((x) => x.type === type)) {
         const amt = D(a.debit).minus(a.credit).times(sign);
         if (amt.isZero()) continue;
-        bySub.set(a.subtype, [...(bySub.get(a.subtype) ?? []), { code: a.code, name: a.name, amount: amt }]);
+        bySub.set(a.subtype, [
+          ...(bySub.get(a.subtype) ?? []),
+          { code: a.code, name: a.name, amount: amt },
+        ]);
       }
       const sections = [...bySub.entries()].map(([sub, accounts]) => ({
         key: sub,
@@ -183,7 +222,9 @@ export class ReportsService {
       key: 'result',
       label: 'Results',
       accounts: [
-        ...(priorProfit.isZero() ? [] : [{ code: '—', name: "Prior years' results", amount: priorProfit.toFixed(2) }]),
+        ...(priorProfit.isZero()
+          ? []
+          : [{ code: '—', name: "Prior years' results", amount: priorProfit.toFixed(2) }]),
         { code: '—', name: 'Profit for the year to date', amount: yearProfit.toFixed(2) },
       ],
       total: priorProfit.plus(yearProfit),
@@ -214,20 +255,56 @@ export class ReportsService {
         ? await this.db
             .selectFrom('customer_invoices as d')
             .innerJoin('customers as p', 'p.id', 'd.customer_id')
-            .select(['d.id', 'd.number', 'd.kind', 'd.invoice_date as date', 'd.due_date', 'd.currency', 'd.fx_rate', 'd.total', 'd.amount_paid', 'p.id as party_id', 'p.name as party_name', 'p.code as party_code'])
+            .select([
+              'd.id',
+              'd.number',
+              'd.kind',
+              'd.invoice_date as date',
+              'd.due_date',
+              'd.currency',
+              'd.fx_rate',
+              'd.total',
+              'd.amount_paid',
+              'p.id as party_id',
+              'p.name as party_name',
+              'p.code as party_code',
+            ])
             .where('d.company_id', '=', companyId)
             .where('d.status', 'in', ['posted', 'partially_paid'])
             .execute()
         : await this.db
             .selectFrom('vendor_bills as d')
             .innerJoin('suppliers as p', 'p.id', 'd.supplier_id')
-            .select(['d.id', 'd.number', 'd.kind', 'd.bill_date as date', 'd.due_date', 'd.currency', 'd.fx_rate', 'd.total', 'd.amount_paid', 'd.supplier_invoice_no', 'p.id as party_id', 'p.name as party_name', 'p.code as party_code'])
+            .select([
+              'd.id',
+              'd.number',
+              'd.kind',
+              'd.bill_date as date',
+              'd.due_date',
+              'd.currency',
+              'd.fx_rate',
+              'd.total',
+              'd.amount_paid',
+              'd.supplier_invoice_no',
+              'p.id as party_id',
+              'p.name as party_name',
+              'p.code as party_code',
+            ])
             .where('d.company_id', '=', companyId)
             .where('d.status', 'in', ['posted', 'partially_paid'])
             .execute();
     const unapplied = await this.db
       .selectFrom('payments')
-      .select(['id', 'number', 'party_id', 'payment_date', 'currency', 'fx_rate', 'amount', 'allocated'])
+      .select([
+        'id',
+        'number',
+        'party_id',
+        'payment_date',
+        'currency',
+        'fx_rate',
+        'amount',
+        'allocated',
+      ])
       .where('company_id', '=', companyId)
       .where('direction', '=', kind === 'ar' ? 'in' : 'out')
       .where('status', '=', 'posted')
@@ -235,20 +312,54 @@ export class ReportsService {
       .execute();
     const buckets = ['current', '1_30', '31_60', '61_90', 'over_90'] as const;
     const bucket = (due: string | null) => {
-      const days = due ? Math.floor((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${due}T00:00:00Z`)) / 86_400_000) : 0;
-      return { days, b: days <= 0 ? 'current' : days <= 30 ? '1_30' : days <= 60 ? '31_60' : days <= 90 ? '61_90' : 'over_90' };
+      const days = due
+        ? Math.floor(
+            (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${due}T00:00:00Z`)) / 86_400_000,
+          )
+        : 0;
+      return {
+        days,
+        b:
+          days <= 0
+            ? 'current'
+            : days <= 30
+              ? '1_30'
+              : days <= 60
+                ? '31_60'
+                : days <= 90
+                  ? '61_90'
+                  : 'over_90',
+      };
     };
-    const parties = new Map<string, { party_id: string; party_name: string; party_code: string; total: Decimal } & Record<string, unknown>>();
+    const parties = new Map<
+      string,
+      { party_id: string; party_name: string; party_code: string; total: Decimal } & Record<
+        string,
+        unknown
+      >
+    >();
     const items = docs.map((d) => {
       const sign = d.kind === 'credit_note' ? -1 : 1;
       const open = D(d.total).minus(d.amount_paid).times(sign);
       const base = open.times(d.fx_rate).toDecimalPlaces(2);
       const { days, b } = bucket(d.due_date);
-      const p = parties.get(d.party_id) ?? { party_id: d.party_id, party_name: d.party_name, party_code: d.party_code, total: D(0), ...Object.fromEntries(buckets.map((x) => [x, D(0)])) };
+      const p = parties.get(d.party_id) ?? {
+        party_id: d.party_id,
+        party_name: d.party_name,
+        party_code: d.party_code,
+        total: D(0),
+        ...Object.fromEntries(buckets.map((x) => [x, D(0)])),
+      };
       p[b] = (p[b] as Decimal).plus(base);
       p.total = p.total.plus(base);
       parties.set(d.party_id, p);
-      return { ...d, open: open.toFixed(2), open_base: base.toFixed(2), days_overdue: Math.max(0, days), bucket: b };
+      return {
+        ...d,
+        open: open.toFixed(2),
+        open_base: base.toFixed(2),
+        days_overdue: Math.max(0, days),
+        bucket: b,
+      };
     });
     for (const u of unapplied) {
       const p = parties.get(u.party_id);
@@ -260,24 +371,43 @@ export class ReportsService {
     }
     const summary = [...parties.values()]
       .map((p) =>
-        Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v instanceof Decimal ? v.toFixed(2) : v])),
+        Object.fromEntries(
+          Object.entries(p).map(([k, v]) => [k, v instanceof Decimal ? v.toFixed(2) : v]),
+        ),
       )
       .sort((a, b) => Number(b.total) - Number(a.total));
     const totals = Object.fromEntries(
-      [...buckets, 'total'].map((b) => [b, summary.reduce((s, p) => s.plus((p[b] as string) ?? 0), D(0)).toFixed(2)]),
+      [...buckets, 'total'].map((b) => [
+        b,
+        summary.reduce((s, p) => s.plus((p[b] as string) ?? 0), D(0)).toFixed(2),
+      ]),
     );
-    return { as_of: today, kind, parties: summary, totals, items: items.sort((a, b) => b.days_overdue - a.days_overdue), unapplied };
+    return {
+      as_of: today,
+      kind,
+      parties: summary,
+      totals,
+      items: items.sort((a, b) => b.days_overdue - a.days_overdue),
+      unapplied,
+    };
   }
 
   async accountLedger(ctx: RequestContext, accountId: string, f: { from?: string; to?: string }) {
     const companyId = ctx.companyId!;
-    const acc = await this.db.selectFrom('accounts').selectAll().where('id', '=', accountId).where('company_id', '=', companyId).executeTakeFirst();
+    const acc = await this.db
+      .selectFrom('accounts')
+      .selectAll()
+      .where('id', '=', accountId)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
     if (!acc) throw new NotFoundException('Account not found');
     const to = f.to ?? (await this.posting.today(this.db, companyId));
     const from = f.from ?? (await this.fyStart(companyId, to));
     const opening = await this.db
       .selectFrom('gl_entries')
-      .select((eb) => [eb.fn.coalesce(eb.fn.sum<string>(sql`debit - credit`), sql<string>`0`).as('b')])
+      .select((eb) => [
+        eb.fn.coalesce(eb.fn.sum<string>(sql`debit - credit`), sql<string>`0`).as('b'),
+      ])
       .where('account_id', '=', accountId)
       .where('posting_date', '<', from)
       .executeTakeFirstOrThrow();
@@ -285,8 +415,12 @@ export class ReportsService {
       .selectFrom('gl_entries as e')
       .innerJoin('journals as j', 'j.id', 'e.journal_id')
       .leftJoin('projects as p', 'p.id', 'e.project_id')
-      .leftJoin('customers as c', (jn) => jn.onRef('c.id', '=', 'e.party_id').on('e.party_type', '=', 'customer'))
-      .leftJoin('suppliers as s', (jn) => jn.onRef('s.id', '=', 'e.party_id').on('e.party_type', '=', 'supplier'))
+      .leftJoin('customers as c', (jn) =>
+        jn.onRef('c.id', '=', 'e.party_id').on('e.party_type', '=', 'customer'),
+      )
+      .leftJoin('suppliers as s', (jn) =>
+        jn.onRef('s.id', '=', 'e.party_id').on('e.party_type', '=', 'supplier'),
+      )
       .select((eb) => [
         'e.id',
         'e.posting_date',
@@ -334,7 +468,15 @@ export class ReportsService {
       this.profitAndLoss(ctx, { to: today }),
       this.db
         .selectFrom('bank_accounts as b')
-        .select(['b.id', 'b.code', 'b.name', 'b.currency', sql<string>`(SELECT coalesce(sum(e.debit - e.credit), 0)::numeric(18,2) FROM gl_entries e WHERE e.account_id = b.account_id)`.as('balance')])
+        .select([
+          'b.id',
+          'b.code',
+          'b.name',
+          'b.currency',
+          sql<string>`(SELECT coalesce(sum(e.debit - e.credit), 0)::numeric(18,2) FROM gl_entries e WHERE e.account_id = b.account_id)`.as(
+            'balance',
+          ),
+        ])
         .where('b.company_id', '=', companyId)
         .where('b.is_active', '=', true)
         .execute(),

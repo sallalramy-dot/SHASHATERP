@@ -50,7 +50,10 @@ export class FinanceSetupService {
     return q.execute();
   }
 
-  async createAccount(ctx: RequestContext, input: Required<Pick<AccountInput, 'code' | 'name' | 'type' | 'subtype'>> & AccountInput) {
+  async createAccount(
+    ctx: RequestContext,
+    input: Required<Pick<AccountInput, 'code' | 'name' | 'type' | 'subtype'>> & AccountInput,
+  ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(this.db, companyId);
     return this.db.transaction().execute(async (trx) => {
@@ -111,7 +114,8 @@ export class FinanceSetupService {
             `The account is used for "${MAPPING_KEYS[mapped.key as MappingKey]?.label ?? mapped.key}"; map another account first`,
           );
       }
-      if (input.parentId === id) throw new UnprocessableEntityException('An account cannot be its own parent');
+      if (input.parentId === id)
+        throw new UnprocessableEntityException('An account cannot be its own parent');
       const set = {
         ...(input.code !== undefined && { code: input.code }),
         ...(input.name !== undefined && { name: input.name }),
@@ -189,7 +193,9 @@ export class FinanceSetupService {
         .insertInto('account_mappings')
         .values({ company_id: companyId, key, account_id: accountId })
         .onConflict((oc) =>
-          oc.columns(['company_id', 'key']).doUpdateSet({ account_id: accountId, updated_at: new Date() }),
+          oc
+            .columns(['company_id', 'key'])
+            .doUpdateSet({ account_id: accountId, updated_at: new Date() }),
         )
         .execute();
       await this.audit.record(trx, ctx, {
@@ -218,7 +224,14 @@ export class FinanceSetupService {
 
   async upsertTaxCode(
     ctx: RequestContext,
-    input: { code: string; name: string; direction: 'output' | 'input'; kind: TaxKind; rate: string; isActive?: boolean },
+    input: {
+      code: string;
+      name: string;
+      direction: 'output' | 'input';
+      kind: TaxKind;
+      rate: string;
+      isActive?: boolean;
+    },
   ) {
     const companyId = ctx.companyId!;
     await this.posting.ensureSetup(this.db, companyId);
@@ -237,7 +250,9 @@ export class FinanceSetupService {
           .limit(1)
           .executeTakeFirst();
         if (used && (existing.kind !== input.kind || existing.direction !== input.direction))
-          throw new ConflictException('The tax code has postings; its kind and direction are fixed');
+          throw new ConflictException(
+            'The tax code has postings; its kind and direction are fixed',
+          );
       }
       const row = await trx
         .insertInto('tax_codes')
@@ -265,7 +280,9 @@ export class FinanceSetupService {
         action: existing ? 'tax_code.updated' : 'tax_code.created',
         entityType: 'tax_code',
         entityId: row.id,
-        before: existing ? { rate: existing.rate, kind: existing.kind, is_active: existing.is_active } : undefined,
+        before: existing
+          ? { rate: existing.rate, kind: existing.kind, is_active: existing.is_active }
+          : undefined,
         after: { code: row.code, rate: row.rate, kind: row.kind, is_active: row.is_active },
       });
       return row;
@@ -276,9 +293,11 @@ export class FinanceSetupService {
 
   async periods(companyId: string, year?: number) {
     const today = await this.posting.today(this.db, companyId);
-    const fy = await this.db.transaction().execute((trx) =>
-      this.posting.ensureYear(trx, companyId, year ? `${year + 0}-12-31` : today),
-    );
+    const fy = await this.db
+      .transaction()
+      .execute((trx) =>
+        this.posting.ensureYear(trx, companyId, year ? `${year + 0}-12-31` : today),
+      );
     return this.db
       .selectFrom('fiscal_periods as p')
       .leftJoin('users as u', 'u.id', 'p.closed_by')
@@ -359,9 +378,15 @@ export class FinanceSetupService {
     const before = await this.posting.settings(this.db, companyId);
     const set = {
       ...(input.defaultEmirate !== undefined && { default_emirate: input.defaultEmirate }),
-      ...(input.priceTolerancePct !== undefined && { price_tolerance_pct: input.priceTolerancePct }),
-      ...(input.customerTermsDays !== undefined && { customer_terms_days: input.customerTermsDays }),
-      ...(input.supplierTermsDays !== undefined && { supplier_terms_days: input.supplierTermsDays }),
+      ...(input.priceTolerancePct !== undefined && {
+        price_tolerance_pct: input.priceTolerancePct,
+      }),
+      ...(input.customerTermsDays !== undefined && {
+        customer_terms_days: input.customerTermsDays,
+      }),
+      ...(input.supplierTermsDays !== undefined && {
+        supplier_terms_days: input.supplierTermsDays,
+      }),
       ...(input.lockDate !== undefined && { lock_date: input.lockDate }),
       ...(input.invoiceFooter !== undefined && { invoice_footer: input.invoiceFooter }),
       ...(input.bankDetails !== undefined && { bank_details: input.bankDetails }),
@@ -456,8 +481,10 @@ export class FinanceSetupService {
           .where('subtype', '=', 'bank')
           .execute();
         const next =
-          Math.max(1100, ...siblings.map((s) => Number(s.code)).filter((n) => Number.isFinite(n) && n < 1200)) +
-          10;
+          Math.max(
+            1100,
+            ...siblings.map((s) => Number(s.code)).filter((n) => Number.isFinite(n) && n < 1200),
+          ) + 10;
         const acc = await trx
           .insertInto('accounts')
           .values({
@@ -477,7 +504,8 @@ export class FinanceSetupService {
         .select('code')
         .where('account_id', '=', accountId)
         .executeTakeFirst();
-      if (taken) throw new ConflictException(`That GL account is already used by bank ${taken.code}`);
+      if (taken)
+        throw new ConflictException(`That GL account is already used by bank ${taken.code}`);
       const row = await trx
         .insertInto('bank_accounts')
         .values({
@@ -506,7 +534,14 @@ export class FinanceSetupService {
   async updateBankAccount(
     ctx: RequestContext,
     id: string,
-    input: { name?: string; bankName?: string | null; iban?: string | null; accountNo?: string | null; swift?: string | null; isActive?: boolean },
+    input: {
+      name?: string;
+      bankName?: string | null;
+      iban?: string | null;
+      accountNo?: string | null;
+      swift?: string | null;
+      isActive?: boolean;
+    },
   ) {
     const companyId = ctx.companyId!;
     await this.bankAccount(companyId, id);
@@ -519,8 +554,18 @@ export class FinanceSetupService {
       ...(input.isActive !== undefined && { is_active: input.isActive }),
     };
     return this.db.transaction().execute(async (trx) => {
-      const row = await trx.updateTable('bank_accounts').set(set).where('id', '=', id).returningAll().executeTakeFirstOrThrow();
-      await this.audit.record(trx, ctx, { action: 'bank_account.updated', entityType: 'bank_account', entityId: id, after: set });
+      const row = await trx
+        .updateTable('bank_accounts')
+        .set(set)
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'bank_account.updated',
+        entityType: 'bank_account',
+        entityId: id,
+        after: set,
+      });
       return row;
     });
   }

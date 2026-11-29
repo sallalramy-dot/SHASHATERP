@@ -369,8 +369,7 @@ export class ReceiptsService {
               ? serialIds.map((serialId) => ({ ...common, serialId, quantity: 1 }))
               : [{ ...common, quantity: p.qty }],
           );
-        }
-        else {
+        } else {
           // Services and non-stock items: the cost is incurred on receipt.
           const value = p.base.plus(landed).toDecimalPlaces(2);
           const projectId = await this.posting.projectFor(trx, companyId, {
