@@ -1,0 +1,327 @@
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import Decimal from 'decimal.js';
+import { sql, type Kysely } from 'kysely';
+import { DATABASE, Database } from '../../database/database';
+import type { DB } from '../../database/schema';
+import type { RequestContext } from '../../common/auth-context';
+import { likePattern, loose } from '../../common/columns';
+import { rethrowUnique } from '../../common/db-errors';
+import { AuditService, diff } from '../audit/audit.service';
+import { SequencesService } from '../organization/sequences.service';
+import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+
+type Row = Record<string, unknown>;
+
+/**
+ * Rate to convert an amount in `currency` into the company currency (AED),
+ * from the exchange rates kept with the costing defaults.
+ */
+export async function fxToBase(
+  settings: SalesSettingsService,
+  executor: Kysely<DB>,
+  companyId: string,
+  currency: string,
+): Promise<Decimal> {
+  const company = await executor
+    .selectFrom('companies')
+    .select('base_currency')
+    .where('id', '=', companyId)
+    .executeTakeFirstOrThrow();
+  if (currency === company.base_currency) return new Decimal(1);
+  const rate = (await settings.get(companyId, executor)).fx_rates[currency];
+  if (!rate)
+    throw new UnprocessableEntityException(
+      `No exchange rate for ${currency}. Add it under Quotation defaults, or give the rate.`,
+    );
+  return new Decimal(rate);
+}
+
+/**
+ * Suppliers, the approved vendor list (status), and supplier price lists.
+ * Performance (on-time delivery, inspection rejects, spend) is computed from
+ * purchase orders and receipts rather than typed in.
+ */
+@Injectable()
+export class SuppliersService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly audit: AuditService,
+    private readonly sequences: SequencesService,
+  ) {}
+
+  list(companyId: string, f: { search?: string; status?: string }) {
+    let q = this.db
+      .selectFrom('suppliers')
+      .selectAll()
+      .where('company_id', '=', companyId)
+      .orderBy('name')
+      .limit(500);
+    if (f.status) q = q.where('status', '=', f.status as never);
+    if (f.search) {
+      const like = likePattern(f.search);
+      q = q.where((eb) =>
+        eb.or([
+          eb('name', 'ilike', like),
+          eb('code', 'ilike', like),
+          eb('category', 'ilike', like),
+        ]),
+      );
+    }
+    return q.execute();
+  }
+
+  async get(companyId: string, id: string) {
+    const s = await this.db
+      .selectFrom('suppliers')
+      .selectAll()
+      .where('id', '=', id)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!s) throw new NotFoundException('Supplier not found');
+    const items = await this.db
+      .selectFrom('supplier_items as i')
+      .innerJoin('products as p', 'p.id', 'i.product_id')
+      .selectAll('i')
+      .select(['p.sku', 'p.name as product_name', 'p.uom'])
+      .where('i.supplier_id', '=', id)
+      .orderBy('p.sku')
+      .execute();
+    return { ...s, items, performance: await this.performance(id) };
+  }
+
+  /** On-time delivery, inspection rejects and spend, from POs and receipts. */
+  async performance(supplierId: string) {
+    const po = await this.db
+      .selectFrom('purchase_orders')
+      .select([
+        sql<number>`count(*) FILTER (WHERE status NOT IN ('draft','cancelled','rejected','pending_approval','approved'))::int`.as(
+          'issued_orders',
+        ),
+        sql<string>`coalesce(sum(total_base) FILTER (WHERE status IN ('issued','partially_received','received','closed')), 0)`.as(
+          'spend_base',
+        ),
+      ])
+      .where('supplier_id', '=', supplierId)
+      .executeTakeFirstOrThrow();
+    const receipts = await this.db
+      .selectFrom('goods_receipts as g')
+      .innerJoin('purchase_orders as po', 'po.id', 'g.purchase_order_id')
+      .select([
+        sql<number>`count(*)::int`.as('receipts'),
+        sql<number>`count(*) FILTER (WHERE po.expected_delivery IS NOT NULL)::int`.as(
+          'with_due_date',
+        ),
+        sql<number>`count(*) FILTER (WHERE po.expected_delivery IS NOT NULL AND g.received_at::date <= po.expected_delivery)::int`.as(
+          'on_time',
+        ),
+      ])
+      .where('g.supplier_id', '=', supplierId)
+      .executeTakeFirstOrThrow();
+    const quality = await this.db
+      .selectFrom('goods_receipt_lines as l')
+      .innerJoin('goods_receipts as g', 'g.id', 'l.goods_receipt_id')
+      .select([
+        sql<string>`coalesce(sum(l.accepted_qty + l.rejected_qty) FILTER (WHERE l.inspection_status <> 'not_required'), 0)`.as(
+          'inspected',
+        ),
+        sql<string>`coalesce(sum(l.rejected_qty), 0)`.as('rejected'),
+      ])
+      .where('g.supplier_id', '=', supplierId)
+      .executeTakeFirstOrThrow();
+    const inspected = new Decimal(quality.inspected);
+    return {
+      issued_orders: po.issued_orders,
+      spend_base: new Decimal(po.spend_base).toFixed(2),
+      receipts: receipts.receipts,
+      on_time_pct: receipts.with_due_date
+        ? new Decimal(receipts.on_time).div(receipts.with_due_date).times(100).toFixed(1)
+        : null,
+      reject_pct: inspected.gt(0)
+        ? new Decimal(quality.rejected).div(inspected).times(100).toFixed(1)
+        : null,
+    };
+  }
+
+  async create(ctx: RequestContext, values: Row) {
+    const companyId = ctx.companyId!;
+    try {
+      const id = await this.db.transaction().execute(async (trx) => {
+        const code =
+          (values.code as string | undefined) ??
+          (await this.sequences.next(trx, companyId, 'supplier'));
+        const row = await trx
+          .insertInto('suppliers')
+          .values(
+            loose({
+              ...values,
+              code,
+              company_id: companyId,
+              address: JSON.stringify(values.address ?? {}),
+              bank_details: JSON.stringify(values.bank_details ?? {}),
+              created_by: ctx.user!.id,
+            }),
+          )
+          .returning(['id', 'code', 'name', 'status'])
+          .executeTakeFirstOrThrow();
+        await this.audit.record(trx, ctx, {
+          action: 'supplier.created',
+          entityType: 'supplier',
+          entityId: row.id,
+          after: row,
+        });
+        return row.id;
+      });
+      return this.get(companyId, id);
+    } catch (err) {
+      rethrowUnique(err, 'That supplier code is already used');
+    }
+  }
+
+  async update(ctx: RequestContext, id: string, patch: Row) {
+    await this.db.transaction().execute(async (trx) => {
+      const before = await trx
+        .selectFrom('suppliers')
+        .selectAll()
+        .where('id', '=', id)
+        .where('company_id', '=', ctx.companyId!)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!before) throw new NotFoundException('Supplier not found');
+      const changes = diff(before as unknown as Record<string, unknown>, patch);
+      if (!changes.changed) return;
+      const values = { ...patch, updated_at: new Date() } as Row;
+      if (patch.address !== undefined) values.address = JSON.stringify(patch.address);
+      if (patch.bank_details !== undefined)
+        values.bank_details = JSON.stringify(patch.bank_details);
+      await trx.updateTable('suppliers').set(loose(values)).where('id', '=', id).execute();
+      await this.audit.record(trx, ctx, {
+        // Status changes are the approved vendor list: audit them by name.
+        action:
+          patch.status && patch.status !== before.status
+            ? `supplier.${patch.status}`
+            : 'supplier.updated',
+        entityType: 'supplier',
+        entityId: id,
+        before: changes.before,
+        after: changes.after,
+      });
+    });
+    return this.get(ctx.companyId!, id);
+  }
+
+  async upsertItem(
+    ctx: RequestContext,
+    supplierId: string,
+    input: {
+      productId: string;
+      supplierSku?: string | null;
+      unitPrice: string;
+      currency?: string;
+      minOrderQty?: string;
+      leadTimeDays?: number | null;
+      isPreferred?: boolean;
+      validUntil?: string | null;
+    },
+  ) {
+    const companyId = ctx.companyId!;
+    const supplier = await this.get(companyId, supplierId);
+    await this.db.transaction().execute(async (trx) => {
+      const product = await trx
+        .selectFrom('products')
+        .select('id')
+        .where('id', '=', input.productId)
+        .where('company_id', '=', companyId)
+        .executeTakeFirst();
+      if (!product) throw new UnprocessableEntityException('Unknown product');
+      if (input.isPreferred) {
+        await trx
+          .updateTable('supplier_items')
+          .set({ is_preferred: false })
+          .where('product_id', '=', input.productId)
+          .where('supplier_id', '!=', supplierId)
+          .execute();
+      }
+      const values = {
+        supplier_sku: input.supplierSku ?? null,
+        unit_price: input.unitPrice,
+        currency: input.currency ?? supplier.currency,
+        min_order_qty: input.minOrderQty ?? '0',
+        lead_time_days: input.leadTimeDays ?? null,
+        is_preferred: input.isPreferred ?? false,
+        valid_until: input.validUntil ?? null,
+        updated_at: new Date(),
+      };
+      const row = await trx
+        .insertInto('supplier_items')
+        .values({
+          company_id: companyId,
+          supplier_id: supplierId,
+          product_id: input.productId,
+          ...values,
+        })
+        .onConflict((oc) => oc.columns(['supplier_id', 'product_id']).doUpdateSet(values))
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'supplier_item.saved',
+        entityType: 'supplier',
+        entityId: supplierId,
+        after: { item_id: row.id, product_id: input.productId, unit_price: input.unitPrice },
+      });
+    });
+    return this.get(companyId, supplierId);
+  }
+
+  async removeItem(ctx: RequestContext, supplierId: string, itemId: string) {
+    await this.get(ctx.companyId!, supplierId);
+    await this.db.transaction().execute(async (trx) => {
+      const deleted = await trx
+        .deleteFrom('supplier_items')
+        .where('id', '=', itemId)
+        .where('supplier_id', '=', supplierId)
+        .returning(['product_id'])
+        .executeTakeFirst();
+      if (!deleted) throw new NotFoundException('Price list item not found');
+      await this.audit.record(trx, ctx, {
+        action: 'supplier_item.removed',
+        entityType: 'supplier',
+        entityId: supplierId,
+        before: { item_id: itemId, product_id: deleted.product_id },
+      });
+    });
+    return this.get(ctx.companyId!, supplierId);
+  }
+
+  /** Price list entry for a product: this supplier's, or else the preferred one. */
+  async priceFor(executor: Kysely<DB>, productId: string, supplierId?: string | null) {
+    let q = executor
+      .selectFrom('supplier_items')
+      .selectAll()
+      .where('product_id', '=', productId)
+      .where((eb) =>
+        eb.or([eb('valid_until', 'is', null), eb('valid_until', '>=', sql<string>`CURRENT_DATE`)]),
+      );
+    q = supplierId ? q.where('supplier_id', '=', supplierId) : q.where('is_preferred', '=', true);
+    return q.executeTakeFirst();
+  }
+
+  async requireApproved(executor: Kysely<DB>, companyId: string, supplierId: string) {
+    const s = await executor
+      .selectFrom('suppliers')
+      .select(['id', 'name', 'status'])
+      .where('id', '=', supplierId)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!s) throw new UnprocessableEntityException('Unknown supplier');
+    if (s.status !== 'approved')
+      throw new UnprocessableEntityException(
+        `${s.name} is not on the approved vendor list (status: ${s.status.replace('_', ' ')})`,
+      );
+    return s;
+  }
+}

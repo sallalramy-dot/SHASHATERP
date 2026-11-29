@@ -54,6 +54,27 @@ export const PERMISSIONS = {
   'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
   'sales.orders.read': 'View sales orders',
   'sales.orders.manage': 'Convert quotations to sales orders and update orders',
+
+  // Procurement
+  'procurement.suppliers.read': 'View suppliers and their price lists',
+  'procurement.suppliers.manage':
+    'Create and edit suppliers, approve vendors, maintain price lists',
+  'procurement.requisitions.read': 'View purchase requisitions',
+  'procurement.requisitions.manage': 'Raise purchase requisitions and submit them for approval',
+  'procurement.rfqs.read': 'View requests for quotation and supplier quotes',
+  'procurement.rfqs.manage': 'Create RFQs, record supplier quotes and award them',
+  'procurement.orders.read': 'View purchase orders',
+  'procurement.orders.manage': 'Create, submit, issue and revise purchase orders',
+
+  // Inventory
+  'inventory.stock.read': 'View stock levels, locations, lots, serials and stock movements',
+  'inventory.valuation.read': 'See stock values and unit costs',
+  'inventory.warehouses.manage': 'Configure warehouses, locations and reorder rules',
+  'inventory.receipts.manage':
+    'Receive goods against purchase orders and return rejects to suppliers',
+  'inventory.inspections.manage': 'Record incoming inspection results',
+  'inventory.movements.manage': 'Transfer stock, reserve it and issue it to sales orders',
+  'inventory.adjustments.manage': 'Run stock counts, prepare and post stock adjustments',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

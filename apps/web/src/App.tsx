@@ -13,7 +13,30 @@ import { OpportunityPage, Pipeline } from './Pipeline';
 import { Policies } from './Policies';
 import { BomPage, ProductList, ProductPage } from './Products';
 import { QuotationList, QuotationPage } from './Quotations';
+import {
+  PurchaseOrderList,
+  PurchaseOrderPage,
+  RequisitionList,
+  RequisitionPage,
+  RfqList,
+  RfqPage,
+  SupplierList,
+  SupplierPage,
+} from './Procurement';
 import { SalesOrderList, SalesOrderPage } from './SalesOrders';
+import {
+  AdjustmentList,
+  AdjustmentPage,
+  CountList,
+  CountPage,
+  LabelsPage,
+  MovementsPage,
+  NewReceipt,
+  ReceiptList,
+  ReceiptPage,
+  StockPage,
+  WarehousesPage,
+} from './Stores';
 
 interface Company {
   id: string;
@@ -102,6 +125,30 @@ export function App() {
       ],
     },
     {
+      label: 'Purchasing',
+      items: [
+        {
+          path: 'purchase-requisitions',
+          label: 'Requisitions',
+          show: can('procurement.requisitions.read'),
+        },
+        { path: 'rfqs', label: 'RFQs', show: can('procurement.rfqs.read') },
+        { path: 'purchase-orders', label: 'Purchase orders', show: can('procurement.orders.read') },
+        { path: 'suppliers', label: 'Suppliers', show: can('procurement.suppliers.read') },
+      ],
+    },
+    {
+      label: 'Stores',
+      items: [
+        { path: 'stock', label: 'Stock', show: can('inventory.stock.read') },
+        { path: 'goods-receipts', label: 'Receiving', show: can('inventory.stock.read') },
+        { path: 'stock-movements', label: 'Movements', show: can('inventory.stock.read') },
+        { path: 'stock-adjustments', label: 'Adjustments', show: can('inventory.stock.read') },
+        { path: 'stock-counts', label: 'Counts', show: can('inventory.stock.read') },
+        { path: 'warehouses', label: 'Warehouses', show: can('inventory.stock.read') },
+      ],
+    },
+    {
       label: 'Admin',
       items: [
         { path: 'users', label: 'Users', show: can('iam.users.read') },
@@ -118,7 +165,13 @@ export function App() {
   const [page = first, id] = route;
   const allowed = visible.flatMap((g) => g.items.map((i) => i.path));
   const section =
-    { opportunities: 'pipeline', boms: 'products' }[page as 'opportunities' | 'boms'] ?? page;
+    (
+      {
+        opportunities: 'pipeline',
+        boms: 'products',
+        labels: 'warehouses',
+      } as Record<string, string>
+    )[page ?? ''] ?? page;
 
   const screen = () => {
     if (!page) return <p>Welcome. You have no modules yet; ask an administrator for a role.</p>;
@@ -164,7 +217,12 @@ export function App() {
         );
       case 'sales-orders':
         return id ? (
-          <SalesOrderPage id={id} canManage={can('sales.orders.manage')} />
+          <SalesOrderPage
+            id={id}
+            canManage={can('sales.orders.manage')}
+            canRequisition={can('procurement.requisitions.manage')}
+            canReserve={can('inventory.movements.manage')}
+          />
         ) : (
           <SalesOrderList />
         );
@@ -188,6 +246,72 @@ export function App() {
         ) : (
           <ProductList canEdit={can('engineering.products.manage')} />
         );
+      case 'suppliers':
+        return id ? (
+          <SupplierPage id={id} canEdit={can('procurement.suppliers.manage')} />
+        ) : (
+          <SupplierList canEdit={can('procurement.suppliers.manage')} />
+        );
+      case 'purchase-requisitions':
+        return id ? (
+          <RequisitionPage
+            id={id}
+            canManage={can('procurement.requisitions.manage')}
+            canOrder={can('procurement.orders.manage')}
+            canRfq={can('procurement.rfqs.manage')}
+          />
+        ) : (
+          <RequisitionList
+            canCreate={can('procurement.requisitions.manage')}
+            canStock={can('inventory.stock.read')}
+          />
+        );
+      case 'rfqs':
+        return id ? <RfqPage id={id} canManage={can('procurement.rfqs.manage')} /> : <RfqList />;
+      case 'purchase-orders':
+        return id ? (
+          <PurchaseOrderPage
+            id={id}
+            canManage={can('procurement.orders.manage')}
+            canReceive={can('inventory.receipts.manage')}
+          />
+        ) : (
+          <PurchaseOrderList canCreate={can('procurement.orders.manage')} />
+        );
+      case 'stock':
+        return <StockPage />;
+      case 'goods-receipts':
+        if (id === 'new' && route[2] && can('inventory.receipts.manage'))
+          return <NewReceipt poId={route[2]} />;
+        return id ? (
+          <ReceiptPage
+            id={id}
+            canInspect={can('inventory.inspections.manage')}
+            canReturn={can('inventory.receipts.manage')}
+          />
+        ) : (
+          <ReceiptList
+            canReceive={can('inventory.receipts.manage') && can('procurement.orders.read')}
+          />
+        );
+      case 'stock-movements':
+        return <MovementsPage canMove={can('inventory.movements.manage')} />;
+      case 'stock-adjustments':
+        return id ? (
+          <AdjustmentPage id={id} canManage={can('inventory.adjustments.manage')} />
+        ) : (
+          <AdjustmentList canManage={can('inventory.adjustments.manage')} />
+        );
+      case 'stock-counts':
+        return id ? (
+          <CountPage id={id} canManage={can('inventory.adjustments.manage')} />
+        ) : (
+          <CountList canManage={can('inventory.adjustments.manage')} />
+        );
+      case 'warehouses':
+        return <WarehousesPage canManage={can('inventory.warehouses.manage')} />;
+      case 'labels':
+        return id && route[2] ? <LabelsPage type={id} ids={route[2]} /> : null;
       case 'users':
         return <Users canManage={can('iam.users.manage')} canAssign={can('iam.roles.manage')} />;
       case 'company':

@@ -31,6 +31,9 @@ export interface Product {
   supplier_discount_pct: string;
   lead_time_days: number | null;
   status: string;
+  tracking: string;
+  requires_inspection: boolean;
+  barcode: string | null;
   released_revision?: number | null;
 }
 interface RolledCost {
@@ -201,6 +204,9 @@ function ProductForm({
     supplierDiscountPct: plain(product?.supplier_discount_pct ?? '0'),
     leadTimeDays: product?.lead_time_days != null ? String(product.lead_time_days) : '',
     status: product?.status ?? 'active',
+    tracking: product?.tracking ?? 'none',
+    requiresInspection: product?.requires_inspection ? 'yes' : 'no',
+    barcode: product?.barcode ?? '',
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) =>
     setF((x) => ({ ...x, [k]: e.target.value }));
@@ -252,6 +258,22 @@ function ProductForm({
             <option value="inactive">Inactive</option>
           </select>
         </Field>
+        <Field label="Stock tracking">
+          <select value={f.tracking} onChange={set('tracking')}>
+            <option value="none">Quantity only</option>
+            <option value="lot">By lot / batch</option>
+            <option value="serial">By serial number</option>
+          </select>
+        </Field>
+        <Field label="Inspect on receipt">
+          <select value={f.requiresInspection} onChange={set('requiresInspection')}>
+            <option value="no">No</option>
+            <option value="yes">Yes (goes to quarantine first)</option>
+          </select>
+        </Field>
+        <Field label="Barcode (blank = SKU QR)">
+          <input value={f.barcode} onChange={set('barcode')} />
+        </Field>
         <Field label="Sales description (copied onto quotation lines)" wide>
           <textarea value={f.description} onChange={set('description')} rows={5} />
         </Field>
@@ -277,6 +299,9 @@ function ProductForm({
                 isManufactured: f.kind === 'finished_good' || f.kind === 'assembly',
                 isPurchased: f.kind !== 'assembly',
                 status: f.status,
+                tracking: f.tracking,
+                requiresInspection: f.requiresInspection === 'yes',
+                barcode: nul(f.barcode),
               };
               const saved = product
                 ? await api<Product>(`/products/${product.id}`, {
@@ -358,6 +383,13 @@ export function ProductPage({
             </dd>
             <dt>Lead time</dt>
             <dd>{p.lead_time_days != null ? `${p.lead_time_days} days` : '–'}</dd>
+            <dt>Stock tracking</dt>
+            <dd>
+              {{ none: 'Quantity only', lot: 'By lot', serial: 'By serial number' }[p.tracking] ??
+                p.tracking}
+              {p.requires_inspection && ' · inspected on receipt'}{' '}
+              <a href={`#/labels/product/${p.id}`}>Print label</a>
+            </dd>
           </dl>
           {p.description && <p className="pre small">{p.description}</p>}
         </Card>

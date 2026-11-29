@@ -133,3 +133,96 @@ export function go(path: string) {
 export function Link({ to, children }: { to: string; children: ReactNode }) {
   return <a href={`#${to}`}>{children}</a>;
 }
+
+export interface ApprovalSummary {
+  id: string;
+  status: string;
+  amount?: string | null;
+  steps: {
+    name: string;
+    status: string;
+    acted_by_name: string | null;
+    acted_at: string | null;
+    comment: string | null;
+    approver_role_name: string | null;
+    approver_user_name: string | null;
+  }[];
+}
+
+/** Approval steps of a document (who approved, who is next). */
+export function ApprovalCard({
+  approval,
+  note,
+}: {
+  approval: ApprovalSummary | null | undefined;
+  note?: ReactNode;
+}) {
+  if (!approval) return null;
+  return (
+    <Card title="Approval">
+      <ol className="steps">
+        {approval.steps.map((s, i) => (
+          <li key={i} className={`step-${s.status}`}>
+            <strong>{s.name}</strong> <Status value={s.status} />
+            <span className="muted">
+              {' '}
+              {s.acted_by_name
+                ? `${s.acted_by_name}, ${date(s.acted_at)}`
+                : (s.approver_user_name ?? s.approver_role_name ?? '')}
+            </span>
+            {s.comment && <div className="comment">“{s.comment}”</div>}
+          </li>
+        ))}
+      </ol>
+      {note && <p className="muted">{note}</p>}
+    </Card>
+  );
+}
+
+export interface ProductOption {
+  id: string;
+  sku: string;
+  name: string;
+  uom: string;
+  tracking?: 'none' | 'lot' | 'serial';
+}
+
+/** Active products for pickers. */
+export function useProducts(enabled = true) {
+  return useApi<ProductOption[]>(enabled ? '/products?status=active' : null).data ?? [];
+}
+
+export interface Location {
+  id: string;
+  code: string;
+  name: string | null;
+  kind: string;
+  barcode: string;
+  is_active: boolean;
+  zone: string | null;
+  rack: string | null;
+  shelf: string | null;
+  bin: string | null;
+}
+export interface Warehouse {
+  id: string;
+  code: string;
+  name: string;
+  is_active: boolean;
+  location_count?: number;
+  locations?: Location[];
+}
+
+/** Warehouses, each with its locations (for location pickers). */
+export function useWarehouses() {
+  const list = useApi<Warehouse[]>('/warehouses').data;
+  const [full, setFull] = useState<Warehouse[]>([]);
+  useEffect(() => {
+    if (!list) return;
+    void Promise.all(list.map((w) => api<Warehouse>(`/warehouses/${w.id}`))).then(setFull);
+  }, [list]);
+  return full;
+}
+
+export const post = <T,>(path: string, body: object = {}) =>
+  api<T>(path, { method: 'POST', body: JSON.stringify(body) });

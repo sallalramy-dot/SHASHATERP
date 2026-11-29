@@ -45,6 +45,14 @@ const productBody = z.object({
   supplierDiscountPct: percent.optional(),
   leadTimeDays: z.number().int().min(0).max(3650).nullable().optional(),
   status: z.enum(['active', 'inactive']).optional(),
+  tracking: z.enum(['none', 'lot', 'serial']).optional(),
+  requiresInspection: z.boolean().optional(),
+  barcode: z
+    .string()
+    .trim()
+    .regex(/^[\x21-\x7e]{1,60}$/, 'printable characters, no spaces (max 60)')
+    .nullable()
+    .optional(),
 });
 const productMap = {
   sku: 'sku',
@@ -60,6 +68,9 @@ const productMap = {
   supplierDiscountPct: 'supplier_discount_pct',
   leadTimeDays: 'lead_time_days',
   status: 'status',
+  tracking: 'tracking',
+  requiresInspection: 'requires_inspection',
+  barcode: 'barcode',
 } as const;
 
 const bomCreate = z.object({

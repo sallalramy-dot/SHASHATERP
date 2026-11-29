@@ -4,6 +4,7 @@ import type { Database } from './database';
 import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
 import { seedDemoCommercial } from './demo-commercial';
+import { ensureMainWarehouse, seedDemoSupplyChain } from './demo-supply-chain';
 
 /**
  * Starter data: system roles, the SHASHAT company, document numbering, an
@@ -48,6 +49,12 @@ export const SYSTEM_ROLES: {
       'sales.quotations.read',
       'sales.quotations.costing',
       'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.requisitions.read',
+      'procurement.rfqs.read',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.valuation.read',
     ],
   },
   {
@@ -76,6 +83,14 @@ export const SYSTEM_ROLES: {
       'sales.settings.manage',
       'sales.orders.read',
       'sales.orders.manage',
+      'procurement.suppliers.read',
+      'procurement.requisitions.read',
+      'procurement.rfqs.read',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+      'procurement.suppliers.manage',
+      'inventory.warehouses.manage',
     ],
   },
   {
@@ -101,6 +116,10 @@ export const SYSTEM_ROLES: {
       'sales.quotations.costing',
       'sales.orders.read',
       'sales.orders.manage',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.orders.read',
+      'inventory.stock.read',
     ],
   },
   {
@@ -112,6 +131,8 @@ export const SYSTEM_ROLES: {
       'approvals.requests.submit',
       'documents.read',
       'documents.upload',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
     ],
   },
   {
@@ -133,6 +154,7 @@ export const SYSTEM_ROLES: {
       'sales.quotations.manage',
       'sales.orders.read',
       'sales.orders.manage',
+      'inventory.stock.read',
     ],
   },
   {
@@ -153,6 +175,8 @@ export const SYSTEM_ROLES: {
       'sales.quotations.manage',
       'sales.quotations.costing',
       'sales.orders.read',
+      'procurement.suppliers.read',
+      'inventory.stock.read',
     ],
   },
   {
@@ -168,6 +192,110 @@ export const SYSTEM_ROLES: {
       'engineering.products.manage',
       'engineering.boms.read',
       'engineering.boms.manage',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'inventory.stock.read',
+    ],
+  },
+  {
+    code: 'procurement_manager',
+    name: 'Procurement manager',
+    description:
+      'Runs purchasing: approved vendor list, RFQs, purchase orders; approves as line manager of buyers',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'approvals.delegations.manage',
+      'documents.read',
+      'documents.upload',
+      'engineering.products.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.suppliers.manage',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.rfqs.read',
+      'procurement.rfqs.manage',
+      'procurement.orders.read',
+      'procurement.orders.manage',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+    ],
+  },
+  {
+    code: 'buyer',
+    name: 'Buyer',
+    description: 'Suppliers and price lists, requisitions, RFQs and purchase orders',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'engineering.products.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.suppliers.manage',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.rfqs.read',
+      'procurement.rfqs.manage',
+      'procurement.orders.read',
+      'procurement.orders.manage',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+    ],
+  },
+  {
+    code: 'warehouse_manager',
+    name: 'Warehouse manager',
+    description:
+      'Warehouses, locations and reorder rules, all stock movements; approves stock adjustments',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'approvals.delegations.manage',
+      'documents.read',
+      'documents.upload',
+      'engineering.products.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+      'inventory.warehouses.manage',
+      'inventory.receipts.manage',
+      'inventory.inspections.manage',
+      'inventory.movements.manage',
+      'inventory.adjustments.manage',
+    ],
+  },
+  {
+    code: 'storekeeper',
+    name: 'Storekeeper',
+    description:
+      'Receives and inspects goods, moves and issues stock, runs counts (no stock values)',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'engineering.products.read',
+      'sales.orders.read',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.receipts.manage',
+      'inventory.inspections.manage',
+      'inventory.movements.manage',
+      'inventory.adjustments.manage',
     ],
   },
 ];
@@ -189,6 +317,14 @@ const SEQUENCES: {
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'CUS', padding: 5, resetYearly: false },
   { type: 'opportunity', prefix: 'OPP', padding: 4 },
+  { type: 'supplier', prefix: 'SUP', padding: 5, resetYearly: false },
+  { type: 'rfq', prefix: 'RFQ' },
+  { type: 'goods_receipt', prefix: 'GRN' },
+  { type: 'goods_issue', prefix: 'GI' },
+  { type: 'stock_transfer', prefix: 'TRF' },
+  { type: 'stock_adjustment', prefix: 'ADJ' },
+  { type: 'count_session', prefix: 'CNT' },
+  { type: 'production_order', prefix: 'MO' },
 ];
 
 export interface SeedOptions {
@@ -240,6 +376,34 @@ export const DEMO_USERS = [
     title: 'Design Engineer',
     role: 'engineer',
     reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'procurement@shashat.local',
+    name: 'Demo Procurement Manager',
+    title: 'Procurement Manager',
+    role: 'procurement_manager',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'buyer@shashat.local',
+    name: 'Demo Buyer',
+    title: 'Buyer',
+    role: 'buyer',
+    reportsTo: 'procurement@shashat.local',
+  },
+  {
+    email: 'warehouse@shashat.local',
+    name: 'Demo Warehouse Manager',
+    title: 'Warehouse Manager',
+    role: 'warehouse_manager',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'stores@shashat.local',
+    name: 'Demo Storekeeper',
+    title: 'Storekeeper',
+    role: 'storekeeper',
+    reportsTo: 'warehouse@shashat.local',
   },
 ] as const;
 
@@ -423,6 +587,77 @@ export async function seed(db: Database, opts: SeedOptions) {
         .execute();
     }
 
+    // Supply chain DoA (blueprint starter figures, AED, editable under
+    // Approval rules): requisitions and purchase orders: line manager,
+    // Operations Director from 50,000, CEO from 250,000. Stock adjustments
+    // and write-offs: line manager, Operations Director from 5,000, CEO from
+    // 25,000.
+    const chain = (od: string, ceo: string) => [
+      {
+        sequence: 10,
+        name: 'Line manager',
+        approver_kind: 'line_manager' as const,
+        min_amount: null,
+      },
+      {
+        sequence: 20,
+        name: 'Operations Director',
+        approver_kind: 'role' as const,
+        approver_role_id: roleIds.ops_director,
+        min_amount: od,
+      },
+      {
+        sequence: 30,
+        name: 'CEO',
+        approver_kind: 'role' as const,
+        approver_role_id: roleIds.ceo,
+        min_amount: ceo,
+      },
+    ];
+    const starterPolicies = [
+      {
+        type: 'purchase_requisition',
+        name: 'Purchase requisition approval (starter DoA)',
+        steps: chain('50000.00', '250000.00'),
+      },
+      {
+        type: 'purchase_order',
+        name: 'Purchase order approval (starter DoA)',
+        steps: chain('50000.00', '250000.00'),
+      },
+      {
+        type: 'stock_adjustment',
+        name: 'Stock adjustment / write-off approval (starter DoA)',
+        steps: chain('5000.00', '25000.00'),
+      },
+    ];
+    for (const sp of starterPolicies) {
+      const exists = await trx
+        .selectFrom('approval_policies')
+        .select('id')
+        .where('company_id', '=', company.id)
+        .where('document_type', '=', sp.type)
+        .executeTakeFirst();
+      if (exists) continue;
+      const policy = await trx
+        .insertInto('approval_policies')
+        .values({
+          company_id: company.id,
+          document_type: sp.type,
+          name: sp.name,
+          created_by: admin.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('approval_policy_steps')
+        .values(sp.steps.map((st) => ({ policy_id: policy.id, ...st })))
+        .execute();
+    }
+
+    // Every company starts with one warehouse so receipts have somewhere to go.
+    await ensureMainWarehouse(trx, company.id);
+
     if (opts.demoUsers) {
       for (const d of DEMO_USERS) {
         const managerId =
@@ -464,6 +699,7 @@ export async function seed(db: Database, opts: SeedOptions) {
     }
 
     if (opts.demoUsers) await seedDemoCommercial(trx, company.id, admin.id);
+    if (opts.demoUsers) await seedDemoSupplyChain(trx, company.id, admin.id);
 
     return { companyId: company.id, adminId: admin.id, roleIds };
   });

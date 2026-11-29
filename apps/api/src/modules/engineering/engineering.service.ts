@@ -188,6 +188,20 @@ export class EngineeringService implements OnModuleInit {
     if (!before) throw new NotFoundException('Product not found');
     const changes = diff(before as unknown as Row, patch);
     if (!changes.changed) return before;
+    if (patch.tracking !== undefined && patch.tracking !== before.tracking) {
+      // Lots and serials are recorded on every stock move; switching the
+      // tracking mode with stock history would leave the ledger inconsistent.
+      const moved = await this.db
+        .selectFrom('stock_moves')
+        .select('id')
+        .where('product_id', '=', id)
+        .limit(1)
+        .executeTakeFirst();
+      if (moved)
+        throw new ConflictException(
+          'This product already has stock movements; its lot/serial tracking cannot change',
+        );
+    }
     return this.db
       .transaction()
       .execute(async (trx) => {

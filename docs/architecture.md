@@ -1,4 +1,4 @@
-# Architecture (Phases 1 and 2)
+# Architecture (Phases 1 to 3)
 
 ## Shape
 
@@ -133,6 +133,63 @@ documents service against the quotation.
 included, for procurement), totals and terms, links the approval request, and
 marks the quotation accepted and the opportunity won.
 
+## Supply chain (Phase 3)
+
+Two modules: `procurement` (suppliers, requisitions, RFQs, purchase orders)
+and `inventory` (warehouses, the stock ledger, receipts, movements,
+adjustments and counts). A global `InventoryCoreModule` provides the ledger and
+warehouse services so that procurement and inventory can both use them
+without a circular import.
+
+**Stock ledger.** Every quantity change is a row in `stock_moves`: product,
+optional lot and serial, from-location, to-location (null from = stock comes
+in, null to = stock goes out), quantity, unit cost and the source document. A
+database trigger refuses UPDATE, DELETE and TRUNCATE, so the ledger is
+append-only; mistakes are corrected with an adjustment. `LedgerService.post()`
+is the only writer. In one transaction it checks tracking (lot and serial
+items must say which), checks serial locations, refuses negative stock,
+updates the cached `stock_balances` (one row per product, location and lot)
+and the weighted average cost in `stock_valuation` (per company and product),
+then inserts the moves.
+
+**Locations.** Each warehouse gets RECV (receiving), QC (quarantine), REJ
+(rejected) and STOCK when it is created, and as many bins as needed. Location
+kinds decide availability: receiving, storage and shipping stock is
+available; quarantine and rejected stock is not. Available = on hand in
+available locations − active reservations.
+
+**Purchasing chain.** A requisition (approval `purchase_requisition`) feeds
+POs directly or through an RFQ. Requisition lines keep `ordered_qty`,
+recomputed from live POs, so cancelling a PO frees the requisition again.
+Sales order demand explodes released bills of material to purchased leaves
+and subtracts stock already reserved and quantities already requested. A PO
+(approval `purchase_order`) uses the same material-field hash as quotations:
+changing supplier, currency, rate, prices or quantities after approval sends
+it back to draft. Issuing stores the PDF in the documents service; revising
+bumps the revision and needs approval again.
+
+**Receiving and cost.** A receipt cannot exceed the open PO quantity. Landed
+costs are shared over the lines by value (the last line takes the rounding
+remainder). Unit cost = PO price × the PO's exchange rate + landed share.
+Inspection items land in QC; inspection moves accepted stock to storage and
+rejects to REJ; a return to supplier takes stock out at the receipt cost and
+reopens the PO line.
+
+**Cost visibility.** Costs, values and landed costs are removed from API
+responses unless the user has `inventory.valuation.read`. Storekeepers see
+quantities only.
+
+**Adjustments and counts.** An adjustment is valued at the moving average
+(or a given cost for gains) and approved (`stock_adjustment`) on the absolute
+value of gains plus losses before it posts. A count snapshots the system
+quantities of its locations; completing it turns differences into an
+adjustment and submits it.
+
+**Labels.** QR payloads are `LOC-<warehouse>-<location>`, `SKU:<sku>` (or the
+product barcode), `LOT:<sku>:<lot>` and `SN:<sku>:<serial>`. The web app
+renders QR labels for browser printing; `?format=zpl` returns ZPL for Zebra
+printers. `GET /stock/scan` resolves any of these codes.
+
 ## MES readiness
 
 - Every record has a UUID primary key that can be shared with other systems without collisions.
@@ -141,6 +198,15 @@ marks the quotation accepted and the opportunity won.
 - All times are stored in UTC (`timestamptz`); document-number years follow the company time zone.
 - The approval engine and audit log are generic over `document_type`/`entity_type`, so production orders
   or work orders can use them without changes.
+- Stock changes go through one ledger API (`LedgerService.post`) with source type and id, so material
+  issues to and finished goods from a production order are just new move types.
+- `domain_events` is an outbox: receipts, returns, transfers, issues, adjustments and PO issue or cancel write events
+  (`goods_receipt.posted`, `goods_issue.posted`…) in the same transaction, ready for an MES or a message bus
+  to read.
+- `production_orders` exists as a placeholder table (number, product, BoM, quantity, status, sales order)
+  so that requisitions, reservations and issues can point at it later.
+- `serial_genealogy` records which serials went into which assembled serial.
+- Requisition and PO lines carry `sales_order_line_id`, `bom_id` and `project_reference` for traceability.
 
 ## Conventions
 

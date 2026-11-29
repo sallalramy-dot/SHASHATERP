@@ -541,6 +541,37 @@ export class ApprovalsService {
   // Read
   // -------------------------------------------------------------------------
 
+  /** Compact status of one request with its steps, for document pages. */
+  async summary(companyId: string, requestId: string | null) {
+    if (!requestId) return null;
+    const request = await this.db
+      .selectFrom('approval_requests')
+      .select(['id', 'status', 'document_revision', 'amount', 'submitted_at', 'completed_at'])
+      .where('id', '=', requestId)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!request) return null;
+    const steps = await this.db
+      .selectFrom('approval_request_steps as s')
+      .leftJoin('users as actor', 'actor.id', 's.acted_by')
+      .leftJoin('users as au', 'au.id', 's.approver_user_id')
+      .leftJoin('roles as r', 'r.id', 's.approver_role_id')
+      .select([
+        's.sequence',
+        's.name',
+        's.status',
+        's.acted_at',
+        's.comment',
+        'actor.display_name as acted_by_name',
+        'au.display_name as approver_user_name',
+        'r.name as approver_role_name',
+      ])
+      .where('s.request_id', '=', request.id)
+      .orderBy('s.sequence')
+      .execute();
+    return { ...request, steps };
+  }
+
   async get(ctx: RequestContext, id: string, opts: { skipAccessCheck?: boolean } = {}) {
     const request = await this.db
       .selectFrom('approval_requests as r')
