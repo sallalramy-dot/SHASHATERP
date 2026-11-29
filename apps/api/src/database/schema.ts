@@ -2450,6 +2450,70 @@ export interface ScheduledJobRunsTable {
   triggered_by: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// Data migration (0007)
+// ---------------------------------------------------------------------------
+export type ImportRecordType =
+  'customer' | 'supplier' | 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
+export type ImportRecordStatus = 'pending' | 'approved' | 'rejected' | 'loaded' | 'failed';
+export type LegacyDocumentType = 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
+
+export interface ImportBatchesTable {
+  id: Generated<string>;
+  company_id: string;
+  name: string;
+  source: string;
+  extractor: string | null;
+  status: Generated<'staged' | 'loaded' | 'discarded'>;
+  created_by: string | null;
+  created_at: Timestamp;
+  loaded_by: string | null;
+  loaded_at: TimestampNullable;
+}
+
+export interface ImportRecordsTable {
+  id: Generated<string>;
+  batch_id: string;
+  company_id: string;
+  record_type: ImportRecordType;
+  reference: string | null;
+  data: Json<Record<string, unknown>>;
+  source_path: string;
+  source_locator: string | null;
+  confidence: NumericNullable;
+  flags: Json<string[]>;
+  status: Generated<ImportRecordStatus>;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: TimestampNullable;
+  target_type: string | null;
+  target_id: string | null;
+  load_error: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface LegacyDocumentsTable {
+  id: Generated<string>;
+  company_id: string;
+  document_type: LegacyDocumentType;
+  number: string;
+  document_date: DateNullable;
+  customer_id: string | null;
+  supplier_id: string | null;
+  party_name: string | null;
+  project_ref: string | null;
+  currency: Generated<string>;
+  net_amount: NumericNullable;
+  vat_amount: NumericNullable;
+  total_amount: NumericNullable;
+  data: Json<Record<string, unknown>>;
+  source_path: string;
+  import_record_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -2580,6 +2644,9 @@ export interface DB {
   access_reviews: AccessReviewsTable;
   access_review_items: AccessReviewItemsTable;
   scheduled_job_runs: ScheduledJobRunsTable;
+  import_batches: ImportBatchesTable;
+  import_records: ImportRecordsTable;
+  legacy_documents: LegacyDocumentsTable;
 }
 
 export type User = Selectable<UsersTable>;

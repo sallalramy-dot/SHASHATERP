@@ -121,3 +121,13 @@ Modelled on the QT-571 costing sheet. Where the sheet and the scope of work diff
 | 83  | Arabic covers the menus, home page, command bar and approval trail first; other screens show English until their wording is added to `i18n.ts`. Numbers stay in Latin digits.  | `apps/web/src/i18n.ts`                 |
 | 84  | Theme (light or dark), language and the collapsed menu are remembered per browser, not per user.                                                                               | `apps/web/src/i18n.ts`                 |
 | 85  | The event dispatcher is off by default (`EVENT_DISPATCH_ENABLED=false`); the pull feed works either way. No AI service is called anywhere.                                     | `config.ts`, `docs/ai-readiness.md`    |
+
+## Data migration from pre-ERP files
+
+| #   | Assumption                                                                                                                                                                                                               | Where                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| 86  | Pre-ERP history (quotations, customer POs, tax invoices, supplier POs) is archived read-only in `legacy_documents`. It is not replayed into stock, the GL, VAT returns or the approval engine.                           | `0007_data_migration.sql`                |
+| 87  | Customers and suppliers are matched by TRN first, then by name ignoring case, punctuation and legal suffixes (LLC, Ltd, FZ, SPC…), and only when exactly one matches. Otherwise a new one is created with the next code. | `crm.service.ts`, `suppliers.service.ts` |
+| 88  | Approving a record that carries review flags, or rejecting any record, needs a note. Finance managers can review; only users with `migration.load` (system administrators to start with) can upload and load batches.    | `migration.service.ts`, `seed.ts`        |
+| 89  | Opening balances (unpaid invoices, unpaid supplier bills, the trial balance) and stock on hand are loaded separately at cut-over, not from this archive. Stock is deferred at SHASHAT's request (2026-11-29).            | `docs/data-migration.md`                 |
+| 90  | Slash dates on customer POs (for example 10/1/25) are read month/day/year, as on the customer PO template seen most, and flagged for review whenever both readings are possible.                                         | `tools/migration/extract.py`             |

@@ -15,6 +15,7 @@ import { CustomerList, CustomerPage } from './Customers';
 import { Inbox } from './Inbox';
 import { OpportunityPage, Pipeline } from './Pipeline';
 import { Policies } from './Policies';
+import { LegacyDocuments, MigrationBatchPage, MigrationBatches } from './Migration';
 import { BomPage, ProductList, ProductPage } from './Products';
 import { QuotationList, QuotationPage } from './Quotations';
 import {
@@ -361,6 +362,7 @@ export function App() {
         { path: 'company', label: 'Company', show: can('org.companies.read') },
         { path: 'sales-settings', label: 'Quotation defaults', show: can('sales.settings.manage') },
         { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
+        { path: 'migration', label: 'Data migration', show: can('migration.read') },
       ],
     },
   ];
@@ -376,6 +378,7 @@ export function App() {
         boms: 'products',
         labels: 'warehouses',
         'hr-claims': 'my-hr',
+        'legacy-documents': 'migration',
       } as Record<string, string>
     )[page ?? ''] ?? page;
   const current = visible.find((m) => m.items.some((i) => i.path === section));
@@ -405,6 +408,18 @@ export function App() {
         return <Home can={can} companyName={company?.legal_name ?? ''} />;
       case 'inbox':
         return <Inbox />;
+      case 'migration':
+        return id ? (
+          <MigrationBatchPage
+            id={id}
+            canReview={can('migration.review')}
+            canLoad={can('migration.load')}
+          />
+        ) : (
+          <MigrationBatches canLoad={can('migration.load')} />
+        );
+      case 'legacy-documents':
+        return <LegacyDocuments />;
       case 'policies':
         return <Policies canEdit={can('approvals.policies.manage')} />;
       case 'pipeline':

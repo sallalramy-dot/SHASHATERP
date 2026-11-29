@@ -1,0 +1,254 @@
+import { sql } from 'kysely';
+import { as, createUser, setup, teardown, TestContext } from './helpers';
+
+/**
+ * Data migration: a batch extracted from pre-ERP files is staged, reviewed
+ * record by record and loaded. Master data matches existing parties by TRN,
+ * history lands in the read-only legacy archive linked to its party, and a
+ * failure on one record does not stop the others.
+ */
+describe('data migration (e2e)', () => {
+  let t: TestContext;
+  const ADMIN = 'admin@test.local';
+  const FINANCE = 'finance@test.local';
+  const SALES = 'sales@test.local';
+  let batchId: string;
+  const byRef = new Map<string, { id: string; status: string }>();
+
+  const batch = {
+    name: 'Dry run 1',
+    source: 'OneDrive / pre-sales orders',
+    extractor: 'shashat-extract 0.1',
+    records: [
+      {
+        recordType: 'customer',
+        reference: 'Gulf Signs LLC',
+        data: { name: 'Gulf Signs LLC', trn: '100000000000011', address: 'Abu Dhabi' },
+        sourcePath: 'P-IN/Invoices/SHA-INV-25-901.pdf',
+        confidence: 0.9,
+      },
+      {
+        recordType: 'customer',
+        reference: 'Existing Trading',
+        data: { name: 'Existing Trading Co', trn: '100000000000022' },
+        sourcePath: 'P-IN/PO 25/PO-1.pdf',
+        confidence: 0.9,
+      },
+      {
+        recordType: 'supplier',
+        reference: 'Panel Maker Ltd',
+        data: { name: 'Panel Maker Ltd', country: 'HK', currency: 'USD' },
+        sourcePath: "P-OUT/PO's/SHA-25-16/PO.pdf",
+        confidence: 0.9,
+      },
+      {
+        recordType: 'customer_invoice',
+        reference: 'SHA-INV-25-901',
+        data: {
+          number: 'SHA-INV-25-901',
+          date: '2025-11-19',
+          customer: 'Gulf Signs LLC',
+          customer_trn: '100000000000011',
+          project_id: 'SHA-25-901',
+          net: '80000.00',
+          vat: '4000.00',
+          total: '84000.00',
+        },
+        sourcePath: 'P-IN/Invoices/SHA-INV-25-901.pdf',
+        confidence: 0.95,
+      },
+      {
+        recordType: 'customer_invoice',
+        reference: 'SHA-INV-25-902',
+        data: {
+          number: 'SHA-INV-25-902',
+          customer: 'Existing Trading Co',
+          customer_trn: '100000000000022',
+          net: '1000',
+          vat: '50',
+          total: '1050',
+        },
+        sourcePath: 'P-IN/Invoices/SHA-INV-25-902.pdf',
+        confidence: 0.7,
+        flags: ['Invoice date not found'],
+      },
+      {
+        recordType: 'supplier_po',
+        reference: 'SHA-25-016',
+        data: {
+          number: 'SHA-25-016',
+          supplier: 'Panel Maker Ltd',
+          currency: 'USD',
+          total: '1,234.50',
+        },
+        sourcePath: "P-OUT/PO's/SHA-25-16/PO.pdf",
+        confidence: 0.75,
+      },
+      {
+        recordType: 'quotation',
+        reference: 'SHA-QT-25-901',
+        data: { number: 'SHA-QT-25-901', customer: 'Gulf Signs', date: '19/11/2025' },
+        sourcePath: 'Inquires/SHA-QT-25-901/QT.pdf',
+        confidence: 0.6,
+      },
+    ],
+  };
+
+  beforeAll(async () => {
+    t = await setup();
+    await createUser(t, FINANCE, ['finance_manager']);
+    await createUser(t, SALES, ['sales_engineer']);
+    const admin = await as(t, ADMIN);
+    await admin
+      .post('/customers')
+      .send({ code: 'EXIST', name: 'Existing Trading', vatTrn: '100000000000022' })
+      .expect(201);
+  });
+  afterAll(() => teardown(t));
+
+  it('stages a batch for users who may load, and hides it from others', async () => {
+    await (await as(t, FINANCE)).post('/migration/batches').send(batch).expect(403);
+    const res = await (await as(t, ADMIN)).post('/migration/batches').send(batch).expect(201);
+    batchId = res.body.id;
+    expect(res.body.records).toBe(7);
+    await (await as(t, SALES)).get('/migration/batches').expect(403);
+    const list = await (
+      await as(t, FINANCE)
+    )
+      .get(`/migration/batches/${batchId}/records`)
+      .expect(200);
+    expect(list.body).toHaveLength(7);
+    for (const r of list.body) byRef.set(r.reference, r);
+    const flagged = await (
+      await as(t, FINANCE)
+    )
+      .get(`/migration/batches/${batchId}/records?flagged=true`)
+      .expect(200);
+    expect(flagged.body.map((r: { reference: string }) => r.reference)).toEqual(['SHA-INV-25-902']);
+  });
+
+  it('needs a note to approve a flagged record or to reject one', async () => {
+    const fin = await as(t, FINANCE);
+    const flagged = byRef.get('SHA-INV-25-902')!.id;
+    await fin
+      .post(`/migration/records/${flagged}/review`)
+      .send({ decision: 'approve' })
+      .expect(400);
+    const ok = await fin
+      .post(`/migration/records/${flagged}/review`)
+      .send({ decision: 'approve', note: 'Date is on page 2', data: { date: '2025-11-20' } })
+      .expect(201);
+    expect(ok.body.status).toBe('approved');
+    expect(ok.body.data.date).toBe('2025-11-20');
+    expect(ok.body.data.total).toBe('1050');
+
+    const quote = byRef.get('SHA-QT-25-901')!.id;
+    await fin.post(`/migration/records/${quote}/review`).send({ decision: 'reject' }).expect(400);
+
+    for (const ref of [
+      'Gulf Signs LLC',
+      'Existing Trading',
+      'Panel Maker Ltd',
+      'SHA-INV-25-901',
+      'SHA-25-016',
+      'SHA-QT-25-901',
+    ])
+      await fin
+        .post(`/migration/records/${byRef.get(ref)!.id}/review`)
+        .send({ decision: 'approve' })
+        .expect(201);
+  });
+
+  it('loads approved records: parties first, history into the archive', async () => {
+    await (await as(t, FINANCE)).post(`/migration/batches/${batchId}/load`).expect(403);
+    const admin = await as(t, ADMIN);
+    const res = await admin.post(`/migration/batches/${batchId}/load`).expect(201);
+    // 2 new parties + 1 matched by TRN + 3 documents; the quotation fails on its date.
+    expect(res.body).toMatchObject({ loaded: 5, linked: 1, failed: 1 });
+    expect(res.body.errors[0].error).toMatch(/YYYY-MM-DD/);
+
+    const customers = await admin.get('/customers?search=Gulf').expect(200);
+    expect(customers.body).toHaveLength(1);
+    expect(customers.body[0].vat_trn).toBe('100000000000011');
+    expect(customers.body[0].notes).toMatch(/Migrated from P-IN/);
+    const existing = await admin.get('/customers?search=Existing').expect(200);
+    expect(existing.body).toHaveLength(1);
+
+    const legacy = await admin.get('/migration/legacy-documents?type=customer_invoice').expect(200);
+    expect(legacy.body).toHaveLength(2);
+    const inv = legacy.body.find((d: { number: string }) => d.number === 'SHA-INV-25-901');
+    expect(inv.customer_name).toBe('Gulf Signs LLC');
+    expect(inv.total_amount).toBe('84000.00');
+    expect(inv.source_path).toBe('P-IN/Invoices/SHA-INV-25-901.pdf');
+    const inv2 = legacy.body.find((d: { number: string }) => d.number === 'SHA-INV-25-902');
+    expect(inv2.customer_name).toBe('Existing Trading');
+    const po = await admin.get('/migration/legacy-documents?type=supplier_po').expect(200);
+    expect(po.body[0].supplier_name).toBe('Panel Maker Ltd');
+    expect(po.body[0].total_amount).toBe('1234.50');
+
+    const b = await admin.get(`/migration/batches/${batchId}`).expect(200);
+    expect(b.body.status).toBe('staged');
+    expect(b.body.counts).toMatchObject({ loaded: 6, failed: 1 });
+  });
+
+  it('retries a fixed record, and the batch closes when nothing is left', async () => {
+    const admin = await as(t, ADMIN);
+    const quote = byRef.get('SHA-QT-25-901')!.id;
+    await (
+      await as(t, FINANCE)
+    )
+      .post(`/migration/records/${quote}/review`)
+      .send({ decision: 'approve', data: { date: '2025-11-19' } })
+      .expect(201);
+    const res = await admin.post(`/migration/batches/${batchId}/load`).expect(201);
+    expect(res.body).toMatchObject({ loaded: 1, failed: 0 });
+    const b = await admin.get(`/migration/batches/${batchId}`).expect(200);
+    expect(b.body.status).toBe('loaded');
+    // No TRN on the quote: matched by name, ignoring the LLC suffix.
+    const quotes = await admin.get('/migration/legacy-documents?type=quotation').expect(200);
+    expect(quotes.body[0].customer_name).toBe('Gulf Signs LLC');
+    await admin.post(`/migration/batches/${batchId}/discard`).expect(409);
+    const loaded = byRef.get('SHA-INV-25-901')!.id;
+    await (
+      await as(t, FINANCE)
+    )
+      .post(`/migration/records/${loaded}/review`)
+      .send({ decision: 'reject', note: 'too late' })
+      .expect(409);
+  });
+
+  it('rejects a duplicate document number and keeps the archive read-only', async () => {
+    const admin = await as(t, ADMIN);
+    const again = await admin
+      .post('/migration/batches')
+      .send({ ...batch, name: 'Again', records: [batch.records[3]] })
+      .expect(201);
+    const recs = await admin.get(`/migration/batches/${again.body.id}/records`).expect(200);
+    await admin
+      .post(`/migration/records/${recs.body[0].id}/review`)
+      .send({ decision: 'approve' })
+      .expect(201);
+    const res = await admin.post(`/migration/batches/${again.body.id}/load`).expect(201);
+    expect(res.body.failed).toBe(1);
+    expect(res.body.errors[0].error).toMatch(/already in the legacy archive/);
+    await admin.post(`/migration/batches/${again.body.id}/discard`).expect(201);
+
+    await expect(sql`UPDATE legacy_documents SET total_amount = 1`.execute(t.db)).rejects.toThrow(
+      /read-only/,
+    );
+    const audit = await t.db
+      .selectFrom('audit_log')
+      .select('action')
+      .where('action', 'like', 'migration.%')
+      .execute();
+    expect(new Set(audit.map((a) => a.action))).toEqual(
+      new Set([
+        'migration.batch_staged',
+        'migration.record_approved',
+        'migration.batch_loaded',
+        'migration.legacy_document_loaded',
+        'migration.batch_discarded',
+      ]),
+    );
+  });
+});

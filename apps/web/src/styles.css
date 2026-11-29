@@ -1615,3 +1615,31 @@ textarea.section-desc {
     border: 1px solid #000;
   }
 }
+
+/* Data migration review */
+label.button.upload {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+label.button.upload:hover {
+  background: var(--surface-2);
+}
+.flag {
+  color: var(--warn-text);
+  font-size: 0.85rem;
+  margin-top: 2px;
+}
+.flag::before {
+  content: '⚑ ';
+}
+tr.flagged > td:first-child {
+  box-shadow: inset 3px 0 0 var(--warn);
+}

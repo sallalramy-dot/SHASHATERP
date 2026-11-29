@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Extract SHASHAT records from the pre-ERP OneDrive folders into an ERP import batch.
+
+Usage:
+    python3 tools/migration/extract.py <root folder> -o batch.json --own-trn <TRN> [--limit N] [--only P-IN/Invoices ...]
+
+It reads, never writes, the source folder. The output is a JSON file in the
+shape POST /api/v1/migration/batches expects; upload it on the ERP's
+Administration > Data migration screen, then review it there.
+
+What it reads (SHASHAT's own templates, see docs/data-migration.md):
+  * P-IN/Invoices/**/SHA-INV-YY-NNN*.pdf    tax invoices          -> customer_invoice + customer
+  * P-IN/PO YY/*.pdf                         customer POs          -> customer_po + customer
+  * P-OUT/PO's/Purchase Orders (...)/*/PO *.pdf  supplier POs       -> supplier_po + supplier
+  * Inquires/**/QT-NNN *.pdf                 quotations            -> quotation
+Everything else is counted in the inventory but not turned into records.
+
+Needs `pdftotext` (poppler-utils). PDFs with no text layer are reported as
+flagged records so they can be read by OCR or by hand.
+"""
+import argparse
+import collections
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+from decimal import Decimal, InvalidOperation
+
+VERSION = 'shashat-extract 0.1'
+# The company's own TRN appears on every document; it is never a counterparty.
+# Pass it with --own-trn (it is not kept in the repository).
+OWN_TRN = os.environ.get('SHASHAT_TRN', '')
+MONTHS = '(?:January|February|March|April|May|June|July|August|September|October|November|December)'
+SKIP_EXT = {'exe', 'msp', 'rar', 'zip', 'bak', 'log', 'ini', 'std', 'lnk'}
+
+
+def text_of(path):
+    try:
+        return subprocess.run(['pdftotext', '-layout', path, '-'], capture_output=True,
+                              text=True, timeout=60).stdout
+    except (subprocess.SubprocessError, OSError):
+        return ''
+
+
+def find(rx, t, flags=re.I):
+    m = re.search(rx, t, flags)
+    return m.group(1).strip() if m else None
+
+
+def money(s):
+    if s is None:
+        return None
+    m = re.search(r'-?[\d,]+(?:\.\d+)?', str(s))
+    if not m:
+        return None
+    try:
+        return Decimal(m.group(0).replace(',', ''))
+    except InvalidOperation:
+        return None
+
+
+def fmt(d):
+    return None if d is None else str(d.quantize(Decimal('0.01')))
+
+
+def iso(s):
+    if not s:
+        return None
+    for f in ('%B %d, %Y', '%d %b %Y', '%d/%m/%Y', '%m/%d/%y', '%d-%b-%Y', '%d/%m/%y'):
+        try:
+            return dt.datetime.strptime(s.strip(), f).date().isoformat()
+        except ValueError:
+            pass
+    return None
+
+
+def counterparty_trns(t):
+    # UAE TRNs are 15 digits starting with 1; the label is not always next to the number.
+    found = re.findall(r'TRN\s*[:#]?\s*(\d{15})', t) + re.findall(r'\b(1\d{14})\b', t)
+    return list(dict.fromkeys(x for x in found if x != OWN_TRN))
+
+
+def vat_checks(net, vat, total, flags):
+    if net is not None and vat is not None and abs(net * Decimal('0.05') - vat) > Decimal('0.05'):
+        flags.append(f'VAT {vat} is not 5% of {net}')
+    if net is not None and vat is not None and total is not None and abs(net + vat - total) > Decimal('1'):
+        flags.append(f'Total {total} is not net {net} + VAT {vat}')
+
+
+class Batch:
+    def __init__(self):
+        self.records = []
+        self.parties = {}
+
+    def party(self, kind, name, trn, src, **extra):
+        if not name:
+            return
+        key = (kind, trn or name.strip().lower())
+        if key in self.parties:
+            return
+        rec = {'recordType': kind, 'reference': name, 'sourcePath': src, 'confidence': 0.9,
+               'data': {'name': name, 'trn': trn, **{k: v for k, v in extra.items() if v}},
+               'flags': [] if trn or kind == 'supplier' else ['No TRN found: check for a duplicate customer']}
+        self.parties[key] = rec
+        self.records.append(rec)
+
+    def add(self, kind, ref, data, src, flags, base=0.95):
+        conf = base if not flags else min(base, 0.7)
+        self.records.append({'recordType': kind, 'reference': ref, 'sourcePath': src,
+                             'confidence': conf, 'data': {k: v for k, v in data.items() if v is not None},
+                             'flags': flags})
+
+
+def customer_invoice(b, t, src):
+    flags = []
+    lines = [l for l in t.splitlines() if l.strip()]
+    i = next((i for i, l in enumerate(lines) if 'Bill To' in l), None)
+    cust = re.sub(r'^\s*(To:|Name:)\s*', '', lines[i + 1]).strip() if i is not None and i + 1 < len(lines) else None
+    cust = re.split(r'\s{2,}', cust)[0] if cust else None
+    trns = counterparty_trns(t)
+    num = find(r'Invoice\s*#\s*:\s*(SHA-(?:P-)?INV-\d\d-\d+)', t)
+    date = iso(find(r'Date\s*:\s*(' + MONTHS + r' \d{1,2}, \d{4})', t) or find(r'\b(' + MONTHS + r' \d{1,2}, \d{4})', t, 0))
+    net = money(find(r'Taxable Amount\s*:\s*AED\s*([\d,\.]+)', t))
+    vat = money(find(r'VAT 5%\s*AED\s*([\d,\.]+)', t))
+    total = money(find(r'Total (?:Payment|Invoice|Invoice Due) Amount \(Including VAT\)\s*:\s*AED\s*([\d,\.]+)', t))
+    if net is None and vat is not None:
+        net = vat / Decimal('0.05')
+        flags.append(f'Taxable amount not printed; derived from VAT as {fmt(net)}')
+    if not num:
+        flags.append('Invoice number not found')
+    if not date:
+        flags.append('Invoice date not found')
+    if not trns:
+        flags.append('Customer TRN not found')
+    if re.search(r'cancel', src, re.I):
+        flags.append('File name says cancelled')
+    vat_checks(net, vat, total, flags)
+    b.party('customer', cust, trns[0] if trns else None, src, address=find(r'Address:\s*(.+)', t))
+    b.add('customer_invoice', num, {
+        'number': num, 'date': date, 'customer': cust, 'customer_trn': trns[0] if trns else None,
+        'project_id': find(r'Project ID:\s*(.+)', t), 'po_reference': find(r'PO Reference:\s*([^,\n]+)', t),
+        'currency': 'AED', 'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total)}, src, flags)
+
+
+def customer_po(b, t, src):
+    flags = []
+    head = [l.strip() for l in t.splitlines() if l.strip()][:3]
+    cust = None
+    for l in head:
+        if 'purchase order' in l.lower() or l.startswith('#'):
+            continue
+        cust = re.split(r'\s{2,}|\sTRN', l)[0].strip()
+        break
+    trns = counterparty_trns(t)
+    num = (find(r'\b(PO-\d\d-\d{5})\b', t) or find(r'#\s*(PO-\d+)', t) or find(r'LPO Number\s+(LPO\s*\d+)', t)
+           or find(r'(?:PO|LPO|Order)\s*(?:No\.?|Number|#)\s*[:#]?\s*([A-Z0-9][\w/-]{3,})', t))
+    net = total = vat = None
+    rows = re.findall(r'^\s{0,4}(\d{1,2})\s+.*?([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s*$', t, re.M)
+    if 'Tax %' in t:
+        net = money(find(r'Sub Total\s+([\d,\.]+)', t))
+        total = money(find(r'^\s*Total\s*AED\s*([\d,]+\.\d\d)', t, re.M))
+    elif rows:
+        net = sum(money(r[2]) for r in rows)
+        vat = sum(money(r[3]) for r in rows)
+        total = sum(money(r[4]) for r in rows)
+    else:
+        total = money(find(r'Total Order Value AED\s*([\d,\.]+)', t))
+        vat = money(find(r'VAT 5%\s*([\d,\.]+)', t))
+        if total is not None and vat is not None:
+            net = total - vat
+    if net is not None and total is not None and vat is None:
+        vat = total - net
+    if not num:
+        flags.append('PO number not found')
+    if total is None:
+        flags.append('PO total not found')
+    vat_checks(net, vat, total, flags)
+    end = find(r'Project:\s*([A-Z][A-Z ]+?)\s*$', t, re.M)
+    if end and cust and end.lower() not in cust.lower():
+        flags.append(f'Bought by {cust} for end client {end.title()}')
+    quote = find(r'(SHA-QT-\d\d-\d+)', t)
+    if re.search(r'cancel|stopped|onhold|on hold', src, re.I):
+        flags.append('File name says cancelled, stopped or on hold')
+    b.party('customer', cust, trns[0] if trns else None, src)
+    raw = find(r'Order Date\s*[:\n].*?(\d{1,2}/\d{1,2}/\d{2,4})', t, re.I | re.S)
+    date = iso(raw) or iso(find(r'Date\s*:\s*(\d{1,2} \w{3} \d{4})', t))
+    if raw and all(int(x) <= 12 for x in raw.split('/')[:2]) and raw.split('/')[0] != raw.split('/')[1]:
+        flags.append(f'Order date {raw} could be day/month or month/day: read as {date}')
+    b.add('customer_po', num, {'number': num, 'date': date, 'customer': cust, 'customer_trn': trns[0] if trns else None,
+                               'end_client': end, 'quotation': quote, 'currency': 'AED',
+                               'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total)}, src, flags, 0.9)
+
+
+def supplier_po(b, t, src):
+    flags = []
+    sup = find(r'Name:\s*(.+?)(?:\s{2,}|$)', t, re.I | re.M)
+    num = find(r'PO#\s*:\s*(\S+)', t)
+    cur = 'USD' if re.search(r'\bUSD\b', t) else 'AED'
+    total = money(find(r'(?:Grand Total|Total Amount|Total)\s*(?:\(USD\)|USD|AED)?\s*:?\s*\$?\s*([\d,]+\.\d\d)\s*$', t, re.M))
+    if not num:
+        flags.append('PO number not found')
+    if total is None:
+        flags.append('PO total not found: take it from the PO workbook')
+    b.party('supplier', sup, None, src, address=find(r'Address:\s*(.+?)(?:\s{2,}|$)', t, re.M),
+            contact=find(r'Conta\w* Person:\s*(.+?)(?:\s{2,}|$)', t, re.M), currency=cur)
+    b.add('supplier_po', num, {'number': num, 'supplier': sup, 'currency': cur, 'total': fmt(total),
+                               'supplier_pi': find(r'PI Number:\s*(\S+)', t), 'incoterms': find(r'Incoterms:\s*([^\n]+)', t),
+                               'payment_terms': find(r'Payment Terms:\s*([^\n]+)', t),
+                               'project': find(r'Project:\s*([^\n]+)', t)}, src, flags, 0.85)
+
+
+def quotation(b, t, src):
+    flags = []
+    ref = find(r'Quote Ref:\s*(SHA-QT-\d\d-\d+)', t)
+    if not ref:
+        m = re.search(r'QT-(\d\d)-(\d{3})', src)
+        ref = f'SHA-QT-{m.group(1)}-{m.group(2)}' if m else None
+        flags.append('Quote reference taken from the folder name')
+    cust = find(r'^\s*To:\s*(.+?)(?:\s{2,}|$)', t, re.M)
+    b.add('quotation', ref, {'number': ref, 'customer': cust, 'project_id': find(r'Project ID:\s*(\S+)', t),
+                             'title': find(r'Project Name:\s*(.+?)(?:\s{2,}|$)', t, re.M),
+                             'validity': find(r'Validity\s*:\s*([^\n]+)', t), 'revision': os.path.basename(src)},
+          src, flags, 0.8)
+
+
+def classify(rel):
+    q = rel.lower()
+    n = os.path.basename(q)
+    ext = n.rsplit('.', 1)[-1] if '.' in n else ''
+    if ext in SKIP_EXT:
+        return 'skip'
+    if ext != 'pdf':
+        return 'other'
+    if q.startswith('p-in/invoices/') and re.search(r'sha-inv-\d\d', n):
+        return 'customer_invoice'
+    if re.match(r'p-in/po ', q):
+        return 'customer_po'
+    if q.startswith("p-out/po's/purchase orders") and re.match(r'po[ _-]', n):
+        return 'supplier_po'
+    if q.startswith('inquires/') and re.match(r'(sha-)?qt-\d', n):
+        return 'quotation'
+    return 'other'
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('root')
+    ap.add_argument('-o', '--out', required=True)
+    ap.add_argument('--name', default=None)
+    ap.add_argument('--limit', type=int, default=0, help='at most N files per document type (for a dry run)')
+    ap.add_argument('--only', nargs='*', default=[], help='only paths starting with these prefixes')
+    ap.add_argument('--own-trn', default=None, help="SHASHAT's own TRN, so it is never read as a customer's")
+    a = ap.parse_args()
+    global OWN_TRN
+    OWN_TRN = a.own_trn or OWN_TRN
+    if not OWN_TRN:
+        ap.error('give --own-trn (or set SHASHAT_TRN)')
+    b = Batch()
+    seen = collections.Counter()
+    inventory = collections.Counter()
+    for dp, _, fs in os.walk(a.root):
+        for f in sorted(fs):
+            p = os.path.join(dp, f)
+            rel = os.path.relpath(p, a.root).replace(os.sep, '/')
+            if a.only and not any(rel.startswith(x) for x in a.only):
+                continue
+            kind = classify(rel)
+            inventory[kind] += 1
+            if kind in ('skip', 'other') or (a.limit and seen[kind] >= a.limit):
+                continue
+            seen[kind] += 1
+            t = text_of(p)
+            if not t.strip():
+                b.add(kind, os.path.basename(rel), {}, rel, ['No text layer (scanned PDF): needs OCR or manual entry'], 0.1)
+                continue
+            try:
+                {'customer_invoice': customer_invoice, 'customer_po': customer_po,
+                 'supplier_po': supplier_po, 'quotation': quotation}[kind](b, t, rel)
+            except Exception as e:  # keep going: one odd file must not stop the batch
+                b.add(kind, os.path.basename(rel), {}, rel, [f'Could not parse: {e}'], 0.1)
+    # The same document often exists several times (signed copy, revision): flag repeats.
+    refs = collections.defaultdict(list)
+    for r in b.records:
+        if r['recordType'] not in ('customer', 'supplier') and r['reference']:
+            refs[(r['recordType'], r['reference'])].append(r)
+    for (_, ref), rs in refs.items():
+        if len(rs) > 1:
+            for r in rs:
+                r['flags'].append(f'{len(rs)} files carry number {ref}: approve one, reject the others')
+                r['confidence'] = min(r['confidence'], 0.6)
+    out = {'name': a.name or f'Import {dt.date.today().isoformat()}', 'source': os.path.basename(os.path.abspath(a.root)),
+           'extractor': VERSION, 'records': b.records}
+    with open(a.out, 'w', encoding='utf-8') as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+    kinds = collections.Counter(r['recordType'] for r in b.records)
+    print(json.dumps({'inventory': inventory, 'records': kinds,
+                      'flagged': sum(1 for r in b.records if r['flags'])}, indent=1), file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

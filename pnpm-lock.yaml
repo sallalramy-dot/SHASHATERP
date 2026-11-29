@@ -44,6 +44,9 @@ importers:
       decimal.js:
         specifier: ^10.6.0
         version: 10.6.0
+      express:
+        specifier: 5.2.1
+        version: 5.2.1
       jose:
         specifier: ^6.2.18
         version: 6.2.18

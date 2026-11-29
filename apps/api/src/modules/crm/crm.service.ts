@@ -9,7 +9,7 @@ import { sql } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { OpportunityStage } from '../../database/schema';
 import { rethrowUnique } from '../../common/db-errors';
-import { likePattern, loose } from '../../common/columns';
+import { likePattern, loose, normalizedName } from '../../common/columns';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
@@ -109,6 +109,38 @@ export class CrmService {
       this.listActivities(companyId, { customerId: id }),
     ]);
     return { ...customer, contacts, opportunities, activities };
+  }
+
+  /**
+   * Find a customer by UAE TRN, else by name (ignoring case, punctuation and legal
+   * suffixes such as LLC). Used by data migration.
+   */
+  async findByTrnOrName(companyId: string, trn: string | null | undefined, name: string) {
+    if (trn) {
+      const byTrn = await this.db
+        .selectFrom('customers')
+        .select(['id', 'code', 'name'])
+        .where('company_id', '=', companyId)
+        .where('vat_trn', '=', trn)
+        .executeTakeFirst();
+      if (byTrn) return byTrn;
+    }
+    const exact = await this.db
+      .selectFrom('customers')
+      .select(['id', 'code', 'name'])
+      .where('company_id', '=', companyId)
+      .where(sql<string>`lower(name)`, '=', name.trim().toLowerCase())
+      .executeTakeFirst();
+    if (exact) return exact;
+    // Same name without legal suffixes and punctuation; only when it is unambiguous.
+    const similar = await this.db
+      .selectFrom('customers')
+      .select(['id', 'code', 'name'])
+      .where('company_id', '=', companyId)
+      .where(normalizedName(sql.ref('name')), '=', normalizedName(sql.val(name)))
+      .limit(2)
+      .execute();
+    return similar.length === 1 ? similar[0] : undefined;
   }
 
   async createCustomer(ctx: RequestContext, values: Row) {

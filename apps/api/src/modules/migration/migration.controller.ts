@@ -1,0 +1,112 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { z } from 'zod';
+import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
+import { zbody } from '../../common/zod-validation.pipe';
+import { MigrationService } from './migration.service';
+
+const RECORD_TYPES = [
+  'customer',
+  'supplier',
+  'quotation',
+  'customer_po',
+  'customer_invoice',
+  'supplier_po',
+] as const;
+
+const recordBody = z.object({
+  recordType: z.enum(RECORD_TYPES),
+  reference: z.string().trim().max(300).nullable().optional(),
+  data: z.record(z.unknown()),
+  sourcePath: z.string().trim().min(1).max(1000),
+  sourceLocator: z.string().trim().max(300).nullable().optional(),
+  confidence: z.number().min(0).max(1).nullable().optional(),
+  flags: z.array(z.string().max(1000)).max(50).optional(),
+});
+
+const batchBody = z.object({
+  name: z.string().trim().min(1).max(200),
+  source: z.string().trim().min(1).max(500),
+  extractor: z.string().trim().max(200).nullable().optional(),
+  records: z.array(recordBody).min(1).max(20000),
+});
+
+const reviewBody = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().trim().max(2000).nullable().optional(),
+  data: z.record(z.unknown()).optional(),
+});
+
+@Controller('migration')
+export class MigrationController {
+  constructor(private readonly migration: MigrationService) {}
+
+  @Get('batches')
+  @RequirePermissions('migration.read')
+  listBatches(@CompanyId() companyId: string) {
+    return this.migration.listBatches(companyId);
+  }
+
+  @Post('batches')
+  @RequirePermissions('migration.load')
+  createBatch(@Ctx() ctx: RequestContext, @Body(zbody(batchBody)) b: z.infer<typeof batchBody>) {
+    return this.migration.createBatch(ctx, b);
+  }
+
+  @Get('batches/:id')
+  @RequirePermissions('migration.read')
+  getBatch(@CompanyId() companyId: string, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.getBatch(companyId, id);
+  }
+
+  @Get('batches/:id/records')
+  @RequirePermissions('migration.read')
+  listRecords(
+    @CompanyId() companyId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+    @Query('flagged') flagged?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.migration.listRecords(companyId, id, {
+      status,
+      type,
+      flagged: flagged === 'true',
+      search,
+    });
+  }
+
+  @Post('batches/:id/load')
+  @RequirePermissions('migration.load')
+  load(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.loadBatch(ctx, id);
+  }
+
+  @Post('batches/:id/discard')
+  @RequirePermissions('migration.load')
+  discard(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.discardBatch(ctx, id);
+  }
+
+  @Post('records/:id/review')
+  @RequirePermissions('migration.review')
+  review(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(reviewBody)) b: z.infer<typeof reviewBody>,
+  ) {
+    return this.migration.review(ctx, id, b);
+  }
+
+  @Get('legacy-documents')
+  @RequirePermissions('migration.read')
+  legacy(
+    @CompanyId() companyId: string,
+    @Query('type') type?: string,
+    @Query('search') search?: string,
+    @Query('customerId') customerId?: string,
+    @Query('supplierId') supplierId?: string,
+  ) {
+    return this.migration.listLegacy(companyId, { type, search, customerId, supplierId });
+  }
+}

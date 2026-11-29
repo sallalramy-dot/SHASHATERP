@@ -127,6 +127,11 @@ export const PERMISSIONS = {
   'governance.manage': 'Edit segregation-of-duties rules, start access reviews, run data retention',
   'governance.sod.override': 'Grant a role despite a blocking conflict, recording an exception',
 
+  // Data migration from pre-ERP files
+  'migration.read': 'View import batches, staged records and the legacy document archive',
+  'migration.review': 'Approve, correct or reject staged import records',
+  'migration.load': 'Upload import batches and load approved records into the ERP',
+
   // Platform (integrations, MES and future assistants)
   'platform.integrations.read':
     'Read the API catalogue and the business event feed, for integrations and MES links',

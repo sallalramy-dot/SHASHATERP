@@ -1,0 +1,527 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { sql } from 'kysely';
+import { DATABASE, Database } from '../../database/database';
+import type {
+  ImportRecordStatus,
+  ImportRecordType,
+  LegacyDocumentType,
+} from '../../database/schema';
+import type { RequestContext } from '../../common/auth-context';
+import { likePattern } from '../../common/columns';
+import { AuditService } from '../audit/audit.service';
+import { CrmService } from '../crm/crm.service';
+import { SuppliersService } from '../procurement/suppliers.service';
+
+type Data = Record<string, unknown>;
+
+export interface StagedRecord {
+  recordType: ImportRecordType;
+  reference?: string | null;
+  data: Data;
+  sourcePath: string;
+  sourceLocator?: string | null;
+  confidence?: number | null;
+  flags?: string[];
+}
+
+/** Master data loads first, so documents can link to the parties they name. */
+const LOAD_ORDER: ImportRecordType[] = [
+  'customer',
+  'supplier',
+  'quotation',
+  'customer_po',
+  'customer_invoice',
+  'supplier_po',
+];
+const DOCUMENT_TYPES: LegacyDocumentType[] = [
+  'quotation',
+  'customer_po',
+  'customer_invoice',
+  'supplier_po',
+];
+const TRN = /^[0-9]{15}$/;
+
+const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const amount = (v: unknown) => {
+  if (v === null || v === undefined || v === '') return null;
+  const s = String(v).replace(/,/g, '').trim();
+  if (!/^-?\d+(\.\d+)?$/.test(s)) throw new BadRequestException(`'${v}' is not an amount`);
+  return s;
+};
+const isoDate = (v: unknown) => {
+  const s = str(v);
+  if (!s) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s))
+    throw new BadRequestException(`'${s}' is not a YYYY-MM-DD date`);
+  return s;
+};
+
+/**
+ * Data migration: stage a batch of records extracted from pre-ERP files,
+ * review them one by one, then load the approved ones.
+ *
+ * - Customers and suppliers are matched to existing ones by TRN, then by
+ *   name; new ones are created through the CRM and procurement services, so
+ *   they get normal codes and audit entries.
+ * - Quotations, customer POs, customer invoices and supplier POs from before
+ *   the ERP become read-only legacy documents linked to their party. They do
+ *   not post to the GL or stock. Open balances and open documents are a later
+ *   step, agreed at cut-over (see docs/data-migration.md).
+ */
+@Injectable()
+export class MigrationService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly audit: AuditService,
+    private readonly crm: CrmService,
+    private readonly suppliers: SuppliersService,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // Batches
+  // -------------------------------------------------------------------------
+
+  async createBatch(
+    ctx: RequestContext,
+    input: { name: string; source: string; extractor?: string | null; records: StagedRecord[] },
+  ) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const batch = await trx
+        .insertInto('import_batches')
+        .values({
+          company_id: companyId,
+          name: input.name,
+          source: input.source,
+          extractor: input.extractor ?? null,
+          created_by: ctx.user!.id,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      for (let i = 0; i < input.records.length; i += 500) {
+        await trx
+          .insertInto('import_records')
+          .values(
+            input.records.slice(i, i + 500).map((r) => ({
+              batch_id: batch.id,
+              company_id: companyId,
+              record_type: r.recordType,
+              reference: r.reference ?? null,
+              data: JSON.stringify(r.data),
+              source_path: r.sourcePath,
+              source_locator: r.sourceLocator ?? null,
+              confidence: r.confidence ?? null,
+              flags: JSON.stringify(r.flags ?? []),
+            })),
+          )
+          .execute();
+      }
+      await this.audit.record(trx, ctx, {
+        action: 'migration.batch_staged',
+        entityType: 'import_batch',
+        entityId: batch.id,
+        after: { name: batch.name, source: batch.source, records: input.records.length },
+      });
+      return { ...batch, records: input.records.length };
+    });
+  }
+
+  async listBatches(companyId: string) {
+    const batches = await this.db
+      .selectFrom('import_batches as b')
+      .leftJoin('users as u', 'u.id', 'b.created_by')
+      .selectAll('b')
+      .select('u.display_name as created_by_name')
+      .where('b.company_id', '=', companyId)
+      .orderBy('b.created_at', 'desc')
+      .execute();
+    const counts = await this.counts(companyId);
+    return batches.map((b) => ({ ...b, counts: counts.get(b.id) ?? {} }));
+  }
+
+  async getBatch(companyId: string, id: string) {
+    const batch = await this.db
+      .selectFrom('import_batches as b')
+      .leftJoin('users as u', 'u.id', 'b.created_by')
+      .selectAll('b')
+      .select('u.display_name as created_by_name')
+      .where('b.id', '=', id)
+      .where('b.company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!batch) throw new NotFoundException('Import batch not found');
+    const byType = await this.db
+      .selectFrom('import_records')
+      .select(['record_type', 'status', sql<string>`count(*)`.as('n')])
+      .where('batch_id', '=', id)
+      .groupBy(['record_type', 'status'])
+      .execute();
+    const summary: Record<string, Record<string, number>> = {};
+    for (const r of byType) (summary[r.record_type] ??= {})[r.status] = Number(r.n);
+    return { ...batch, counts: (await this.counts(companyId, id)).get(id) ?? {}, summary };
+  }
+
+  private async counts(companyId: string, batchId?: string) {
+    let q = this.db
+      .selectFrom('import_records')
+      .select(['batch_id', 'status', sql<string>`count(*)`.as('n')])
+      .where('company_id', '=', companyId)
+      .groupBy(['batch_id', 'status']);
+    if (batchId) q = q.where('batch_id', '=', batchId);
+    const out = new Map<string, Record<string, number>>();
+    for (const r of await q.execute()) {
+      const c = out.get(r.batch_id) ?? {};
+      c[r.status] = Number(r.n);
+      out.set(r.batch_id, c);
+    }
+    return out;
+  }
+
+  listRecords(
+    companyId: string,
+    batchId: string,
+    f: { status?: string; type?: string; flagged?: boolean; search?: string },
+  ) {
+    let q = this.db
+      .selectFrom('import_records as r')
+      .leftJoin('users as u', 'u.id', 'r.reviewed_by')
+      .selectAll('r')
+      .select('u.display_name as reviewed_by_name')
+      .where('r.company_id', '=', companyId)
+      .where('r.batch_id', '=', batchId)
+      .orderBy('r.record_type')
+      .orderBy('r.reference')
+      .limit(2000);
+    if (f.status) q = q.where('r.status', '=', f.status as ImportRecordStatus);
+    if (f.type) q = q.where('r.record_type', '=', f.type as ImportRecordType);
+    if (f.flagged) q = q.where(sql<boolean>`jsonb_array_length(r.flags) > 0`);
+    if (f.search) {
+      const like = likePattern(f.search);
+      q = q.where((eb) =>
+        eb.or([eb('r.reference', 'ilike', like), eb('r.source_path', 'ilike', like)]),
+      );
+    }
+    return q.execute();
+  }
+
+  async discardBatch(ctx: RequestContext, id: string) {
+    return this.db.transaction().execute(async (trx) => {
+      const batch = await trx
+        .selectFrom('import_batches')
+        .selectAll()
+        .where('id', '=', id)
+        .where('company_id', '=', ctx.companyId!)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!batch) throw new NotFoundException('Import batch not found');
+      const loaded = await trx
+        .selectFrom('import_records')
+        .select(sql<string>`count(*)`.as('n'))
+        .where('batch_id', '=', id)
+        .where('status', '=', 'loaded')
+        .executeTakeFirstOrThrow();
+      if (Number(loaded.n) > 0)
+        throw new ConflictException(
+          'Records from this batch are already loaded; it cannot be discarded',
+        );
+      await trx
+        .updateTable('import_batches')
+        .set({ status: 'discarded' })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'migration.batch_discarded',
+        entityType: 'import_batch',
+        entityId: id,
+        before: { status: batch.status },
+        after: { status: 'discarded' },
+      });
+      return { id, status: 'discarded' };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Review
+  // -------------------------------------------------------------------------
+
+  /**
+   * Approve, reject or correct one staged record. Approving a record that
+   * carries review flags needs a note saying why it is fine.
+   */
+  async review(
+    ctx: RequestContext,
+    id: string,
+    input: { decision: 'approve' | 'reject'; note?: string | null; data?: Data },
+  ) {
+    return this.db.transaction().execute(async (trx) => {
+      const rec = await trx
+        .selectFrom('import_records as r')
+        .innerJoin('import_batches as b', 'b.id', 'r.batch_id')
+        .selectAll('r')
+        .select('b.status as batch_status')
+        .where('r.id', '=', id)
+        .where('r.company_id', '=', ctx.companyId!)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!rec) throw new NotFoundException('Import record not found');
+      if (rec.batch_status === 'discarded') throw new ConflictException('The batch was discarded');
+      if (rec.status === 'loaded') throw new ConflictException('The record is already loaded');
+      const note = str(input.note);
+      if (input.decision === 'approve' && (rec.flags as string[]).length > 0 && !note)
+        throw new BadRequestException(
+          'This record has review flags: add a note saying why it is fine',
+        );
+      if (input.decision === 'reject' && !note)
+        throw new BadRequestException('Say why the record is rejected');
+      const data = input.data ? { ...(rec.data as Data), ...input.data } : (rec.data as Data);
+      const status: ImportRecordStatus = input.decision === 'approve' ? 'approved' : 'rejected';
+      const row = await trx
+        .updateTable('import_records')
+        .set({
+          status,
+          review_note: note,
+          reviewed_by: ctx.user!.id,
+          reviewed_at: new Date(),
+          data: JSON.stringify(data),
+          load_error: null,
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: `migration.record_${status}`,
+        entityType: 'import_record',
+        entityId: id,
+        before: { status: rec.status, data: rec.data },
+        after: { status, data, note },
+      });
+      return row;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Load
+  // -------------------------------------------------------------------------
+
+  /**
+   * Load every approved record in the batch, master data first. Each record
+   * loads in its own transaction: one failure marks that record as failed
+   * with the reason and the rest carry on. Loading again retries failures
+   * that were re-approved.
+   */
+  async loadBatch(ctx: RequestContext, batchId: string) {
+    const batch = await this.getBatch(ctx.companyId!, batchId);
+    if (batch.status === 'discarded') throw new ConflictException('The batch was discarded');
+    const approved = await this.db
+      .selectFrom('import_records')
+      .selectAll()
+      .where('batch_id', '=', batchId)
+      .where('status', '=', 'approved')
+      .execute();
+    approved.sort((a, b) => LOAD_ORDER.indexOf(a.record_type) - LOAD_ORDER.indexOf(b.record_type));
+    const result = {
+      loaded: 0,
+      linked: 0,
+      failed: 0,
+      errors: [] as { id: string; error: string }[],
+    };
+    for (const rec of approved) {
+      try {
+        const out = await this.loadRecord(ctx, rec);
+        if (out.linked) result.linked++;
+        else result.loaded++;
+      } catch (e) {
+        const error = (e as Error).message;
+        result.failed++;
+        result.errors.push({ id: rec.id, error });
+        await this.db
+          .updateTable('import_records')
+          .set({ status: 'failed', load_error: error, updated_at: new Date() })
+          .where('id', '=', rec.id)
+          .execute();
+      }
+    }
+    const left = await this.db
+      .selectFrom('import_records')
+      .select(sql<string>`count(*)`.as('n'))
+      .where('batch_id', '=', batchId)
+      .where('status', 'in', ['pending', 'approved', 'failed'])
+      .executeTakeFirstOrThrow();
+    await this.db.transaction().execute(async (trx) => {
+      if (Number(left.n) === 0)
+        await trx
+          .updateTable('import_batches')
+          .set({ status: 'loaded', loaded_by: ctx.user!.id, loaded_at: new Date() })
+          .where('id', '=', batchId)
+          .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'migration.batch_loaded',
+        entityType: 'import_batch',
+        entityId: batchId,
+        after: { loaded: result.loaded, linked: result.linked, failed: result.failed },
+      });
+    });
+    return result;
+  }
+
+  private async loadRecord(
+    ctx: RequestContext,
+    rec: {
+      id: string;
+      record_type: ImportRecordType;
+      reference: string | null;
+      data: unknown;
+      source_path: string;
+    },
+  ): Promise<{ linked: boolean }> {
+    const d = rec.data as Data;
+    const companyId = ctx.companyId!;
+    let targetType: string;
+    let targetId: string;
+    let linked = false;
+
+    if (rec.record_type === 'customer' || rec.record_type === 'supplier') {
+      const name = str(d.name) ?? str(rec.reference);
+      if (!name) throw new BadRequestException('Name is missing');
+      const trn = str(d.trn);
+      if (trn && !TRN.test(trn)) throw new BadRequestException(`TRN '${trn}' is not 15 digits`);
+      const service = rec.record_type === 'customer' ? this.crm : this.suppliers;
+      const existing = await service.findByTrnOrName(companyId, trn, name);
+      targetType = rec.record_type;
+      if (existing) {
+        targetId = existing.id;
+        linked = true;
+      } else if (rec.record_type === 'customer') {
+        const row = await this.crm.createCustomer(ctx, {
+          name,
+          vat_trn: trn,
+          status: 'active',
+          kind: d.kind === 'government' ? 'government' : 'company',
+          email: str(d.email),
+          phone: str(d.phone),
+          billing_address: str(d.address) ? { line1: str(d.address) } : {},
+          notes: `Migrated from ${rec.source_path}`,
+        });
+        targetId = row.id;
+      } else {
+        const row = await this.suppliers.create(ctx, {
+          name,
+          vat_trn: trn,
+          country: str(d.country),
+          email: str(d.email),
+          contact_name: str(d.contact),
+          address: str(d.address) ? { line1: str(d.address) } : {},
+          currency: str(d.currency) ?? 'USD',
+          notes: `Migrated from ${rec.source_path}`,
+        });
+        targetId = (row as { id: string }).id;
+      }
+    } else if ((DOCUMENT_TYPES as string[]).includes(rec.record_type)) {
+      const number = str(d.number) ?? str(rec.reference);
+      if (!number) throw new BadRequestException('Document number is missing');
+      const supplierSide = rec.record_type === 'supplier_po';
+      const partyName = str(supplierSide ? d.supplier : d.customer);
+      const partyTrn = str(supplierSide ? d.supplier_trn : d.customer_trn);
+      const party = partyName
+        ? await (supplierSide ? this.suppliers : this.crm).findByTrnOrName(
+            companyId,
+            partyTrn,
+            partyName,
+          )
+        : undefined;
+      const row = await this.db.transaction().execute(async (trx) => {
+        const doc = await trx
+          .insertInto('legacy_documents')
+          .values({
+            company_id: companyId,
+            document_type: rec.record_type as LegacyDocumentType,
+            number,
+            document_date: isoDate(d.date),
+            customer_id: supplierSide ? null : (party?.id ?? null),
+            supplier_id: supplierSide ? (party?.id ?? null) : null,
+            party_name: partyName,
+            project_ref: str(d.project_id),
+            currency: str(d.currency) ?? 'AED',
+            net_amount: amount(d.net),
+            vat_amount: amount(d.vat),
+            total_amount: amount(d.total),
+            data: JSON.stringify(d),
+            source_path: rec.source_path,
+            import_record_id: rec.id,
+            created_by: ctx.user!.id,
+          })
+          .returning(['id'])
+          .executeTakeFirstOrThrow()
+          .catch((e: { code?: string }) => {
+            if (e.code === '23505')
+              throw new ConflictException(`${number} is already in the legacy archive`);
+            throw e;
+          });
+        await this.audit.record(trx, ctx, {
+          action: 'migration.legacy_document_loaded',
+          entityType: 'legacy_document',
+          entityId: doc.id,
+          after: { type: rec.record_type, number, source: rec.source_path },
+        });
+        return doc;
+      });
+      targetType = 'legacy_document';
+      targetId = row.id;
+    } else {
+      throw new BadRequestException(`Unknown record type ${rec.record_type}`);
+    }
+
+    await this.db
+      .updateTable('import_records')
+      .set({
+        status: 'loaded',
+        target_type: targetType,
+        target_id: targetId,
+        load_error: null,
+        updated_at: new Date(),
+      })
+      .where('id', '=', rec.id)
+      .execute();
+    return { linked };
+  }
+
+  // -------------------------------------------------------------------------
+  // Legacy archive
+  // -------------------------------------------------------------------------
+
+  listLegacy(
+    companyId: string,
+    f: { type?: string; search?: string; customerId?: string; supplierId?: string },
+  ) {
+    let q = this.db
+      .selectFrom('legacy_documents as l')
+      .leftJoin('customers as c', 'c.id', 'l.customer_id')
+      .leftJoin('suppliers as s', 's.id', 'l.supplier_id')
+      .selectAll('l')
+      .select(['c.name as customer_name', 's.name as supplier_name'])
+      .where('l.company_id', '=', companyId)
+      .orderBy('l.document_date', 'desc')
+      .orderBy('l.number', 'desc')
+      .limit(500);
+    if (f.type) q = q.where('l.document_type', '=', f.type as LegacyDocumentType);
+    if (f.customerId) q = q.where('l.customer_id', '=', f.customerId);
+    if (f.supplierId) q = q.where('l.supplier_id', '=', f.supplierId);
+    if (f.search) {
+      const like = likePattern(f.search);
+      q = q.where((eb) =>
+        eb.or([
+          eb('l.number', 'ilike', like),
+          eb('l.party_name', 'ilike', like),
+          eb('l.project_ref', 'ilike', like),
+        ]),
+      );
+    }
+    return q.execute();
+  }
+}

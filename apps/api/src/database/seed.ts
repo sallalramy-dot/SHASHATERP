@@ -325,6 +325,8 @@ export const SYSTEM_ROLES: {
     description:
       'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
     permissions: [
+      'migration.read',
+      'migration.review',
       'hr.salary.read',
       'finance.expenses.manage',
       'maintenance.read',

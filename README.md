@@ -240,6 +240,15 @@ version; requests already waiting keep the rule they started with. Only users
 with the `approvals.policies.manage` permission can change rules, and every
 change is in the audit log.
 
+## Bringing in records from before the ERP
+
+Run `tools/migration/extract.py` on a copy of the old OneDrive folders to get
+a batch file, upload it under **Administration › Data migration**, review the
+records (flagged ones need a note) and load the approved ones. Customers and
+suppliers are matched or created; old quotations, POs and invoices go into a
+read-only **Legacy archive** linked to each file. See
+[docs/data-migration.md](docs/data-migration.md).
+
 ## Tests
 
 ```bash
