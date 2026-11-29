@@ -105,7 +105,7 @@ Sign in by email, no password:
 | `finance@shashat.local`     | finance manager: ledger, settings, VAT; approves journals, payments, credit notes   |
 | `accountant@shashat.local`  | accountant: invoices, bills, payments, journals, bank reconciliation, assets        |
 | `pm@shashat.local`          | project manager: projects, WBS, budgets, milestones and project costs               |
-| `auditor@shashat.local`     | auditor: reads everything (not employees' personal data); changes nothing           |
+| `auditor@shashat.local`     | auditor: reads everything incl. ledger and audit trail (not personal data)          |
 | `hr@shashat.local`          | HR manager: employees, salaries, leave, HR rules; approves long leave               |
 | `hrofficer@shashat.local`   | HR officer: employee records, attendance, prepares payroll (cannot change salaries) |
 | `maintenance@shashat.local` | maintenance manager: equipment, plans, work orders, calibration                     |
