@@ -89,23 +89,29 @@ Then open:
 
 Sign in by email, no password:
 
-| Account                     | Use it to                                                                         |
-| --------------------------- | --------------------------------------------------------------------------------- |
-| `admin@shashat.local`       | configure everything, including approval rules                                    |
-| `sales@shashat.local`       | sales engineer: CRM and quotations, **without** cost or margin                    |
-| `estimator@shashat.local`   | estimator: quotations including costs, margins and costing sheets                 |
-| `engineer@shashat.local`    | products and bills of material                                                    |
-| `manager@shashat.local`     | first approval level                                                              |
-| `ops@shashat.local`         | Operations Director level; also releases bills of material                        |
-| `ceo@shashat.local`         | CEO level                                                                         |
-| `procurement@shashat.local` | procurement manager: suppliers, RFQs, POs; approves the buyer's requisitions      |
-| `buyer@shashat.local`       | buyer: requisitions, RFQs and purchase orders                                     |
-| `warehouse@shashat.local`   | warehouse manager: locations, stock value, approves the storekeeper's adjustments |
-| `stores@shashat.local`      | storekeeper: receiving, inspection, moves, counts (no stock values)               |
-| `finance@shashat.local`     | finance manager: ledger, settings, VAT; approves journals, payments, credit notes |
-| `accountant@shashat.local`  | accountant: invoices, bills, payments, journals, bank reconciliation, assets      |
-| `pm@shashat.local`          | project manager: projects, WBS, budgets, milestones and project costs             |
-| `auditor@shashat.local`     | auditor: reads everything, including the ledger and audit trail; changes nothing  |
+| Account                     | Use it to                                                                           |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `admin@shashat.local`       | configure everything, including approval rules                                      |
+| `sales@shashat.local`       | sales engineer: CRM and quotations, **without** cost or margin                      |
+| `estimator@shashat.local`   | estimator: quotations including costs, margins and costing sheets                   |
+| `engineer@shashat.local`    | products and bills of material                                                      |
+| `manager@shashat.local`     | first approval level                                                                |
+| `ops@shashat.local`         | Operations Director level; also releases bills of material                          |
+| `ceo@shashat.local`         | CEO level                                                                           |
+| `procurement@shashat.local` | procurement manager: suppliers, RFQs, POs; approves the buyer's requisitions        |
+| `buyer@shashat.local`       | buyer: requisitions, RFQs and purchase orders                                       |
+| `warehouse@shashat.local`   | warehouse manager: locations, stock value, approves the storekeeper's adjustments   |
+| `stores@shashat.local`      | storekeeper: receiving, inspection, moves, counts (no stock values)                 |
+| `finance@shashat.local`     | finance manager: ledger, settings, VAT; approves journals, payments, credit notes   |
+| `accountant@shashat.local`  | accountant: invoices, bills, payments, journals, bank reconciliation, assets        |
+| `pm@shashat.local`          | project manager: projects, WBS, budgets, milestones and project costs               |
+| `auditor@shashat.local`     | auditor: reads everything (not employees' personal data); changes nothing           |
+| `hr@shashat.local`          | HR manager: employees, salaries, leave, HR rules; approves long leave               |
+| `hrofficer@shashat.local`   | HR officer: employee records, attendance, prepares payroll (cannot change salaries) |
+| `maintenance@shashat.local` | maintenance manager: equipment, plans, work orders, calibration                     |
+| `technician@shashat.local`  | maintenance technician: own work orders, hours and spare parts                      |
+| `service@shashat.local`     | service manager: tickets, installed base, warranty, RMA approval, service invoices  |
+| `serviceeng@shashat.local`  | service engineer: tickets, visits and repairs                                       |
 
 The demo data includes quotation **SHA-QT-25-571**, rebuilt from the QT-571
 costing sheet (customer and contact anonymised): two options, the hidden spare
