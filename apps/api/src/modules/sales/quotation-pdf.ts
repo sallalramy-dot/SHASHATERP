@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { drawLogo } from '../../common/brand';
 
 /**
  * Quotation PDF, laid out like SHASHAT's current quote (QT-571 "QT-25-502"
@@ -186,11 +187,12 @@ function renderOption(
   const c = data.company;
 
   // Company block
+  const below = drawLogo(doc, left, 34);
   doc
     .fillColor(NAVY)
     .font('Helvetica-Bold')
-    .fontSize(14)
-    .text(c.legal_name, left, 40, {
+    .fontSize(11)
+    .text(c.legal_name, left, below, {
       width: width * 0.62,
     });
   const contact = [

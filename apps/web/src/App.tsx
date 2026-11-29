@@ -708,14 +708,22 @@ export function App() {
   return (
     <div className={`shell${rail ? ' rail' : ''}${navOpen ? ' open' : ''}`}>
       <aside className="sidenav">
-        <a className="brandmark" href="#/home">
-          <span className="logo" aria-hidden="true">
-            {lang === 'ar' ? 'ش' : 'S'}
-          </span>
-          <span>
-            <b>{lang === 'ar' ? 'شاشات' : 'SHASHAT'}</b>
-            <small>{t('Enterprise platform')}</small>
-          </span>
+        <a className="brandmark" href="#/home" aria-label={`SHASHAT ${t('Home')}`}>
+          <img
+            className="wordmark"
+            src="/brand/shashat-logo-white.png"
+            alt="SHASHAT, Illuminating the future"
+            width="190"
+            height="50"
+          />
+          <img
+            className="mark"
+            src="/brand/shashat-mark-white.png"
+            alt="SHASHAT"
+            width="40"
+            height="40"
+          />
+          <span className="product">{t('Enterprise platform')}</span>
         </a>
         {me.companies.length > 1 && (
           <label className="company">
@@ -897,12 +905,20 @@ function SignIn({
 function Brand() {
   return (
     <div className="brandmark">
-      <span className="logo" aria-hidden="true">
-        S
-      </span>
-      <span>
-        <b>SHASHAT ERP</b>
-      </span>
+      <img
+        className="on-light"
+        src="/brand/shashat-logo-dark.png"
+        alt="SHASHAT, Illuminating the future"
+        width="220"
+        height="57"
+      />
+      <img
+        className="on-dark"
+        src="/brand/shashat-logo-white.png"
+        alt="SHASHAT, Illuminating the future"
+        width="220"
+        height="57"
+      />
     </div>
   );
 }
