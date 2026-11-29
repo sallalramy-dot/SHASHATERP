@@ -93,6 +93,39 @@ export const PERMISSIONS = {
   'finance.vat.manage': 'Prepare and file VAT returns',
   'finance.settings.manage':
     'Chart of accounts, account mappings, tax codes, fiscal periods and finance settings',
+
+  // HR (Phase 5). Personal data and salary are separate permissions (PDPL,
+  // payroll confidentiality); reading them is logged.
+  'hr.self': 'Self-service: own HR record, leave, overtime and expense claims',
+  'hr.employees.read': 'Employee directory: names, departments, job titles, managers',
+  'hr.employees.manage': 'Hire, edit and exit employees; personal documents and training',
+  'hr.personal.read':
+    'See personal data: date of birth, ID and passport numbers, address, bank details',
+  'hr.salary.read': 'See salaries, payroll lines and accrual values',
+  'hr.salary.manage': 'Change salaries and bank details',
+  'hr.leave.manage': 'Record leave, attendance and overtime for others; adjust leave balances',
+  'hr.payroll.manage': 'Prepare payroll runs, import provider results, export WPS files',
+  'hr.settings.manage': 'HR settings: leave types, grades, public holidays, WPS details',
+  'finance.expenses.manage': 'Post approved expense claims to the ledger',
+
+  // Maintenance (Phase 5)
+  'maintenance.read': 'View equipment, maintenance plans, work orders and calibration',
+  'maintenance.request': 'Report a breakdown or maintenance need',
+  'maintenance.manage':
+    'Equipment register, maintenance and calibration plans, work order planning',
+  'maintenance.work': 'Carry out work orders: checklist, labour, parts, completion',
+  'maintenance.calibration.manage': 'Record calibration results and certificates',
+
+  // Service (Phase 5)
+  'service.read': 'View installed base, service tickets, visits and RMAs',
+  'service.manage': 'Log and work service tickets and visits; maintain the installed base',
+  'service.rma.manage': 'Raise and process RMAs and repairs',
+  'service.settings.manage': 'Warranty policies and service levels (SLAs)',
+
+  // Governance (Phase 5)
+  'governance.read': 'Segregation-of-duties report, control report, access reviews and job runs',
+  'governance.manage': 'Edit segregation-of-duties rules, start access reviews, run data retention',
+  'governance.sod.override': 'Grant a role despite a blocking conflict, recording an exception',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

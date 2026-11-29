@@ -20,6 +20,10 @@ import { InventoryModule } from './modules/inventory/inventory.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { FinanceModule } from './modules/finance/finance.module';
+import { HrModule } from './modules/hr/hr.module';
+import { MaintenanceModule } from './modules/maintenance/maintenance.module';
+import { ServiceModule } from './modules/service/service.module';
+import { GovernanceModule } from './modules/governance/governance.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -48,6 +52,10 @@ import { FinanceModule } from './modules/finance/finance.module';
     InventoryModule,
     ProjectsModule,
     FinanceModule,
+    HrModule,
+    MaintenanceModule,
+    ServiceModule,
+    GovernanceModule,
   ],
   controllers: [HealthController],
 })

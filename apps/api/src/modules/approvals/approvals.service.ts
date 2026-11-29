@@ -30,6 +30,19 @@ export interface SubmitInput {
   currency?: string | null;
   /** Fields whose change must trigger re-approval. */
   materialFields: Record<string, unknown>;
+  /**
+   * Who fills "line manager" steps when the document is about someone else
+   * (an HR officer submitting an employee's leave). Defaults to the
+   * initiator's manager.
+   */
+  lineManagerUserId?: string | null;
+  /**
+   * People who may not approve this request because they have a stake in it
+   * (the employee whose leave it is, whoever changed bank details in a
+   * payroll run). Treated like the initiator.
+   */
+  conflictedUserIds?: string[];
+  conflictNote?: string | null;
 }
 
 export interface ApprovalCheck {
@@ -191,25 +204,35 @@ export class ApprovalsService {
       .select(['id', 'manager_id'])
       .where('id', '=', initiatorId)
       .executeTakeFirstOrThrow();
+    const conflicted = [
+      ...new Set((input.conflictedUserIds ?? []).filter((u) => u !== initiatorId)),
+    ];
+    const excluded = new Set([initiatorId, ...conflicted]);
+    const lineManager =
+      input.lineManagerUserId !== undefined ? input.lineManagerUserId : initiator.manager_id;
     const resolved = [];
     for (const s of steps) {
       let approverUserId: string | null = null;
       if (s.approver_kind === 'line_manager') {
-        if (!initiator.manager_id) {
+        if (!lineManager) {
           throw new UnprocessableEntityException(
-            `Step "${s.name}" needs your line manager, but none is set on your user`,
+            input.lineManagerUserId !== undefined
+              ? `Step "${s.name}" needs a line manager, but none is set for the person this document is about`
+              : `Step "${s.name}" needs your line manager, but none is set on your user`,
           );
         }
-        approverUserId = initiator.manager_id;
+        approverUserId = lineManager;
       } else if (s.approver_kind === 'user') {
         approverUserId = s.approver_user_id;
       }
       const candidates = approverUserId
         ? [approverUserId]
         : await this.authz.usersWithRole(s.approver_role_id!, companyId);
-      if (!candidates.some((u) => u !== initiatorId)) {
+      if (!candidates.some((u) => !excluded.has(u))) {
         throw new UnprocessableEntityException(
-          `Step "${s.name}" has no approver other than you. Ask an administrator to assign the role or update the policy.`,
+          excluded.size > 1
+            ? `Step "${s.name}" has no approver who is independent of this document. Ask an administrator to assign the role or update the policy.`
+            : `Step "${s.name}" has no approver other than you. Ask an administrator to assign the role or update the policy.`,
         );
       }
       resolved.push({ ...s, approverUserId });
@@ -253,6 +276,8 @@ export class ApprovalsService {
         currency: input.currency ?? null,
         title: input.title,
         initiator_id: initiatorId,
+        conflicted_user_ids: conflicted,
+        conflict_note: input.conflictNote ?? null,
         status: autoApproved ? 'approved' : 'pending',
         completed_at: autoApproved ? new Date() : null,
       })
@@ -271,6 +296,9 @@ export class ApprovalsService {
             approver_role_id: s.approver_role_id,
             approver_user_id: s.approverUserId,
             status: i === 0 ? ('pending' as const) : ('waiting' as const),
+            due_hours: s.due_hours,
+            activated_at: i === 0 ? new Date() : null,
+            due_at: i === 0 && s.due_hours ? new Date(Date.now() + s.due_hours * 3_600_000) : null,
           })),
         )
         .execute();
@@ -358,7 +386,11 @@ export class ApprovalsService {
         if (next) {
           await trx
             .updateTable('approval_request_steps')
-            .set({ status: 'pending' })
+            .set({
+              status: 'pending',
+              activated_at: now,
+              due_at: next.due_hours ? new Date(now.getTime() + next.due_hours * 3_600_000) : null,
+            })
             .where('id', '=', next.id)
             .execute();
         } else {
@@ -719,7 +751,10 @@ export class ApprovalsService {
   private async eligibility(
     executor: Kysely<DB>,
     userId: string,
-    request: Pick<ApprovalRequest, 'id' | 'company_id' | 'initiator_id' | 'policy_id'>,
+    request: Pick<
+      ApprovalRequest,
+      'id' | 'company_id' | 'initiator_id' | 'policy_id' | 'conflicted_user_ids'
+    >,
     step: Pick<
       ApprovalRequestStep,
       'id' | 'approver_kind' | 'approver_role_id' | 'approver_user_id'
@@ -727,6 +762,14 @@ export class ApprovalsService {
   ): Promise<{ allowed: true; onBehalfOf: string | null } | { allowed: false; reason: string }> {
     if (userId === request.initiator_id) {
       return { allowed: false, reason: 'You cannot approve a request you submitted' };
+    }
+    const conflicted = new Set(request.conflicted_user_ids ?? []);
+    if (conflicted.has(userId)) {
+      return {
+        allowed: false,
+        reason:
+          'You have a stake in this document (segregation of duties), so you cannot approve it',
+      };
     }
     const policy = await executor
       .selectFrom('approval_policies')
@@ -753,7 +796,7 @@ export class ApprovalsService {
     if (await isApprover(userId)) return { allowed: true, onBehalfOf: null };
 
     for (const delegator of await this.activeDelegators(executor, userId, request.company_id)) {
-      if (delegator === request.initiator_id) continue;
+      if (delegator === request.initiator_id || conflicted.has(delegator)) continue;
       if (await isApprover(delegator)) {
         if (policy.distinct_approvers) {
           const earlier = await executor

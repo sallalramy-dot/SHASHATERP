@@ -70,6 +70,8 @@ export interface StockPostingMove {
   projectReference?: string | null;
   salesOrderId?: string | null;
   reason?: string | null;
+  /** Issues: the expense account instead of cost of sales (spares for maintenance, warranty). */
+  expenseKey?: MappingKey | null;
 }
 
 export interface PostedJournal {
@@ -117,13 +119,15 @@ export class PostingService {
    */
   async ensureSetup(executor: Kysely<DB>, companyId: string) {
     if (this.readyCompanies.has(companyId)) return;
+    // Installed when every mapping key exists; a company set up by an
+    // earlier version gets the accounts and mappings added since.
     const has = await executor
       .selectFrom('account_mappings')
-      .select('key')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('company_id', '=', companyId)
-      .where('key', '=', 'receivable')
-      .executeTakeFirst();
-    if (has) {
+      .where('key', 'in', Object.keys(MAPPING_KEYS))
+      .executeTakeFirstOrThrow();
+    if (Number(has.n) === Object.keys(MAPPING_KEYS).length) {
       this.readyCompanies.add(companyId);
       return;
     }
@@ -634,7 +638,7 @@ export class PostingService {
         } else if (m.moveType === 'issue' && outbound) {
           const projectId = await this.projectFor(trx, companyId, m);
           lines.push({
-            account: { key: projectId ? 'project_materials' : 'cogs' },
+            account: { key: m.expenseKey ?? (projectId ? 'project_materials' : 'cogs') },
             debit: value,
             description: label,
             projectId,

@@ -158,6 +158,7 @@ export interface ApprovalPolicyStepsTable {
   approver_role_id: string | null;
   approver_user_id: string | null;
   min_amount: NumericNullable;
+  due_hours: number | null;
 }
 
 export interface ApprovalRequestsTable {
@@ -176,6 +177,8 @@ export interface ApprovalRequestsTable {
   status: Generated<'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled' | 'superseded'>;
   initiator_id: string;
   submitted_at: Timestamp;
+  conflicted_user_ids: ColumnType<string[], string[] | undefined, string[]>;
+  conflict_note: string | null;
   completed_at: TimestampNullable;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -193,6 +196,11 @@ export interface ApprovalRequestStepsTable {
   acted_by: string | null;
   acted_on_behalf_of: string | null;
   acted_at: TimestampNullable;
+  due_hours: number | null;
+  due_at: TimestampNullable;
+  reminded_at: TimestampNullable;
+  escalated_at: TimestampNullable;
+  activated_at: TimestampNullable;
   comment: string | null;
 }
 
@@ -1556,6 +1564,836 @@ export interface VatReturnsTable {
   updated_at: Timestamp;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5: HR
+// ---------------------------------------------------------------------------
+
+type Smallints = ColumnType<number[], number[] | undefined, number[]>;
+
+export interface HrSettingsTable {
+  company_id: string;
+  weekend_days: Smallints;
+  hours_per_day: NumericDefault;
+  daily_rate_divisor: NumericDefault;
+  ot_rate_normal: NumericDefault;
+  ot_rate_night: NumericDefault;
+  ot_rate_rest_day: NumericDefault;
+  annual_leave_basis: Generated<'calendar' | 'working'>;
+  max_carry_forward_days: NumericDefault;
+  probation_months: Generated<number>;
+  payroll_mode: Generated<'provider' | 'in_house'>;
+  provider_tolerance: NumericDefault;
+  leave_accrual_basis: Generated<'basic' | 'gross'>;
+  salary_change_alert_pct: NumericDefault;
+  wps_employer_id: string | null;
+  wps_bank_routing: string | null;
+  wps_employer_reference: string | null;
+  document_alert_days: Generated<number>;
+  retention_years_after_exit: Generated<number>;
+  updated_at: Timestamp;
+}
+
+export interface HrGradesTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  min_salary: NumericNullable;
+  max_salary: NumericNullable;
+  is_active: Generated<boolean>;
+}
+
+export interface PublicHolidaysTable {
+  id: Generated<string>;
+  company_id: string;
+  holiday: string;
+  name: string;
+}
+
+export interface PayTier {
+  days: number;
+  pct: number;
+}
+
+export interface LeaveTypesTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  accrual: 'statutory_annual' | 'yearly' | 'none';
+  days_per_year: NumericDefault;
+  pay_tiers: Json<PayTier[]>;
+  day_basis: Generated<'calendar' | 'working'>;
+  requires_document: Generated<boolean>;
+  unpaid_in_probation: Generated<boolean>;
+  gender: 'female' | 'male' | null;
+  is_active: Generated<boolean>;
+}
+
+export type EmployeeStatus = 'onboarding' | 'active' | 'on_notice' | 'terminated';
+export type ExitReason =
+  'resignation' | 'termination' | 'end_of_contract' | 'retirement' | 'death' | 'other';
+export type PaymentMethodHr = 'wps_bank' | 'wps_exchange' | 'cash' | 'non_wps';
+
+export interface EmployeesTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_no: string;
+  user_id: string | null;
+  first_name: string;
+  last_name: string;
+  full_name_ar: string | null;
+  work_email: string | null;
+  personal_email: string | null;
+  phone: string | null;
+  nationality: string | null;
+  gender: 'female' | 'male' | null;
+  date_of_birth: DateNullable;
+  marital_status: string | null;
+  home_address: string | null;
+  emergency_contact: string | null;
+  department_id: string | null;
+  site_id: string | null;
+  job_title: string | null;
+  grade_id: string | null;
+  manager_id: string | null;
+  join_date: string;
+  probation_end: DateNullable;
+  contract_type: Generated<'limited' | 'unlimited' | 'part_time' | 'temporary'>;
+  contract_end: DateNullable;
+  status: Generated<EmployeeStatus>;
+  exit_reason: ExitReason | null;
+  last_working_day: DateNullable;
+  basic_salary: NumericDefault;
+  housing_allowance: NumericDefault;
+  transport_allowance: NumericDefault;
+  other_allowance: NumericDefault;
+  payment_method: Generated<PaymentMethodHr>;
+  bank_name: string | null;
+  iban: string | null;
+  wps_routing_code: string | null;
+  mol_person_id: string | null;
+  work_permit_no: string | null;
+  cost_project_id: string | null;
+  notes: string | null;
+  anonymised_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface EmployeeSalaryHistoryTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  effective_date: string;
+  basic_salary: Numeric;
+  housing_allowance: Numeric;
+  transport_allowance: Numeric;
+  other_allowance: Numeric;
+  reason: string | null;
+  changed_by: string | null;
+  created_at: Timestamp;
+}
+
+export type EmployeeDocType =
+  | 'passport'
+  | 'visa'
+  | 'emirates_id'
+  | 'labour_card'
+  | 'work_permit'
+  | 'medical_insurance'
+  | 'driving_licence'
+  | 'contract'
+  | 'certificate'
+  | 'other';
+
+export interface EmployeeDocumentsTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  doc_type: EmployeeDocType;
+  number: string | null;
+  issue_date: DateNullable;
+  expiry_date: DateNullable;
+  issuing_country: string | null;
+  document_id: string | null;
+  notes: string | null;
+  alerted_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type AttendanceStatus = 'present' | 'absent' | 'late' | 'leave' | 'holiday' | 'weekend';
+
+export interface AttendanceRecordsTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  work_date: string;
+  check_in: TimestampNullable;
+  check_out: TimestampNullable;
+  hours_worked: NumericDefault;
+  status: Generated<AttendanceStatus>;
+  source: Generated<'manual' | 'device' | 'import'>;
+  notes: string | null;
+  updated_by: string | null;
+  updated_at: Timestamp;
+}
+
+export type HrRequestStatus = 'draft' | 'pending_approval' | 'approved' | 'rejected' | 'cancelled';
+
+export interface LeaveRequestsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  employee_id: string;
+  leave_type_id: string;
+  start_date: string;
+  end_date: string;
+  half_day: Generated<boolean>;
+  days: Numeric;
+  reason: string | null;
+  status: Generated<HrRequestStatus>;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  document_id: string | null;
+  cancel_reason: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface LeaveAdjustmentsTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  leave_type_id: string;
+  days: Numeric;
+  kind: 'opening' | 'adjustment' | 'carry_forward_expiry' | 'encashment';
+  effective_date: string;
+  reason: string;
+  payroll_run_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface OvertimeRequestsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  employee_id: string;
+  work_date: string;
+  hours: Numeric;
+  kind: Generated<'normal' | 'night' | 'rest_day'>;
+  reason: string | null;
+  project_id: string | null;
+  status: Generated<HrRequestStatus>;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  payroll_run_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type ExpenseClaimStatus =
+  'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'paid' | 'cancelled';
+export type ExpenseCategory =
+  | 'travel'
+  | 'accommodation'
+  | 'meals'
+  | 'fuel'
+  | 'telecom'
+  | 'office'
+  | 'training'
+  | 'visa_fees'
+  | 'site_expenses'
+  | 'other';
+
+export interface ExpenseClaimsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  employee_id: string;
+  claim_date: DateCol;
+  title: string;
+  status: Generated<ExpenseClaimStatus>;
+  total: NumericDefault;
+  vat_total: NumericDefault;
+  pay_via: Generated<'payroll' | 'finance'>;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  journal_id: string | null;
+  payroll_run_id: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ExpenseClaimLinesTable {
+  id: Generated<string>;
+  claim_id: string;
+  line_no: number;
+  expense_date: string;
+  category: ExpenseCategory;
+  description: string;
+  amount: Numeric;
+  vat_amount: NumericDefault;
+  account_id: string | null;
+  project_id: string | null;
+  receipt_document_id: string | null;
+}
+
+export type PayrollAdjustmentCode =
+  | 'bonus'
+  | 'commission'
+  | 'arrears'
+  | 'allowance'
+  | 'notice_pay'
+  | 'advance_recovery'
+  | 'loan_recovery'
+  | 'fine'
+  | 'other';
+
+export interface PayrollAdjustmentsTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  period_year: number;
+  period_month: number;
+  kind: 'earning' | 'deduction';
+  code: PayrollAdjustmentCode;
+  description: string;
+  amount: Numeric;
+  payroll_run_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+export type PayrollStatus =
+  'draft' | 'pending_approval' | 'approved' | 'posted' | 'paid' | 'cancelled';
+
+export interface PayrollException {
+  code: string;
+  employee_id?: string;
+  employee_no?: string;
+  message: string;
+}
+
+export interface PayrollRunsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  period_year: number;
+  period_month: number;
+  period_start: string;
+  period_end: string;
+  status: Generated<PayrollStatus>;
+  employee_count: Generated<number>;
+  gross_total: NumericDefault;
+  deductions_total: NumericDefault;
+  net_total: NumericDefault;
+  gratuity_accrual: NumericDefault;
+  leave_accrual: NumericDefault;
+  calculated_at: TimestampNullable;
+  provider_imported_at: TimestampNullable;
+  exceptions: Json<PayrollException[]>;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  journal_id: string | null;
+  payment_journal_id: string | null;
+  payment_date: DateNullable;
+  sif_document_id: string | null;
+  posted_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface PayrollLinesTable {
+  id: Generated<string>;
+  run_id: string;
+  employee_id: string;
+  days_in_period: number;
+  days_paid: Numeric;
+  unpaid_days: NumericDefault;
+  leave_days: NumericDefault;
+  basic: NumericDefault;
+  housing: NumericDefault;
+  transport: NumericDefault;
+  other_allowance: NumericDefault;
+  overtime_hours: NumericDefault;
+  overtime_amount: NumericDefault;
+  other_earnings: NumericDefault;
+  reimbursements: NumericDefault;
+  gratuity_paid: NumericDefault;
+  leave_encashment: NumericDefault;
+  leave_deduction: NumericDefault;
+  other_deductions: NumericDefault;
+  advance_recovery: NumericDefault;
+  gross: NumericDefault;
+  total_deductions: NumericDefault;
+  net: NumericDefault;
+  fixed_component: NumericDefault;
+  variable_component: NumericDefault;
+  gratuity_liability: NumericDefault;
+  leave_balance_days: NumericDefault;
+  leave_liability: NumericDefault;
+  provider_gross: NumericNullable;
+  provider_net: NumericNullable;
+  variance: NumericNullable;
+  variance_note: string | null;
+  payment_method: string;
+  iban: string | null;
+  wps_routing_code: string | null;
+  mol_person_id: string | null;
+  is_final_settlement: Generated<boolean>;
+  details: Json<Record<string, unknown>>;
+}
+
+export interface TrainingRecordsTable {
+  id: Generated<string>;
+  company_id: string;
+  employee_id: string;
+  course: string;
+  provider: string | null;
+  start_date: string;
+  end_date: DateNullable;
+  hours: NumericNullable;
+  result: string | null;
+  expiry_date: DateNullable;
+  cost: NumericNullable;
+  certificate_document_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: maintenance
+// ---------------------------------------------------------------------------
+
+export type EquipmentStatus = 'active' | 'down' | 'out_of_calibration' | 'retired';
+export type Priority = 'low' | 'normal' | 'high' | 'urgent';
+export type WorkOrderKind = 'preventive' | 'corrective' | 'calibration' | 'inspection';
+export type WorkOrderStatus =
+  'open' | 'in_progress' | 'on_hold' | 'completed' | 'closed' | 'cancelled';
+
+export interface ChecklistItem {
+  item: string;
+  done?: boolean;
+  note?: string | null;
+}
+
+export interface EquipmentTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  category: 'machine' | 'tool' | 'instrument' | 'vehicle' | 'facility' | 'it' | 'other';
+  site_id: string | null;
+  location: string | null;
+  fixed_asset_id: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  serial_no: string | null;
+  criticality: Generated<'A' | 'B' | 'C'>;
+  status: Generated<EquipmentStatus>;
+  requires_calibration: Generated<boolean>;
+  calibration_due: DateNullable;
+  last_calibrated: DateNullable;
+  meter_unit: string | null;
+  meter_reading: NumericNullable;
+  commissioned_on: DateNullable;
+  mes_resource_id: string | null;
+  notes: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface MaintenancePlansTable {
+  id: Generated<string>;
+  company_id: string;
+  equipment_id: string;
+  title: string;
+  kind: 'preventive' | 'calibration' | 'inspection';
+  interval_days: number | null;
+  interval_meter: NumericNullable;
+  schedule_basis: Generated<'fixed' | 'floating'>;
+  next_due: DateNullable;
+  next_due_meter: NumericNullable;
+  lead_days: Generated<number>;
+  checklist: Json<string[]>;
+  assigned_to: string | null;
+  estimated_hours: NumericNullable;
+  tolerance: string | null;
+  reference_standard: string | null;
+  external_provider: string | null;
+  last_done: DateNullable;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface MaintenanceRequestsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  equipment_id: string;
+  description: string;
+  priority: Generated<Priority>;
+  machine_down: Generated<boolean>;
+  status: Generated<'open' | 'converted' | 'rejected'>;
+  work_order_id: string | null;
+  reject_reason: string | null;
+  reported_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface WorkOrdersTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  equipment_id: string;
+  plan_id: string | null;
+  request_id: string | null;
+  kind: WorkOrderKind;
+  priority: Generated<Priority>;
+  status: Generated<WorkOrderStatus>;
+  title: string;
+  description: string | null;
+  assigned_to: string | null;
+  due_date: DateNullable;
+  started_at: TimestampNullable;
+  completed_at: TimestampNullable;
+  downtime_start: TimestampNullable;
+  downtime_end: TimestampNullable;
+  downtime_hours: NumericDefault;
+  failure_code: string | null;
+  cause: string | null;
+  remedy: string | null;
+  checklist: Json<ChecklistItem[]>;
+  completion_notes: string | null;
+  meter_reading: NumericNullable;
+  labour_hours: NumericDefault;
+  labour_cost: NumericDefault;
+  parts_cost: NumericDefault;
+  closed_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface WorkOrderLabourTable {
+  id: Generated<string>;
+  work_order_id: string;
+  user_id: string | null;
+  work_date: string;
+  hours: Numeric;
+  rate: NumericDefault;
+  cost: NumericDefault;
+  notes: string | null;
+  created_at: Timestamp;
+}
+
+export interface PartsConsumptionTable {
+  id: Generated<string>;
+  company_id: string;
+  source_type: 'work_order' | 'service_ticket' | 'rma';
+  source_id: string;
+  product_id: string;
+  location_id: string;
+  lot_id: string | null;
+  serial_id: string | null;
+  quantity: Numeric;
+  unit_cost: Numeric;
+  value: Numeric;
+  chargeable: Generated<boolean>;
+  stock_move_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface CalibrationRecordsTable {
+  id: Generated<string>;
+  company_id: string;
+  equipment_id: string;
+  work_order_id: string | null;
+  calibrated_on: string;
+  valid_until: DateNullable;
+  result: 'pass' | 'adjusted' | 'fail';
+  certificate_no: string | null;
+  performed_by: string | null;
+  reference_standard: string | null;
+  as_found: string | null;
+  as_left: string | null;
+  document_id: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: service
+// ---------------------------------------------------------------------------
+
+export type TicketPriority = 'P1' | 'P2' | 'P3' | 'P4';
+export type SlaTargets = Partial<Record<TicketPriority, { response: number; resolution: number }>>;
+export type Coverage = 'warranty' | 'extended_warranty' | 'chargeable' | 'goodwill';
+export type TicketStatus =
+  | 'new'
+  | 'assigned'
+  | 'in_progress'
+  | 'waiting_customer'
+  | 'waiting_parts'
+  | 'resolved'
+  | 'closed'
+  | 'cancelled';
+export type RmaStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'received'
+  | 'in_repair'
+  | 'completed'
+  | 'closed'
+  | 'cancelled';
+
+export interface ServiceSlasTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  targets: Json<SlaTargets>;
+  working_days_only: Generated<boolean>;
+  is_active: Generated<boolean>;
+}
+
+export interface WarrantyPoliciesTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  months: number;
+  covers_parts: Generated<boolean>;
+  covers_labour: Generated<boolean>;
+  covers_onsite: Generated<boolean>;
+  sla_id: string | null;
+  is_default: Generated<boolean>;
+  is_active: Generated<boolean>;
+}
+
+export interface InstalledAssetsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  customer_id: string;
+  product_id: string;
+  serial_id: string | null;
+  serial_no: string | null;
+  quantity: NumericDefault;
+  sales_order_id: string | null;
+  project_id: string | null;
+  site_name: string | null;
+  site_address: string | null;
+  installed_on: DateNullable;
+  warranty_policy_id: string | null;
+  warranty_start: DateNullable;
+  warranty_end: DateNullable;
+  extended_warranty_end: DateNullable;
+  sla_id: string | null;
+  status: Generated<'active' | 'under_repair' | 'replaced' | 'decommissioned'>;
+  replaced_by_id: string | null;
+  notes: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ServiceTicketsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  customer_id: string;
+  installed_asset_id: string | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+  contact_email: string | null;
+  channel: Generated<'phone' | 'email' | 'portal' | 'site' | 'whatsapp' | 'other'>;
+  category: Generated<
+    'fault' | 'installation' | 'maintenance' | 'training' | 'inquiry' | 'complaint'
+  >;
+  priority: Generated<TicketPriority>;
+  subject: string;
+  description: string | null;
+  status: Generated<TicketStatus>;
+  coverage: Coverage;
+  sla_id: string | null;
+  response_due: TimestampNullable;
+  resolution_due: TimestampNullable;
+  first_response_at: TimestampNullable;
+  resolved_at: TimestampNullable;
+  closed_at: TimestampNullable;
+  response_breached: Generated<boolean>;
+  resolution_breached: Generated<boolean>;
+  assigned_to: string | null;
+  resolution: string | null;
+  root_cause: string | null;
+  invoice_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ServiceTicketNotesTable {
+  id: Generated<string>;
+  ticket_id: string;
+  author_id: string | null;
+  body: string;
+  customer_visible: Generated<boolean>;
+  created_at: Timestamp;
+}
+
+export interface ServiceVisitsTable {
+  id: Generated<string>;
+  company_id: string;
+  ticket_id: string;
+  engineer_id: string | null;
+  scheduled_start: Date | string;
+  scheduled_end: TimestampNullable;
+  check_in: TimestampNullable;
+  check_out: TimestampNullable;
+  labour_hours: NumericDefault;
+  work_done: string | null;
+  customer_signoff: string | null;
+  status: Generated<'scheduled' | 'completed' | 'cancelled'>;
+  created_at: Timestamp;
+}
+
+export interface RmasTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  ticket_id: string | null;
+  customer_id: string;
+  installed_asset_id: string | null;
+  product_id: string;
+  serial_no: string | null;
+  quantity: NumericDefault;
+  reason: string;
+  coverage: Coverage;
+  resolution: 'repair' | 'replace' | 'credit' | 'reject';
+  estimated_value: NumericDefault;
+  status: Generated<RmaStatus>;
+  outcome:
+    | 'repaired'
+    | 'replaced'
+    | 'credited'
+    | 'no_fault_found'
+    | 'beyond_repair'
+    | 'returned_unrepaired'
+    | null;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  received_on: DateNullable;
+  received_condition: string | null;
+  custody_location: string | null;
+  supplier_id: string | null;
+  supplier_rma_ref: string | null;
+  replacement_serial_id: string | null;
+  replacement_asset_id: string | null;
+  credit_note_id: string | null;
+  shipped_back_on: DateNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface RepairRecordsTable {
+  id: Generated<string>;
+  company_id: string;
+  rma_id: string;
+  technician_id: string | null;
+  diagnosis: string;
+  work_performed: string | null;
+  labour_hours: NumericDefault;
+  result: 'repaired' | 'no_fault_found' | 'beyond_repair';
+  test_passed: boolean | null;
+  completed_on: string;
+  created_at: Timestamp;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5: governance
+// ---------------------------------------------------------------------------
+
+export interface SodRulesTable {
+  id: Generated<string>;
+  code: string;
+  name: string;
+  risk: string;
+  permissions_a: string[];
+  permissions_b: string[];
+  severity: Generated<'block' | 'warn'>;
+  is_active: Generated<boolean>;
+  updated_by: string | null;
+  updated_at: Timestamp;
+}
+
+export interface SodExceptionsTable {
+  id: Generated<string>;
+  company_id: string;
+  user_id: string;
+  rule_id: string;
+  reason: string;
+  compensating_control: string;
+  expires_on: string;
+  approved_by: string;
+  revoked_at: TimestampNullable;
+  revoked_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface AccessReviewsTable {
+  id: Generated<string>;
+  company_id: string;
+  title: string;
+  status: Generated<'open' | 'completed' | 'cancelled'>;
+  due_date: string;
+  created_by: string;
+  created_at: Timestamp;
+  completed_by: string | null;
+  completed_at: TimestampNullable;
+}
+
+export interface AccessReviewItemsTable {
+  id: Generated<string>;
+  review_id: string;
+  user_id: string;
+  assignment_id: string;
+  role_id: string;
+  role_scope: 'company' | 'group';
+  reviewer_id: string | null;
+  decision: Generated<'pending' | 'keep' | 'revoke'>;
+  comment: string | null;
+  decided_by: string | null;
+  decided_at: TimestampNullable;
+  applied_at: TimestampNullable;
+}
+
+export interface ScheduledJobRunsTable {
+  id: Generated<string>;
+  job: string;
+  company_id: string | null;
+  started_at: Timestamp;
+  finished_at: TimestampNullable;
+  status: Generated<'running' | 'succeeded' | 'failed'>;
+  result: Json<Record<string, unknown>>;
+  triggered_by: string | null;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -1644,6 +2482,43 @@ export interface DB {
   depreciation_runs: DepreciationRunsTable;
   depreciation_lines: DepreciationLinesTable;
   vat_returns: VatReturnsTable;
+  hr_settings: HrSettingsTable;
+  hr_grades: HrGradesTable;
+  public_holidays: PublicHolidaysTable;
+  leave_types: LeaveTypesTable;
+  employees: EmployeesTable;
+  employee_salary_history: EmployeeSalaryHistoryTable;
+  employee_documents: EmployeeDocumentsTable;
+  attendance_records: AttendanceRecordsTable;
+  leave_requests: LeaveRequestsTable;
+  leave_adjustments: LeaveAdjustmentsTable;
+  overtime_requests: OvertimeRequestsTable;
+  expense_claims: ExpenseClaimsTable;
+  expense_claim_lines: ExpenseClaimLinesTable;
+  payroll_adjustments: PayrollAdjustmentsTable;
+  payroll_runs: PayrollRunsTable;
+  payroll_lines: PayrollLinesTable;
+  training_records: TrainingRecordsTable;
+  equipment: EquipmentTable;
+  maintenance_plans: MaintenancePlansTable;
+  maintenance_requests: MaintenanceRequestsTable;
+  work_orders: WorkOrdersTable;
+  work_order_labour: WorkOrderLabourTable;
+  parts_consumption: PartsConsumptionTable;
+  calibration_records: CalibrationRecordsTable;
+  service_slas: ServiceSlasTable;
+  warranty_policies: WarrantyPoliciesTable;
+  installed_assets: InstalledAssetsTable;
+  service_tickets: ServiceTicketsTable;
+  service_ticket_notes: ServiceTicketNotesTable;
+  service_visits: ServiceVisitsTable;
+  rmas: RmasTable;
+  repair_records: RepairRecordsTable;
+  sod_rules: SodRulesTable;
+  sod_exceptions: SodExceptionsTable;
+  access_reviews: AccessReviewsTable;
+  access_review_items: AccessReviewItemsTable;
+  scheduled_job_runs: ScheduledJobRunsTable;
 }
 
 export type User = Selectable<UsersTable>;

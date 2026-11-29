@@ -3,7 +3,9 @@ import { sql } from 'kysely';
 import type { Database } from './database';
 import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
+import { HR_SEQUENCES } from '../modules/hr/hr-setup.service';
 import { seedDemoCommercial } from './demo-commercial';
+import { seedDemoEnterprise } from './demo-enterprise';
 import { seedDemoFinance } from './demo-finance';
 import { ensureMainWarehouse, seedDemoSupplyChain } from './demo-supply-chain';
 
@@ -33,6 +35,11 @@ export const SYSTEM_ROLES: {
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'hr.employees.read',
+      'hr.salary.read',
+      'maintenance.read',
+      'service.read',
+      'governance.read',
       'org.companies.read',
       'iam.users.read',
       'approvals.policies.read',
@@ -67,6 +74,10 @@ export const SYSTEM_ROLES: {
     name: 'Operations Director',
     description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
+      'hr.employees.read',
+      'maintenance.read',
+      'service.read',
+      'governance.read',
       'org.companies.read',
       'iam.users.read',
       'approvals.policies.read',
@@ -314,6 +325,10 @@ export const SYSTEM_ROLES: {
     description:
       'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
     permissions: [
+      'hr.salary.read',
+      'finance.expenses.manage',
+      'maintenance.read',
+      'service.read',
       'org.companies.read',
       'iam.users.read',
       'documents.read',
@@ -349,6 +364,7 @@ export const SYSTEM_ROLES: {
     description:
       'Invoices, supplier bills, payments, journals, bank reconciliation and fixed assets',
     permissions: [
+      'finance.expenses.manage',
       'org.companies.read',
       'iam.users.read',
       'documents.read',
@@ -397,11 +413,225 @@ export const SYSTEM_ROLES: {
     ],
   },
   {
+    code: 'hr_manager',
+    name: 'HR manager',
+    description:
+      'Employee records, salaries and bank details, leave rules and HR settings; does not run payroll',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'approvals.delegations.manage',
+      'documents.read',
+      'documents.upload',
+      'hr.employees.read',
+      'hr.employees.manage',
+      'hr.personal.read',
+      'hr.salary.read',
+      'hr.salary.manage',
+      'hr.leave.manage',
+      'hr.settings.manage',
+    ],
+  },
+  {
+    code: 'hr_officer',
+    name: 'HR officer (payroll)',
+    description:
+      'Day-to-day HR: records, documents, attendance and leave; prepares payroll and the WPS file. Cannot change salaries',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'hr.employees.read',
+      'hr.employees.manage',
+      'hr.personal.read',
+      'hr.salary.read',
+      'hr.leave.manage',
+      'hr.payroll.manage',
+    ],
+  },
+  {
+    code: 'maintenance_manager',
+    name: 'Maintenance manager',
+    description: 'Equipment register, preventive plans, work orders and calibration',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'documents.read',
+      'documents.upload',
+      'inventory.stock.read',
+      'maintenance.read',
+      'maintenance.manage',
+      'maintenance.work',
+      'maintenance.calibration.manage',
+    ],
+  },
+  {
+    code: 'maintenance_technician',
+    name: 'Maintenance technician',
+    description: 'Works assigned work orders: checklist, hours, spare parts, completion',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'inventory.stock.read',
+      'maintenance.read',
+      'maintenance.work',
+    ],
+  },
+  {
+    code: 'service_manager',
+    name: 'Service manager',
+    description:
+      'After-sales: installed base and warranty, tickets and SLAs, RMAs; raises draft invoices for chargeable work',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'documents.read',
+      'documents.upload',
+      'crm.customers.read',
+      'sales.orders.read',
+      'inventory.stock.read',
+      'service.read',
+      'service.manage',
+      'service.rma.manage',
+      'service.settings.manage',
+    ],
+  },
+  {
+    code: 'service_engineer',
+    name: 'Service engineer',
+    description: 'Works assigned tickets: visits, notes, spare parts, repairs',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'crm.customers.read',
+      'inventory.stock.read',
+      'service.read',
+      'service.rma.manage',
+    ],
+  },
+  {
     code: 'read_only_auditor',
     name: 'Auditor (read only)',
     description:
       'Reads every record, ledger and report, including the audit trail; changes nothing',
-    permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.read')),
+    // ASSUMPTION (PDPL data minimisation): the auditor reads salaries to
+    // audit payroll but not employees' private personal data.
+    permissions: [
+      ...ALL_PERMISSIONS.filter((p) => p.endsWith('.read') && p !== 'hr.personal.read'),
+      'hr.self',
+    ],
+  },
+];
+
+/** Every role's holder is also an employee: self-service and fault reporting. */
+const SELF_SERVICE: Permission[] = ['hr.self', 'maintenance.request'];
+
+/**
+ * Starter segregation-of-duties rules (group-wide, editable under
+ * Governance). "block" refuses a role grant that creates the conflict
+ * unless an exception with a compensating control is recorded; "warn"
+ * allows it and lists it on the SoD report.
+ */
+export const SOD_RULES: {
+  code: string;
+  name: string;
+  risk: string;
+  a: Permission[];
+  b: Permission[];
+  severity: 'block' | 'warn';
+}[] = [
+  {
+    code: 'SOD-P2P-01',
+    name: 'Supplier master vs supplier payments',
+    risk: 'A fictitious supplier or changed bank details could be created and then paid by the same person.',
+    a: ['procurement.suppliers.manage'],
+    b: ['finance.payments.manage', 'finance.bills.manage'],
+    severity: 'block',
+  },
+  {
+    code: 'SOD-P2P-02',
+    name: 'Purchase orders vs goods receipts',
+    risk: 'Goods that never arrived could be ordered and received by one person.',
+    a: ['procurement.orders.manage'],
+    b: ['inventory.receipts.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-P2P-03',
+    name: 'Supplier bills vs payments',
+    risk: 'One person could book and pay a bill without an independent check.',
+    a: ['finance.bills.manage'],
+    b: ['finance.payments.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-HR-01',
+    name: 'Salary changes vs payroll preparation',
+    risk: 'Pay could be raised and paid out in the same hands.',
+    a: ['hr.salary.manage'],
+    b: ['hr.payroll.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-HR-02',
+    name: 'Payroll vs bank payments',
+    risk: 'Payroll could be prepared and the transfer released by the same person.',
+    a: ['hr.payroll.manage', 'hr.salary.manage'],
+    b: ['finance.payments.manage', 'finance.banking.manage'],
+    severity: 'block',
+  },
+  {
+    code: 'SOD-ACC-01',
+    name: 'Access administration vs transactions',
+    risk: 'An administrator could give themselves access, post and remove the trace of it.',
+    a: ['iam.roles.manage'],
+    b: ['finance.journals.manage', 'finance.payments.manage', 'hr.payroll.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-GL-01',
+    name: 'Ledger configuration vs journals',
+    risk: 'Accounts, mappings or periods could be changed to hide a journal.',
+    a: ['finance.settings.manage'],
+    b: ['finance.journals.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-INV-01',
+    name: 'Stock custody vs stock adjustments',
+    risk: 'Stock could be taken and the difference written off by its custodian.',
+    a: ['inventory.receipts.manage', 'inventory.movements.manage'],
+    b: ['inventory.adjustments.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-SAL-01',
+    name: 'Customer master vs invoicing and credit notes',
+    risk: 'A customer could be set up with terms or credit and invoiced or credited by the same person.',
+    a: ['crm.customers.manage'],
+    b: ['finance.invoices.manage'],
+    severity: 'warn',
+  },
+  {
+    code: 'SOD-GOV-01',
+    name: 'Approval rules vs approving',
+    risk: 'Someone could lower an approval threshold and approve under it.',
+    a: ['approvals.policies.manage'],
+    b: ['approvals.requests.act'],
+    severity: 'warn',
   },
 ];
 
@@ -430,6 +660,7 @@ const SEQUENCES: {
   { type: 'stock_adjustment', prefix: 'ADJ' },
   { type: 'count_session', prefix: 'CNT' },
   { type: 'production_order', prefix: 'MO' },
+  ...HR_SEQUENCES,
 ];
 
 export interface SeedOptions {
@@ -532,6 +763,48 @@ export const DEMO_USERS = [
     reportsTo: 'ops@shashat.local',
   },
   {
+    email: 'hr@shashat.local',
+    name: 'Demo HR Manager',
+    title: 'HR Manager',
+    role: 'hr_manager',
+    reportsTo: 'ceo@shashat.local',
+  },
+  {
+    email: 'hrofficer@shashat.local',
+    name: 'Demo HR Officer',
+    title: 'HR & Payroll Officer',
+    role: 'hr_officer',
+    reportsTo: 'hr@shashat.local',
+  },
+  {
+    email: 'maintenance@shashat.local',
+    name: 'Demo Maintenance Manager',
+    title: 'Maintenance Manager',
+    role: 'maintenance_manager',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'technician@shashat.local',
+    name: 'Demo Technician',
+    title: 'Maintenance Technician',
+    role: 'maintenance_technician',
+    reportsTo: 'maintenance@shashat.local',
+  },
+  {
+    email: 'service@shashat.local',
+    name: 'Demo Service Manager',
+    title: 'Service Manager',
+    role: 'service_manager',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'serviceeng@shashat.local',
+    name: 'Demo Service Engineer',
+    title: 'Service Engineer',
+    role: 'service_engineer',
+    reportsTo: 'service@shashat.local',
+  },
+  {
     email: 'auditor@shashat.local',
     name: 'Demo Auditor',
     title: 'Internal Auditor',
@@ -553,7 +826,12 @@ export async function seed(db: Database, opts: SeedOptions) {
       roleIds[r.code] = row.id;
       await trx
         .insertInto('role_permissions')
-        .values(r.permissions.map((p) => ({ role_id: row.id, permission_code: p })))
+        .values(
+          [...new Set([...r.permissions, ...SELF_SERVICE])].map((p) => ({
+            role_id: row.id,
+            permission_code: p,
+          })),
+        )
         .onConflict((oc) => oc.doNothing())
         .execute();
     }
@@ -753,6 +1031,12 @@ export async function seed(db: Database, opts: SeedOptions) {
       approver_role_id: roleIds[code],
       min_amount: min,
     });
+    const lineManager = () => ({
+      sequence: 10,
+      name: 'Line manager',
+      approver_kind: 'line_manager' as const,
+      min_amount: null,
+    });
     const starterPolicies: {
       type: string;
       name: string;
@@ -762,6 +1046,7 @@ export async function seed(db: Database, opts: SeedOptions) {
         approver_kind: 'line_manager' | 'role';
         approver_role_id?: string;
         min_amount: string | null;
+        due_hours?: number;
       }[];
     }[] = [
       {
@@ -802,6 +1087,47 @@ export async function seed(db: Database, opts: SeedOptions) {
           role(20, 'Operations Director', 'ops_director', '50000.00'),
         ],
       },
+      // Phase 5 (starter, editable). Leave: days; claims and RMAs: AED;
+      // payroll: net pay. Payroll is approved by finance and the CEO, not by
+      // HR, who change salaries (and are then conflicted).
+      {
+        type: 'leave_request',
+        name: 'Leave approval (starter)',
+        steps: [
+          { ...lineManager(), due_hours: 48 },
+          { ...role(20, 'HR Manager', 'hr_manager', '10.00'), due_hours: 48 },
+        ],
+      },
+      {
+        type: 'overtime_request',
+        name: 'Overtime approval (starter)',
+        steps: [{ ...lineManager(), due_hours: 48 }],
+      },
+      {
+        type: 'expense_claim',
+        name: 'Expense claim approval (starter DoA)',
+        steps: [
+          { ...lineManager(), due_hours: 72 },
+          { ...role(20, 'Finance Manager', 'finance_manager', '2000.00'), due_hours: 72 },
+          { ...role(30, 'Operations Director', 'ops_director', '10000.00'), due_hours: 72 },
+        ],
+      },
+      {
+        type: 'payroll_run',
+        name: 'Payroll approval (starter)',
+        steps: [
+          { ...role(10, 'Finance Manager', 'finance_manager', null), due_hours: 24 },
+          { ...role(20, 'CEO', 'ceo', null), due_hours: 24 },
+        ],
+      },
+      {
+        type: 'rma',
+        name: 'Return / replacement approval (starter DoA)',
+        steps: [
+          { ...role(10, 'Service Manager', 'service_manager', null), due_hours: 48 },
+          { ...role(20, 'Operations Director', 'ops_director', '20000.00'), due_hours: 48 },
+        ],
+      },
       {
         type: 'project_budget',
         name: 'Project budget approval (starter DoA)',
@@ -834,6 +1160,20 @@ export async function seed(db: Database, opts: SeedOptions) {
         .values(sp.steps.map((st) => ({ policy_id: policy.id, ...st })))
         .execute();
     }
+
+    for (const r of SOD_RULES)
+      await trx
+        .insertInto('sod_rules')
+        .values({
+          code: r.code,
+          name: r.name,
+          risk: r.risk,
+          permissions_a: r.a,
+          permissions_b: r.b,
+          severity: r.severity,
+        })
+        .onConflict((oc) => oc.column('code').doNothing())
+        .execute();
 
     // Every company starts with one warehouse so receipts have somewhere to go.
     await ensureMainWarehouse(trx, company.id);
@@ -881,6 +1221,7 @@ export async function seed(db: Database, opts: SeedOptions) {
     if (opts.demoUsers) await seedDemoCommercial(trx, company.id, admin.id);
     if (opts.demoUsers) await seedDemoSupplyChain(trx, company.id, admin.id);
     if (opts.demoUsers) await seedDemoFinance(trx, company.id, admin.id);
+    if (opts.demoUsers) await seedDemoEnterprise(trx, company.id, admin.id);
 
     return { companyId: company.id, adminId: admin.id, roleIds };
   });

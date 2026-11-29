@@ -65,6 +65,18 @@ const schema = z
       .enum(['true', 'false'])
       .default('true')
       .transform((v) => v === 'true'),
+    /**
+     * Runs the scheduled controls in-process (document expiry alerts,
+     * preventive maintenance, calibration lapses, approval reminders and
+     * escalation, SLA breaches). Only one instance should run it; in Azure
+     * a single scheduled job (or one App Service instance) has it on.
+     */
+    SCHEDULER_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+    /** Minutes between scheduler passes. */
+    SCHEDULER_INTERVAL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
     WEB_BASE_URL: z.string().url().default('http://localhost:5173'),
     CORS_ORIGINS: z.string().default('http://localhost:5173'),
   })

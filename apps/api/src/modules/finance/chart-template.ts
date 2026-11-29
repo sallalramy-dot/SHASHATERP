@@ -43,6 +43,14 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
     subtype: 'current_asset',
     parent: '1000',
   },
+  {
+    code: '1260',
+    name: 'Employee advances and loans',
+    type: 'asset',
+    subtype: 'current_asset',
+    parent: '1000',
+  },
+
   { code: '1300', name: 'Inventory', type: 'asset', subtype: 'inventory', parent: '1000' },
   {
     code: '1400',
@@ -122,6 +130,28 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
     subtype: 'current_liability',
     parent: '2000',
   },
+  {
+    code: '2310',
+    name: 'Salaries payable',
+    type: 'liability',
+    subtype: 'current_liability',
+    parent: '2000',
+  },
+  {
+    code: '2320',
+    name: 'Employee expense claims payable',
+    type: 'liability',
+    subtype: 'current_liability',
+    parent: '2000',
+  },
+  {
+    code: '2330',
+    name: 'Leave salary provision',
+    type: 'liability',
+    subtype: 'current_liability',
+    parent: '2000',
+  },
+
   {
     code: '2400',
     name: 'Customer advances',
@@ -235,6 +265,13 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
     subtype: 'cost_of_sales',
     parent: '5000',
   },
+  {
+    code: '5500',
+    name: 'Warranty and service costs',
+    type: 'expense',
+    subtype: 'cost_of_sales',
+    parent: '5000',
+  },
 
   { code: '6000', name: 'Operating expenses', type: 'expense', subtype: 'header', header: true },
   {
@@ -244,6 +281,42 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
     subtype: 'operating_expense',
     parent: '6000',
   },
+  {
+    code: '6110',
+    name: 'End of service benefits',
+    type: 'expense',
+    subtype: 'operating_expense',
+    parent: '6000',
+  },
+  {
+    code: '6120',
+    name: 'Leave salary',
+    type: 'expense',
+    subtype: 'operating_expense',
+    parent: '6000',
+  },
+  {
+    code: '6130',
+    name: 'Visa and government fees',
+    type: 'expense',
+    subtype: 'operating_expense',
+    parent: '6000',
+  },
+  {
+    code: '6140',
+    name: 'Training and development',
+    type: 'expense',
+    subtype: 'operating_expense',
+    parent: '6000',
+  },
+  {
+    code: '6150',
+    name: 'Repairs and maintenance',
+    type: 'expense',
+    subtype: 'operating_expense',
+    parent: '6000',
+  },
+
   { code: '6200', name: 'Rent', type: 'expense', subtype: 'operating_expense', parent: '6000' },
   {
     code: '6300',
@@ -334,6 +407,28 @@ export const MAPPING_KEYS = {
   depreciation_expense: { label: 'Depreciation expense', code: '6400' },
   accumulated_depreciation: { label: 'Accumulated depreciation', code: '1690' },
   default_bank: { label: 'Main bank account', code: '1120' },
+  // Phase 5: HR, maintenance and service
+  salaries_expense: { label: 'Salaries and benefits (payroll)', code: '6100' },
+  project_labour: {
+    label: 'Project labour (salaries of staff charged to a project)',
+    code: '5220',
+  },
+  salaries_payable: { label: 'Salaries payable (net pay until paid)', code: '2310' },
+  employee_claims: { label: 'Employee expense claims payable', code: '2320' },
+  employee_advances: {
+    label: 'Employee advances and loans (recovered through payroll)',
+    code: '1260',
+  },
+  gratuity_expense: { label: 'End of service benefits expense', code: '6110' },
+  gratuity_provision: { label: 'End of service benefits provision', code: '2500' },
+  leave_expense: { label: 'Leave salary expense', code: '6120' },
+  leave_provision: { label: 'Leave salary provision', code: '2330' },
+  maintenance_expense: { label: 'Repairs and maintenance (spare parts used)', code: '6150' },
+  warranty_expense: {
+    label: 'Warranty and service costs (parts used under warranty)',
+    code: '5500',
+  },
+  service_revenue: { label: 'Service revenue (chargeable service)', code: '4200' },
 } as const;
 
 export type MappingKey = keyof typeof MAPPING_KEYS;
@@ -430,3 +525,17 @@ export const FINANCE_SEQUENCES: {
   { type: 'fixed_asset', prefix: 'FA', padding: 5, resetYearly: false },
   { type: 'project', prefix: 'PRJ', padding: 4 },
 ];
+
+/** Default expense account (by code) for each expense claim category. */
+export const CLAIM_CATEGORY_ACCOUNTS: Record<string, string> = {
+  travel: '6700',
+  accommodation: '6700',
+  fuel: '6700',
+  meals: '6900',
+  telecom: '6300',
+  office: '6900',
+  training: '6140',
+  visa_fees: '6130',
+  site_expenses: '6900',
+  other: '6900',
+};
