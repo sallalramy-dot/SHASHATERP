@@ -119,6 +119,7 @@ def customer_invoice(b, t, src):
     i = next((i for i, l in enumerate(lines) if 'Bill To' in l), None)
     cust = re.sub(r'^\s*(To:|Name:)\s*', '', lines[i + 1]).strip() if i is not None and i + 1 < len(lines) else None
     cust = re.split(r'\s{2,}', cust)[0] if cust else None
+    cust = re.sub(r'^(?:M/S|Company Name)\s*:?\s*', '', cust).strip() if cust else None
     trns = counterparty_trns(t)
     num = find(r'Invoice\s*#\s*:\s*(SHA-(?:P-)?INV-\d\d-\d+)', t)
     date = iso(find(r'Date\s*:\s*(' + MONTHS + r' \d{1,2}, \d{4})', t) or find(r'\b(' + MONTHS + r' \d{1,2}, \d{4})', t, 0))
@@ -126,8 +127,8 @@ def customer_invoice(b, t, src):
     vat = money(find(r'VAT 5%\s*AED\s*([\d,\.]+)', t))
     total = money(find(r'Total (?:Payment|Invoice|Invoice Due) Amount \(Including VAT\)\s*:\s*AED\s*([\d,\.]+)', t))
     if net is None and vat is not None:
-        net = vat / Decimal('0.05')
-        flags.append(f'Taxable amount not printed; derived from VAT as {fmt(net)}')
+        net = total - vat if total is not None else vat / Decimal('0.05')
+        flags.append(f'Taxable amount not printed; derived as {fmt(net)}')
     if not num:
         flags.append('Invoice number not found')
     if not date:
@@ -144,17 +145,46 @@ def customer_invoice(b, t, src):
         'currency': 'AED', 'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total)}, src, flags)
 
 
+SKIP_HEAD = re.compile(r'purchase order|work order|^#|^(?:PO|LPO|Ref|Date|Supplier|To\b|Our Ref)|:$', re.I)
+
+
+def next_line_col(lines, label, col):
+    """Text in column `col` (0 = left, -1 = right) of the first line after the one holding `label`."""
+    for i, l in enumerate(lines):
+        if label.lower() in l.lower() and i + 1 < len(lines):
+            parts = [p for p in re.split(r'\s{2,}', lines[i + 1].strip()) if p]
+            return parts[col] if parts else None
+    return None
+
+
+def buyer_name(t):
+    lines = [l for l in t.splitlines() if l.strip()]
+    cands = [find(r'Registered Name:?\s+(.+?)(?:\s{2,}|$)', t, re.M),
+             next_line_col(lines, 'Issued By (BUYER)', 0),
+             next_line_col(lines, 'Bill To:', -1)]
+    for l in lines[:8]:
+        l = l.strip()
+        if SKIP_HEAD.search(l) or len(re.findall(r'[A-Za-z]', l)) < 4:
+            continue
+        cands.append(re.split(r'\s{2,}|\sTRN', l)[0].strip())
+        break
+    for c in cands:
+        if c:
+            c = re.sub(r'^(?:M/S|Company Name)\s*:?\s*', '', c).strip()
+            if re.fullmatch(r'accounts? payables?', c, re.I):
+                continue
+            if c and 'shashat' not in c.lower() and len(re.findall(r'[A-Za-z]', c)) >= 4:
+                return c
+    return None
+
+
 def customer_po(b, t, src):
     flags = []
-    head = [l.strip() for l in t.splitlines() if l.strip()][:3]
-    cust = None
-    for l in head:
-        if 'purchase order' in l.lower() or l.startswith('#'):
-            continue
-        cust = re.split(r'\s{2,}|\sTRN', l)[0].strip()
-        break
+    cust = buyer_name(t)
+    if not cust:
+        flags.append('Customer name not found: fill it in from the PDF')
     trns = counterparty_trns(t)
-    num = (find(r'\b(PO-\d\d-\d{5})\b', t) or find(r'#\s*(PO-\d+)', t) or find(r'LPO Number\s+(LPO\s*\d+)', t)
+    num = (find(r'\b(PO-\d\d-\d{5})\b', t) or find(r'PURCHASE ORDER NUMBER:?\s+(\S+)', t) or find(r'LPO No\.?\s+(\S+)', t) or find(r'#\s*(PO-\d+)', t) or find(r'LPO Number\s+(LPO\s*\d+)', t)
            or find(r'(?:PO|LPO|Order)\s*(?:No\.?|Number|#)\s*[:#]?\s*([A-Z0-9][\w/-]{3,})', t))
     net = total = vat = None
     rows = re.findall(r'^\s{0,4}(\d{1,2})\s+.*?([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s+([\d,]+\.\d\d)\s*$', t, re.M)
@@ -168,7 +198,11 @@ def customer_po(b, t, src):
     else:
         total = money(find(r'Total Order Value AED\s*([\d,\.]+)', t))
         vat = money(find(r'VAT 5%\s*([\d,\.]+)', t))
-        if total is not None and vat is not None:
+        if total is None:
+            total = line_amount(t, r'total', r'sub\s*-?total|before|excl')
+            vat = vat if vat is not None else line_amount(t, r'\bVAT\b|value added tax', r'total|excl|TRN|Reg')
+            net = line_amount(t, r'sub\s*-?total|total (?:before|excl)')
+        if total is not None and vat is not None and net is None:
             net = total - vat
     if net is not None and total is not None and vat is None:
         vat = total - net
@@ -193,21 +227,44 @@ def customer_po(b, t, src):
                                'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total)}, src, flags, 0.9)
 
 
+AMOUNT = r'([\d,]+\.\d\d)\b'
+
+
+def line_amount(t, include, exclude=None):
+    """Last amount on the last line matching `include` (and not `exclude`)."""
+    hit = None
+    for line in t.splitlines():
+        if re.search(include, line, re.I) and not (exclude and re.search(exclude, line, re.I)):
+            amounts = re.findall(AMOUNT, line)
+            if amounts:
+                hit = amounts[-1]
+    return money(hit)
+
+
 def supplier_po(b, t, src):
     flags = []
-    sup = find(r'Name:\s*(.+?)(?:\s{2,}|$)', t, re.I | re.M)
+    sup = next((n.strip() for n in re.findall(r'Name\s*:\s*(.+?)(?:\s{2,}|$)', t, re.I | re.M)
+                if 'shashat' not in n.lower()), None)
     num = find(r'PO#\s*:\s*(\S+)', t)
     cur = 'USD' if re.search(r'\bUSD\b', t) else 'AED'
-    total = money(find(r'(?:Grand Total|Total Amount|Total)\s*(?:\(USD\)|USD|AED)?\s*:?\s*\$?\s*([\d,]+\.\d\d)\s*$', t, re.M))
+    total = line_amount(t, r'total', r'sub\s*-?total|before|excl')
+    net = line_amount(t, r'sub\s*-?total|total (?:before|excl)')
+    vat = line_amount(t, r'\bVAT\b|value added tax', r'total|excl|TRN')
+    trn = next(iter(counterparty_trns(t)), None)
+    date = iso(find(r'^\s*Date\s*:\s*([A-Za-z]+ \d{1,2}, \d{4}|[\d/]+)', t, re.M))
     if not num:
         flags.append('PO number not found')
     if total is None:
         flags.append('PO total not found: take it from the PO workbook')
-    b.party('supplier', sup, None, src, address=find(r'Address:\s*(.+?)(?:\s{2,}|$)', t, re.M),
-            contact=find(r'Conta\w* Person:\s*(.+?)(?:\s{2,}|$)', t, re.M), currency=cur)
-    b.add('supplier_po', num, {'number': num, 'supplier': sup, 'currency': cur, 'total': fmt(total),
+    if net is None and vat is not None and total is not None:
+        net = total - vat
+    vat_checks(net, vat, total, flags) if vat is not None else None
+    b.party('supplier', sup, trn, src, address=find(r'^Address:\s*(.+?)(?:\s{2,}|$)', t, re.M),
+            contact=find(r'^Conta\w* Person:\s*(.+?)(?:\s{2,}|$)', t, re.M), currency=cur)
+    b.add('supplier_po', num, {'number': num, 'date': date, 'supplier': sup, 'supplier_trn': trn,
+                               'currency': cur, 'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total),
                                'supplier_pi': find(r'PI Number:\s*(\S+)', t), 'incoterms': find(r'Incoterms:\s*([^\n]+)', t),
-                               'payment_terms': find(r'Payment Terms:\s*([^\n]+)', t),
+                               'payment_terms': find(r'Payment(?: Terms)?:\s*([^\n]+)', t),
                                'project': find(r'Project:\s*([^\n]+)', t)}, src, flags, 0.85)
 
 
