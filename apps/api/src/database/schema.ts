@@ -134,6 +134,12 @@ export interface AuditLogTable {
   metadata: Json<Record<string, unknown>>;
   request_id: string | null;
   ip_address: string | null;
+  /** Who acted: a person, a service account, the system or an assistant. */
+  actor_type: ColumnType<
+    'user' | 'service' | 'system' | 'assistant' | null,
+    'user' | 'service' | 'system' | 'assistant' | null | undefined,
+    never
+  >;
 }
 
 export interface ApprovalPoliciesTable {
@@ -1073,6 +1079,56 @@ export interface DomainEventsTable {
   payload: Json<Record<string, unknown>>;
   occurred_at: Timestamp;
   published_at: TimestampNullable;
+  /** Position in the company's event feed (strictly increasing). */
+  seq: ColumnType<string, never, never>;
+  attempts: Generated<number>;
+  last_error: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Reporting views (read-only, migration 0006)
+// ---------------------------------------------------------------------------
+type ReadOnly<T> = ColumnType<T, never, never>;
+export interface RevenueMonthlyView {
+  company_id: ReadOnly<string>;
+  month: ReadOnly<string>;
+  revenue: ReadOnly<string>;
+  invoice_count: ReadOnly<string>;
+}
+export interface ReceivablesOpenView {
+  company_id: ReadOnly<string>;
+  invoice_id: ReadOnly<string>;
+  number: ReadOnly<string | null>;
+  customer_id: ReadOnly<string>;
+  invoice_date: ReadOnly<string>;
+  due_date: ReadOnly<string | null>;
+  balance: ReadOnly<string>;
+  days_overdue: ReadOnly<number>;
+}
+export interface PayablesOpenView {
+  company_id: ReadOnly<string>;
+  bill_id: ReadOnly<string>;
+  number: ReadOnly<string>;
+  supplier_id: ReadOnly<string>;
+  bill_date: ReadOnly<string>;
+  due_date: ReadOnly<string | null>;
+  balance: ReadOnly<string>;
+}
+export interface PipelineByStageView {
+  company_id: ReadOnly<string>;
+  stage: ReadOnly<OpportunityStage>;
+  opportunity_count: ReadOnly<string>;
+  value: ReadOnly<string>;
+  weighted_value: ReadOnly<string>;
+}
+export interface OrderBacklogView {
+  company_id: ReadOnly<string>;
+  sales_order_id: ReadOnly<string>;
+  number: ReadOnly<string>;
+  customer_id: ReadOnly<string>;
+  order_date: ReadOnly<string>;
+  requested_delivery: ReadOnly<string | null>;
+  order_value: ReadOnly<string>;
 }
 
 export interface ProductionOrdersTable {
@@ -2456,6 +2512,11 @@ export interface DB {
   count_sessions: CountSessionsTable;
   count_lines: CountLinesTable;
   domain_events: DomainEventsTable;
+  'reporting.revenue_monthly': RevenueMonthlyView;
+  'reporting.receivables_open': ReceivablesOpenView;
+  'reporting.payables_open': PayablesOpenView;
+  'reporting.pipeline_by_stage': PipelineByStageView;
+  'reporting.order_backlog': OrderBacklogView;
   production_orders: ProductionOrdersTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;

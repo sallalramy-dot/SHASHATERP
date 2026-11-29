@@ -24,6 +24,8 @@ import { HrModule } from './modules/hr/hr.module';
 import { MaintenanceModule } from './modules/maintenance/maintenance.module';
 import { ServiceModule } from './modules/service/service.module';
 import { GovernanceModule } from './modules/governance/governance.module';
+import { HomeModule } from './modules/home/home.module';
+import { PlatformModule } from './modules/platform/platform.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -56,6 +58,8 @@ import { GovernanceModule } from './modules/governance/governance.module';
     MaintenanceModule,
     ServiceModule,
     GovernanceModule,
+    HomeModule,
+    PlatformModule,
   ],
   controllers: [HealthController],
 })

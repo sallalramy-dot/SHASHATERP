@@ -16,6 +16,13 @@ export interface RequestContext {
   /** Effective permissions of the user in that company (set by PermissionsGuard). */
   permissions?: Set<string>;
   requestId?: string;
+  /**
+   * Who is acting. People are 'user'. Service accounts (MES, integrations)
+   * and, later, an assistant acting for a person get their own type so the
+   * audit trail always shows it. An assistant never gets more permissions
+   * than the person it acts for.
+   */
+  actorType?: 'user' | 'service' | 'system' | 'assistant';
 }
 
 export type AppRequest = Request & { ctx: RequestContext };

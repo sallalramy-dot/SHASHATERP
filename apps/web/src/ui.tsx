@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, currentCompany, authHeaders } from './api';
+import { t } from './i18n';
 
 /** Load data from the API, with reload and error state. */
 export function useApi<T>(path: string | null) {
@@ -138,6 +139,11 @@ export interface ApprovalSummary {
   id: string;
   status: string;
   amount?: string | null;
+  currency?: string | null;
+  document_revision?: number;
+  material_hash?: string;
+  submitted_at?: string;
+  distinct_approvers?: boolean;
   steps: {
     name: string;
     status: string;
@@ -146,10 +152,25 @@ export interface ApprovalSummary {
     comment: string | null;
     approver_role_name: string | null;
     approver_user_name: string | null;
+    due_at?: string | null;
   }[];
 }
 
-/** Approval steps of a document (who approved, who is next). */
+const dateTime = (v: string | null | undefined) =>
+  v
+    ? new Date(v).toLocaleString(document.documentElement.lang === 'ar' ? 'ar-AE' : 'en-GB', {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '';
+
+/**
+ * Approval trail of a document: who submitted, who approved, who is next,
+ * and the controls that apply. The engine enforces the controls; this only
+ * shows them.
+ */
 export function ApprovalCard({
   approval,
   note,
@@ -158,22 +179,100 @@ export function ApprovalCard({
   note?: ReactNode;
 }) {
   if (!approval) return null;
+  const done = (st: string) => st === 'approved' || st === 'skipped';
+  const mark = (st: string) =>
+    st === 'approved' ? (
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="m5 12 5 5 9-10" />
+      </svg>
+    ) : st === 'rejected' || st === 'returned' ? (
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        aria-hidden="true"
+      >
+        <path d="M6 6l12 12M18 6 6 18" />
+      </svg>
+    ) : null;
   return (
-    <Card title="Approval">
-      <ol className="steps">
+    <Card title={t('Approval trail')} actions={<Status value={approval.status} />}>
+      <ol className="trail">
+        {approval.submitted_at && (
+          <li>
+            <div className="rail">
+              <span className="dot approved">{mark('approved')}</span>
+              <span className="line done" />
+            </div>
+            <div className="body">
+              <b>{t('Submitted')}</b>
+              <span className="muted">{dateTime(approval.submitted_at)}</span>
+            </div>
+          </li>
+        )}
         {approval.steps.map((s, i) => (
-          <li key={i} className={`step-${s.status}`}>
-            <strong>{s.name}</strong> <Status value={s.status} />
-            <span className="muted">
-              {' '}
-              {s.acted_by_name
-                ? `${s.acted_by_name}, ${date(s.acted_at)}`
-                : (s.approver_user_name ?? s.approver_role_name ?? '')}
-            </span>
-            {s.comment && <div className="comment">“{s.comment}”</div>}
+          <li key={i}>
+            <div className="rail">
+              <span className={`dot ${s.status}`}>{mark(s.status)}</span>
+              {i < approval.steps.length - 1 && (
+                <span className={`line${done(s.status) ? ' done' : ''}`} />
+              )}
+            </div>
+            <div className="body">
+              <b>
+                {s.name} <span className="muted">· {t(s.status)}</span>
+              </b>
+              <span className="muted">
+                {s.acted_by_name
+                  ? `${s.acted_by_name}, ${dateTime(s.acted_at)}`
+                  : `${s.status === 'pending' ? `${t('Waiting for')} ` : ''}${s.approver_user_name ?? s.approver_role_name ?? ''}`}
+                {s.status === 'pending' && s.due_at
+                  ? ` · ${t('Due {when}', { when: dateTime(s.due_at) })}`
+                  : ''}
+              </span>
+              {s.comment && <div className="comment">“{s.comment}”</div>}
+            </div>
           </li>
         ))}
       </ol>
+      <ul className="checks">
+        {approval.document_revision !== undefined && (
+          <li>
+            <b className="ok">✓</b>{' '}
+            {t('Bound to revision {rev}: editing price, quantity or terms starts approval again.', {
+              rev: approval.document_revision,
+            })}
+            {approval.material_hash && (
+              <span className="muted" title={approval.material_hash}>
+                {' '}
+                ({approval.material_hash.slice(0, 8)})
+              </span>
+            )}
+          </li>
+        )}
+        {approval.distinct_approvers !== false && (
+          <li>
+            <b className="ok">✓</b> {t('One person approves one level only.')}
+          </li>
+        )}
+        <li>
+          <b className="ok">✓</b> {t('Every action is written to the audit trail.')}
+        </li>
+      </ul>
       {note && <p className="muted">{note}</p>}
     </Card>
   );
