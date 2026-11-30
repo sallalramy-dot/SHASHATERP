@@ -133,6 +133,8 @@ export class TimelineService {
       .where('a.company_id', '=', ctx.companyId!)
       .where('a.entity_type', '=', entity)
       .where('a.entity_id', '=', id)
+      // Downloads are in the audit trail but would drown the story of the record.
+      .where('a.action', '!=', 'document.downloaded')
       .orderBy('a.occurred_at', 'desc')
       .limit(200)
       .execute();

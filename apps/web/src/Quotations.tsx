@@ -7,6 +7,7 @@ import { ask, toast } from './feedback';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
+import { ProposalButton, RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
@@ -772,6 +773,7 @@ export function QuotationPage({
         <button onClick={() => pdf('customer')} disabled={action.busy}>
           PDF
         </button>
+        <ProposalButton quotationId={q.id} />
         {canCost && (
           <button onClick={() => pdf('internal')} disabled={action.busy}>
             Costing sheet
@@ -1307,6 +1309,7 @@ export function QuotationPage({
       {q.can_see_costs && (
         <RecordWorkbooks entityType="quotation" entityId={q.id} canCreate={canManage} />
       )}
+      <RecordFiles entityType="quotation" entityId={q.id} />
       <RecordTimeline entityType="quotation" entityId={id} />
     </section>
   );

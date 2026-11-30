@@ -143,6 +143,7 @@ from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm set
 - **Workbooks**: quotations, opportunities, projects and customers carry their own spreadsheets with formulas (=SUM, =IF, =VLOOKUP, $ references, fill down and right, copy and paste with Excel, undo). **Costing workbook** starts one laid out like SHASHAT's costing sheet, with exchange rates taken from Finance. Open and save .xlsx files, formulas included.
 - **Timeline**: the main records (quotations, orders, customers, suppliers, purchase orders, projects, invoices, bills, products, tickets) show comments next to their history. Type @ to mention a colleague; they are notified with a link.
 - **Needs attention**: one list of what went wrong or is about to (mentions, overdue invoices and bills, late deliveries, expiring quotations, low stock, missed SLAs, calibrations, failed jobs), filtered to what you may see.
+- **Requirements, files and proposals**: an opportunity holds the customer's requirements (scope, site, sizes, pixel pitch, deadline, budget), confirmed by a person, plus its drawings and RFQs with revisions. On a quotation, **Proposal** fills a technical or commercial template (Administration › Proposal templates) and prints it or saves it as PDF.
 - **Bulk actions**: select several approvals and approve, return or reject them together.
 - **Phones**: on a narrow screen each list row becomes a card.
 - **Exchange rates** (Finance › Exchange rates): one rate per currency per day; documents take the latest rate on or before their date.

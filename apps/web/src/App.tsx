@@ -34,6 +34,8 @@ function lazyScreen<M extends Record<K, AnyScreen>, K extends keyof M>(
 const FxRatesPage = lazyScreen(() => import('./Controls'), 'FxRatesPage');
 const WorkbookPage = lazyScreen(() => import('./Workbook'), 'WorkbookPage');
 const ExceptionsPage = lazyScreen(() => import('./Timeline'), 'ExceptionsPage');
+const ProposalPage = lazyScreen(() => import('./Presales'), 'ProposalPage');
+const ProposalTemplatesPage = lazyScreen(() => import('./Presales'), 'ProposalTemplatesPage');
 const Home = lazyScreen(() => import('./Home'), 'Home');
 const CompanySettings = lazyScreen(() => import('./Admin'), 'CompanySettings');
 const SalesSettingsPage = lazyScreen(() => import('./Admin'), 'SalesSettingsPage');
@@ -400,6 +402,11 @@ export function App() {
         { path: 'users', label: 'Users', show: can('iam.users.read') },
         { path: 'company', label: 'Company', show: can('org.companies.read') },
         { path: 'sales-settings', label: 'Quotation defaults', show: can('sales.settings.manage') },
+        {
+          path: 'proposal-templates',
+          label: 'Proposal templates',
+          show: can('sales.settings.manage'),
+        },
         { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
         { path: 'migration', label: 'Data migration', show: can('migration.read') },
       ],
@@ -441,7 +448,7 @@ export function App() {
         />
       );
     // Workbooks check access against the record they belong to (on the server).
-    if (section !== 'home' && section !== 'workbooks' && !allowed.includes(section))
+    if (!['home', 'workbooks', 'proposals'].includes(section) && !allowed.includes(section))
       return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
       case 'home':
@@ -616,6 +623,10 @@ export function App() {
         return <FxRatesPage />;
       case 'workbooks':
         return id ? <WorkbookPage id={id} /> : null;
+      case 'proposals':
+        return id && route[2] ? <ProposalPage quotationId={id} templateId={route[2]} /> : null;
+      case 'proposal-templates':
+        return <ProposalTemplatesPage canManage={can('sales.settings.manage')} />;
       case 'finance-reports':
         return <ReportsPage />;
       case 'finance-settings':

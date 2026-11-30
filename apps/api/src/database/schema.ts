@@ -2532,6 +2532,33 @@ export interface RecordCommentsTable {
   deleted_at: TimestampNullable;
 }
 
+export interface RequirementsTable {
+  id: Generated<string>;
+  company_id: string;
+  opportunity_id: string;
+  data: Json<Record<string, unknown>>;
+  status: Generated<'draft' | 'confirmed'>;
+  source: Generated<'person' | 'assistant'>;
+  version: Generated<number>;
+  confirmed_by: string | null;
+  confirmed_at: TimestampNullable;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ProposalTemplatesTable {
+  id: Generated<string>;
+  company_id: string;
+  kind: 'technical' | 'commercial';
+  name: string;
+  body: string;
+  is_active: Generated<boolean>;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
 export interface ImportBatchesTable {
   id: Generated<string>;
   company_id: string;
@@ -2727,6 +2754,8 @@ export interface DB {
   credit_releases: CreditReleasesTable;
   workbooks: WorkbooksTable;
   record_comments: RecordCommentsTable;
+  requirements: RequirementsTable;
+  proposal_templates: ProposalTemplatesTable;
 }
 
 export type User = Selectable<UsersTable>;
