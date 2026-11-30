@@ -110,8 +110,22 @@ def iso(s):
 
 def counterparty_trns(t):
     # UAE TRNs are 15 digits starting with 1; the label is not always next to the number.
-    found = re.findall(r'TRN\s*[:#]?\s*(\d{15})', t) + re.findall(r'\b(1\d{14})\b', t)
+    # A labelled number is taken even when a digit is missing or extra on the document
+    # (e.g. 14 digits): the reviewer is told to check it (see trn_flags).
+    labelled = [re.sub(r'[\s-]', '', x) for x in
+                re.findall(r'(?:TRN|Tax\s*Reg(?:istration)?\.?\s*(?:No\.?|Number)?)\s*[:#.]?\s*(\d[\d\s-]{11,20}\d)', t, re.I)]
+    found = [x for x in labelled if 13 <= len(x) <= 16] + re.findall(r'\b(1\d{14})\b', t)
     return list(dict.fromkeys(x for x in found if x != OWN_TRN))
+
+
+def trn_flags(trn):
+    return [] if not trn or re.fullmatch(r'1\d{14}', trn) else [
+        f'TRN {trn} as printed has {len(trn)} digits (a UAE TRN has 15): check it with the customer']
+
+
+def clean_name(name):
+    """Collapse a word printed twice in a row ("Emirates Emirates SDEIRA ...")."""
+    return re.sub(r'\b(\w+)(?:\s+\1\b)+', r'\1', name, flags=re.I) if name else name
 
 
 def vat_checks(net, vat, total, flags):
@@ -139,7 +153,7 @@ class Batch:
             return
         rec = {'recordType': kind, 'reference': name, 'sourcePath': src, 'confidence': 0.9,
                'data': {'name': name, 'trn': trn, **{k: v for k, v in extra.items() if v}},
-               'flags': [] if trn or kind == 'supplier' else ['No TRN found: check for a duplicate customer']}
+               'flags': [] if trn or kind == 'supplier' else ['No customer TRN printed on this document: if the customer already exists under another name, use that one']}
         self.parties[key] = rec
         self.records.append(rec)
 
@@ -156,8 +170,9 @@ def customer_invoice(b, t, src):
     i = next((i for i, l in enumerate(lines) if 'Bill To' in l), None)
     cust = re.sub(r'^\s*(To:|Name:)\s*', '', lines[i + 1]).strip() if i is not None and i + 1 < len(lines) else None
     cust = re.split(r'\s{2,}', cust)[0] if cust else None
-    cust = re.sub(r'^(?:M/S|Company Name)\s*:?\s*', '', cust).strip() if cust else None
+    cust = clean_name(re.sub(r'^(?:M/S|Company Name)\s*:?\s*', '', cust).strip()) if cust else None
     trns = counterparty_trns(t)
+    flags += trn_flags(trns[0] if trns else None)
     num = find(r'Invoice\s*#\s*:\s*(SHA-(?:P-)?INV-\d\d-\d+)', t)
     date = iso(find(r'Date\s*:\s*(' + MONTHS + r' \d{1,2}, \d{4})', t) or find(r'\b(' + MONTHS + r' \d{1,2}, \d{4})', t, 0))
     net = money(find(r'Taxable Amount\s*:\s*AED\s*([\d,\.]+)', t))
@@ -217,7 +232,7 @@ def buyer_name(t):
 
 def customer_po(b, t, src):
     flags = []
-    cust = buyer_name(t)
+    cust = clean_name(buyer_name(t))
     if not cust:
         flags.append('Customer name not found: fill it in from the PDF')
     trns = counterparty_trns(t)
