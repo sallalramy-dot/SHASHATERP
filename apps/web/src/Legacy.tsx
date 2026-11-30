@@ -791,7 +791,48 @@ function RecordActions({ d }: { d: LegacyDoc }) {
           Remove from lists
         </button>
       )}
+      {d.document_type !== 'supplier_po' && <SetCustomer d={d} />}
       <ErrorText error={action.error} />
     </div>
+  );
+}
+
+/** Link the document to the right customer (e.g. when its name was misread). */
+function SetCustomer({ d }: { d: LegacyDoc }) {
+  const [open, setOpen] = useState(false);
+  const [id, setId] = useState('');
+  const action = useAction();
+  const list = useApi<{ id: string; code: string; name: string }[]>(open ? '/customers' : null);
+  if (!open)
+    return (
+      <button onClick={() => setOpen(true)}>
+        {d.customer_id ? 'Change customer' : 'Set customer'}
+      </button>
+    );
+  return (
+    <>
+      <select value={id} onChange={(e) => setId(e.target.value)}>
+        <option value="">Customer…</option>
+        {(list.data ?? [])
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.code})
+            </option>
+          ))}
+      </select>
+      <button
+        className="primary"
+        disabled={!id || action.busy}
+        onClick={() =>
+          action.run(() => revise(d.id, { customerId: id, note: 'Customer set by hand' }))
+        }
+      >
+        Save
+      </button>
+      <button onClick={() => setOpen(false)}>Cancel</button>
+      <ErrorText error={action.error} />
+    </>
   );
 }

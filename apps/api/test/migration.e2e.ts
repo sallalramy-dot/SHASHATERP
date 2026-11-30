@@ -462,6 +462,17 @@ describe('data migration (e2e)', () => {
     const moved = (await admin.get(`/migration/history?customerId=${keep.body.id}`).expect(200))
       .body;
     expect(moved.map((d: { number: string }) => d.number)).toContain('SHA-QT-25-901');
+    // A document can also be linked to a customer by hand (here, a costing sheet).
+    const [sheet] = (
+      await admin.get('/migration/history?type=costing_sheet&search=SHA-QT-25-901').expect(200)
+    ).body;
+    const other = await admin.post('/customers').send({ name: 'Harbour Displays LLC' }).expect(201);
+    const set = await admin
+      .post(`/migration/history/${sheet.id}/revise`)
+      .send({ customerId: other.body.id })
+      .expect(201);
+    const page = (await admin.get(`/migration/history/${set.body.id}`).expect(200)).body;
+    expect(page).toMatchObject({ customer_id: other.body.id, party_name: 'Harbour Displays LLC' });
     const old = await admin.get(`/customers/${quote.customer_id}`).expect(200);
     expect(old.body.status).toBe('inactive');
     // The archive is still read-only outside a merge.

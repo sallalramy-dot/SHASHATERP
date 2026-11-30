@@ -58,6 +58,7 @@ const costingLine = z
 const reviseBody = z.object({
   outcome: z.enum(['won', 'active', 'lost']).nullable().optional(),
   cancelled: z.boolean().optional(),
+  customerId: z.string().uuid().nullable().optional(),
   voided: z.boolean().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),

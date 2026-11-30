@@ -929,6 +929,8 @@ export class MigrationService {
     b: {
       outcome?: 'won' | 'active' | 'lost' | null;
       cancelled?: boolean;
+      /** Link the document to an existing customer (customer-side documents). */
+      customerId?: string | null;
       voided?: boolean;
       outcomeNote?: string | null;
       title?: string | null;
@@ -971,6 +973,26 @@ export class MigrationService {
         else data.outcome = b.outcome;
         data.outcome_note = b.outcomeNote ?? null;
         changed.push('outcome');
+      }
+      let customerId = doc.customer_id;
+      let partyName = doc.party_name;
+      if (b.customerId !== undefined) {
+        if (doc.document_type === 'supplier_po')
+          throw new BadRequestException('A supplier PO has a supplier, not a customer');
+        if (b.customerId) {
+          const c = await trx
+            .selectFrom('customers')
+            .select(['id', 'name'])
+            .where('company_id', '=', doc.company_id)
+            .where('id', '=', b.customerId)
+            .executeTakeFirst();
+          if (!c) throw new NotFoundException('Customer not found');
+          partyName = c.name;
+          data.customer_as_read = data.customer_as_read ?? data.customer ?? null;
+          data.customer = c.name;
+        }
+        customerId = b.customerId;
+        changed.push('customer');
       }
       if (b.cancelled !== undefined) {
         data.cancelled = b.cancelled;
@@ -1020,9 +1042,9 @@ export class MigrationService {
           document_type: doc.document_type,
           number: doc.number,
           document_date: doc.document_date,
-          customer_id: doc.customer_id,
+          customer_id: customerId,
           supplier_id: doc.supplier_id,
-          party_name: doc.party_name,
+          party_name: partyName,
           project_ref: doc.project_ref,
           currency: doc.currency,
           net_amount: doc.document_type === 'costing_sheet' ? amount(data.net) : doc.net_amount,
