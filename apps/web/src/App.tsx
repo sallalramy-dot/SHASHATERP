@@ -457,7 +457,7 @@ export function App() {
       return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
       case 'home':
-        return <Home can={can} companyName={company?.legal_name ?? ''} />;
+        return <Home can={can} companyName={company?.code || company?.legal_name || ''} />;
       case 'inbox':
         return <Inbox />;
       case 'attention':
