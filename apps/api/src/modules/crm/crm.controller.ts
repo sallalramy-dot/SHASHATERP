@@ -186,6 +186,17 @@ export class CrmController {
     return this.crm.updateCustomer(ctx, id, toColumns(b, customerMap));
   }
 
+  /** Merge this (duplicate) customer into another one. */
+  @Post('customers/:id/merge')
+  @RequirePermissions('crm.customers.manage')
+  mergeCustomer(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ intoId: z.string().uuid() }))) b: { intoId: string },
+  ) {
+    return this.crm.mergeCustomer(ctx, id, b.intoId);
+  }
+
   @Post('customers/:id/contacts')
   @RequirePermissions('crm.customers.manage')
   createContact(

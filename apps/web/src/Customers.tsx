@@ -432,6 +432,9 @@ export function CustomerPage({
         <Status value={c.status} />
         <span className="grow" />
         {canEdit && !editing && <button onClick={() => setEditing(true)}>Edit</button>}
+        {canEdit && !editing && c.status !== 'inactive' && (
+          <MergeCustomer id={c.id} name={c.name} />
+        )}
       </div>
       {editing ? (
         <Card title="Edit customer">
@@ -739,5 +742,67 @@ export function Activities({
         {!activities.length && <li className="muted">Nothing logged yet.</li>}
       </ul>
     </Card>
+  );
+}
+
+/**
+ * Merge a duplicate customer (often two spellings from old documents) into
+ * the one to keep: its contacts, opportunities, quotes and old documents move
+ * over, and the duplicate becomes inactive.
+ */
+function MergeCustomer({ id, name }: { id: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const [into, setInto] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const list = useApi<{ id: string; code: string; name: string; vat_trn: string | null }[]>(
+    open ? '/customers' : null,
+  );
+  if (!open)
+    return (
+      <button onClick={() => setOpen(true)} title="This customer is a duplicate of another one">
+        Merge into…
+      </button>
+    );
+  return (
+    <span className="toolbar">
+      <select value={into} onChange={(e) => setInto(e.target.value)}>
+        <option value="">Keep which customer?</option>
+        {(list.data ?? [])
+          .filter((x) => x.id !== id)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name} ({x.code}
+              {x.vat_trn ? `, TRN ${x.vat_trn}` : ''})
+            </option>
+          ))}
+      </select>
+      <button
+        className="primary"
+        disabled={!into || busy}
+        onClick={async () => {
+          const target = list.data?.find((x) => x.id === into);
+          if (!window.confirm(`Merge "${name}" into "${target?.name}"? ${name} becomes inactive.`))
+            return;
+          setBusy(true);
+          try {
+            await api(`/customers/${id}/merge`, {
+              method: 'POST',
+              body: JSON.stringify({ intoId: into }),
+            });
+            go(`/customers/${into}`);
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Merge
+      </button>
+      <button onClick={() => setOpen(false)}>Cancel</button>
+      {error && <span className="error">{error}</span>}
+    </span>
   );
 }

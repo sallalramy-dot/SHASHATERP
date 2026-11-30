@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
@@ -39,6 +40,15 @@ type Row = Record<string, unknown>;
  * CRM: customers, their contacts, the opportunity pipeline and activities.
  * Every change is written to the audit log in the same transaction.
  */
+/** What a customer merge moves to the surviving customer. */
+const MERGE_MOVES = [
+  'contacts',
+  'crm_activities',
+  'opportunities',
+  'quotations',
+  'legacy_documents',
+];
+
 @Injectable()
 export class CrmService {
   constructor(
@@ -171,6 +181,99 @@ export class CrmService {
         return row;
       })
       .catch((e) => rethrowUnique(e, `Customer code '${values.code}' already exists`));
+  }
+
+  /**
+   * Merge a duplicate customer into another (two spellings of one company,
+   * both created from old documents). Contacts, activities, opportunities,
+   * quotations and pre-ERP documents move to the surviving customer, which takes
+   * over any TRN, phone or email it lacks; the duplicate is set inactive with a
+   * note. Customers with orders, invoices, projects or service records are not
+   * merged automatically.
+   */
+  async mergeCustomer(ctx: RequestContext, id: string, intoId: string) {
+    if (id === intoId) throw new BadRequestException('Choose a different customer to merge into');
+    return this.db.transaction().execute(async (trx) => {
+      const rows = await trx
+        .selectFrom('customers')
+        .selectAll()
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', 'in', [id, intoId])
+        .forUpdate()
+        .execute();
+      const from = rows.find((r) => r.id === id);
+      const into = rows.find((r) => r.id === intoId);
+      if (!from || !into) throw new NotFoundException('Customer not found');
+      if (from.vat_trn && into.vat_trn && from.vat_trn !== into.vat_trn)
+        throw new ConflictException(
+          `They have different TRNs (${from.vat_trn} and ${into.vat_trn}): not the same company`,
+        );
+      // Every table that points at customers, found from the schema so new ones are not missed.
+      const refs = (
+        await sql<{ tbl: string; col: string }>`
+          SELECT c.conrelid::regclass::text AS tbl, a.attname AS col
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+           WHERE c.contype = 'f' AND c.confrelid = 'customers'::regclass`.execute(trx)
+      ).rows;
+      const blocking: string[] = [];
+      for (const r of refs.filter((x) => !MERGE_MOVES.includes(x.tbl))) {
+        const n = await sql<{
+          n: string;
+        }>`SELECT count(*) AS n FROM ${sql.table(r.tbl)} WHERE ${sql.ref(r.col)} = ${id}`.execute(
+          trx,
+        );
+        if (Number(n.rows[0]!.n)) blocking.push(`${r.tbl.replace(/_/g, ' ')} (${n.rows[0]!.n})`);
+      }
+      if (blocking.length)
+        throw new ConflictException(
+          `${from.name} has ${blocking.join(', ')}: these are not moved automatically`,
+        );
+      await sql`SELECT set_config('shashat.relink_party', 'on', true)`.execute(trx);
+      const moved: Record<string, number> = {};
+      for (const r of refs.filter((x) => MERGE_MOVES.includes(x.tbl))) {
+        const res =
+          await sql`UPDATE ${sql.table(r.tbl)} SET ${sql.ref(r.col)} = ${intoId} WHERE ${sql.ref(r.col)} = ${id}`.execute(
+            trx,
+          );
+        moved[r.tbl] = Number(res.numAffectedRows ?? 0);
+      }
+      await sql`SELECT set_config('shashat.relink_party', 'off', true)`.execute(trx);
+      const fill: Row = {};
+      for (const k of [
+        'vat_trn',
+        'trade_license_no',
+        'email',
+        'phone',
+        'website',
+        'name_ar',
+      ] as const)
+        if (!into[k] && from[k]) fill[k] = from[k];
+      if (Object.keys(fill).length)
+        await trx
+          .updateTable('customers')
+          .set(loose({ ...fill, updated_at: new Date() }))
+          .where('id', '=', intoId)
+          .execute();
+      await trx
+        .updateTable('customers')
+        .set({
+          status: 'inactive',
+          vat_trn: null,
+          notes: [from.notes, `Merged into ${into.code} ${into.name}`].filter(Boolean).join('\n'),
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'customer.merged',
+        entityType: 'customer',
+        entityId: intoId,
+        before: { merged: { id, code: from.code, name: from.name } },
+        after: { moved, filled: Object.keys(fill) },
+      });
+      return { id: intoId, moved, filled: Object.keys(fill) };
+    });
   }
 
   async updateCustomer(ctx: RequestContext, id: string, patch: Row) {

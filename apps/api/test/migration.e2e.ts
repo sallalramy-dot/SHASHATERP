@@ -443,4 +443,34 @@ describe('data migration (e2e)', () => {
     ).body;
     expect(archive.length).toBeGreaterThan(0);
   });
+
+  it('merges a duplicate customer, moving its pre-ERP documents', async () => {
+    const admin = await as(t, ADMIN);
+    const [quote] = (
+      await admin.get('/migration/history?type=quotation&search=SHA-QT-25-901').expect(200)
+    ).body;
+    expect(quote.customer_id).toBeTruthy();
+    const keep = await admin
+      .post('/customers')
+      .send({ name: 'Gulf Signs Trading LLC' })
+      .expect(201);
+    const res = await admin
+      .post(`/customers/${quote.customer_id}/merge`)
+      .send({ intoId: keep.body.id })
+      .expect(201);
+    expect(res.body.moved.legacy_documents).toBeGreaterThan(0);
+    const moved = (await admin.get(`/migration/history?customerId=${keep.body.id}`).expect(200))
+      .body;
+    expect(moved.map((d: { number: string }) => d.number)).toContain('SHA-QT-25-901');
+    const old = await admin.get(`/customers/${quote.customer_id}`).expect(200);
+    expect(old.body.status).toBe('inactive');
+    // The archive is still read-only outside a merge.
+    await expect(
+      t.db
+        .updateTable('legacy_documents')
+        .set({ customer_id: null })
+        .where('id', '=', quote.id)
+        .execute(),
+    ).rejects.toThrow(/read-only/);
+  });
 });
