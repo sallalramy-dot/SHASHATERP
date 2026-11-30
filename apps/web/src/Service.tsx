@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -470,6 +471,7 @@ export function TicketPage({
           </button>
         </Card>
       )}
+      <RecordTimeline entityType="service_ticket" entityId={id} />
     </section>
   );
 }

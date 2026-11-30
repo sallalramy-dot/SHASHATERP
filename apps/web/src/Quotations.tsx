@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api, currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { parsePasted } from './excel';
@@ -1306,6 +1307,7 @@ export function QuotationPage({
       {q.can_see_costs && (
         <RecordWorkbooks entityType="quotation" entityId={q.id} canCreate={canManage} />
       )}
+      <RecordTimeline entityType="quotation" entityId={id} />
     </section>
   );
 }

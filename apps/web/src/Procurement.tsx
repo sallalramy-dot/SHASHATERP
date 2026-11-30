@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -865,6 +866,7 @@ export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) 
         )}
         <ErrorText error={action.error} />
       </Card>
+      <RecordTimeline entityType="supplier" entityId={id} />
     </section>
   );
 }
@@ -2437,6 +2439,7 @@ export function PurchaseOrderPage({
           </ul>
         </Card>
       )}
+      <RecordTimeline entityType="purchase_order" entityId={id} />
     </section>
   );
 }

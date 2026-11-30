@@ -29,6 +29,7 @@ import { PlatformModule } from './modules/platform/platform.module';
 import { MigrationModule } from './modules/migration/migration.module';
 import { ViewsModule } from './modules/views/views.module';
 import { WorkbooksModule } from './modules/workbooks/workbooks.module';
+import { TimelineModule } from './modules/timeline/timeline.module';
 import { FxModule } from './modules/fx/fx.module';
 
 /**
@@ -67,6 +68,7 @@ import { FxModule } from './modules/fx/fx.module';
     MigrationModule,
     ViewsModule,
     WorkbooksModule,
+    TimelineModule,
     FxModule,
   ],
   controllers: [HealthController],

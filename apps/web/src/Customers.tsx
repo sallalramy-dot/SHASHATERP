@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api, currentUserId } from './api';
 import { CustomerCredit } from './Controls';
 import { DataTable, type Column } from './DataTable';
@@ -520,6 +521,7 @@ export function CustomerPage({
         </Card>
       )}
       <Activities customerId={id} activities={c.activities} canEdit={canEdit} onChange={reload} />
+      <RecordTimeline entityType="customer" entityId={id} />
     </section>
   );
 }

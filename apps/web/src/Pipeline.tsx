@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import { Activities, type Customer } from './Customers';
 import { RecordWorkbooks } from './Workbook';
@@ -390,6 +391,7 @@ export function OpportunityPage({
         onChange={reload}
       />
       <RecordWorkbooks entityType="opportunity" entityId={o.id} canCreate={canEdit} />
+      <RecordTimeline entityType="opportunity" entityId={id} />
     </section>
   );
 }

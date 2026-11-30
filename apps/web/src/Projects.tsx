@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import { RecordWorkbooks } from './Workbook';
 import {
@@ -456,6 +457,7 @@ export function ProjectPage({
       )}
       {tab === 'costs' && costs.data && <CostsCard c={costs.data} />}
       {tab === 'ledger' && <ProjectLedger id={id} />}
+      <RecordTimeline entityType="project" entityId={id} />
     </section>
   );
 }

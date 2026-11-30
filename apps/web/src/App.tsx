@@ -33,6 +33,7 @@ function lazyScreen<M extends Record<K, AnyScreen>, K extends keyof M>(
 }
 const FxRatesPage = lazyScreen(() => import('./Controls'), 'FxRatesPage');
 const WorkbookPage = lazyScreen(() => import('./Workbook'), 'WorkbookPage');
+const ExceptionsPage = lazyScreen(() => import('./Timeline'), 'ExceptionsPage');
 const Home = lazyScreen(() => import('./Home'), 'Home');
 const CompanySettings = lazyScreen(() => import('./Admin'), 'CompanySettings');
 const SalesSettingsPage = lazyScreen(() => import('./Admin'), 'SalesSettingsPage');
@@ -253,6 +254,13 @@ export function App() {
       items: [{ path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') }],
     },
     {
+      key: 'attention',
+      zone: 'work',
+      label: 'Needs attention',
+      icon: 'bell',
+      items: [{ path: 'attention', label: 'Needs attention', show: true }],
+    },
+    {
       key: 'my-hr',
       zone: 'work',
       label: 'My HR',
@@ -440,6 +448,8 @@ export function App() {
         return <Home can={can} companyName={company?.legal_name ?? ''} />;
       case 'inbox':
         return <Inbox />;
+      case 'attention':
+        return <ExceptionsPage />;
       case 'migration':
         return id ? (
           <MigrationBatchPage

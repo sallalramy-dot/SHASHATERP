@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   Card,
@@ -539,6 +540,7 @@ export function ProductPage({
           </table>
         </Card>
       )}
+      <RecordTimeline entityType="product" entityId={id} />
     </section>
   );
 }

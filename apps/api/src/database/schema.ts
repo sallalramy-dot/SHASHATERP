@@ -2520,6 +2520,18 @@ export interface WorkbookData {
   bold?: string[];
 }
 
+export interface RecordCommentsTable {
+  id: Generated<string>;
+  company_id: string;
+  entity_type: string;
+  entity_id: string;
+  author_id: string;
+  body: string;
+  mentions: ColumnType<string[], string[] | undefined, string[]>;
+  created_at: Timestamp;
+  deleted_at: TimestampNullable;
+}
+
 export interface ImportBatchesTable {
   id: Generated<string>;
   company_id: string;
@@ -2714,6 +2726,7 @@ export interface DB {
   fx_rates: FxRatesTable;
   credit_releases: CreditReleasesTable;
   workbooks: WorkbooksTable;
+  record_comments: RecordCommentsTable;
 }
 
 export type User = Selectable<UsersTable>;

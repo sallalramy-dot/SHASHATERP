@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -861,6 +862,7 @@ export function InvoicePage({ id, canManage }: { id: string; canManage: boolean 
           </table>
         </Card>
       )}
+      <RecordTimeline entityType="customer_invoice" entityId={id} />
     </section>
   );
 }
@@ -1421,6 +1423,7 @@ export function BillPage({
           </table>
         </Card>
       )}
+      <RecordTimeline entityType="vendor_bill" entityId={id} />
     </section>
   );
 }
