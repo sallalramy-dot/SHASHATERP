@@ -23,8 +23,10 @@ What it reads (SHASHAT's own templates, see docs/data-migration.md):
   * Inquires/**/QT-NNN *.pdf                 quotations            -> quotation
 Everything else is counted in the inventory but not turned into records.
 
-Needs `pdftotext` (poppler-utils). PDFs with no text layer are reported as
-flagged records so they can be read by OCR or by hand.
+Needs `pdftotext` and `pdftoppm` (poppler-utils). PDFs with no text layer are
+read with OCR when `tesseract` is installed (English + Arabic); OCR records are
+flagged so every number is checked against the PDF. Without tesseract they are
+reported as flagged records to read by hand.
 """
 import argparse
 import hashlib
@@ -33,8 +35,10 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from decimal import Decimal, InvalidOperation
 
 VERSION = 'shashat-extract 0.1'
@@ -51,6 +55,25 @@ def text_of(path):
                               text=True, timeout=60).stdout
     except (subprocess.SubprocessError, OSError):
         return ''
+
+
+def ocr_text(path, pages=4):
+    """Text of a scanned PDF via tesseract (first few pages), or '' if OCR is unavailable."""
+    if not shutil.which('tesseract') or not shutil.which('pdftoppm'):
+        return ''
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            subprocess.run(['pdftoppm', '-r', '300', '-gray', '-png', '-l', str(pages), path, os.path.join(d, 'p')],
+                           capture_output=True, timeout=600)
+            out = []
+            for img in sorted(os.listdir(d)):
+                out.append(subprocess.run(['tesseract', os.path.join(d, img), 'stdout', '-l', 'eng+ara', '--psm', '6',
+                                           '-c', 'preserve_interword_spaces=1'],
+                                          capture_output=True, text=True, timeout=600,
+                                          env={**os.environ, 'OMP_THREAD_LIMIT': '1'}).stdout)
+            return '\n'.join(out)
+        except (subprocess.SubprocessError, OSError):
+            return ''
 
 
 def find(rx, t, flags=re.I):
@@ -107,8 +130,10 @@ class Batch:
         self.parties = {}
 
     def party(self, kind, name, trn, src, **extra):
-        if not name:
+        # OCR and loose layouts sometimes hand us a slogan or a label instead of a name.
+        if not name or len(name.strip(' .,:')) < 4 or re.search(r'illuminating the future|bank address|^shashat', name, re.I):
             return
+        name = name.strip(' .,:')
         key = (kind, trn or name.strip().lower())
         if key in self.parties:
             return
@@ -258,11 +283,15 @@ def supplier_po(b, t, src):
     flags = []
     sup = next((n.strip() for n in re.findall(r'Name\s*:\s*(.+?)(?:\s{2,}|$)', t, re.I | re.M)
                 if 'shashat' not in n.lower()), None)
-    num = find(r'PO#\s*:\s*(\S+)', t)
+    num = (find(r'PO#\s*:\s*(\S+)', t) or '').strip(' .,;') or None
     cur = 'USD' if re.search(r'\bUSD\b', t) else 'AED'
-    total = line_amount(t, r'total', r'sub\s*-?total|before|excl')
-    net = line_amount(t, r'sub\s*-?total|total (?:before|excl)')
-    vat = line_amount(t, r'\bVAT\b|value added tax', r'total|excl|TRN')
+    def pa(inc, exc=None):
+        return line_amount(t, inc, exc) or line_amount(t, inc, exc, CUR_AMOUNT)
+    total = pa(r'total', r'sub\s*-?total|before|excl')
+    net = pa(r'sub\s*-?total|total (?:before|excl)')
+    if net is None and re.search(r'total[^\n]*includ\w*\s*vat', t, re.I):
+        net = pa(r'^\s*Total Amount\s*(?:\((?:AED|USD)\))?\s*:')
+    vat = pa(r'\bVAT\b|value added tax', r'total|excl|TRN')
     trn = next(iter(counterparty_trns(t)), None)
     date = iso(find(r'^\s*Date\s*:\s*([A-Za-z]+ \d{1,2}, \d{4}|[\d/]+)', t, re.M))
     if not num:
@@ -279,6 +308,30 @@ def supplier_po(b, t, src):
                                'supplier_pi': find(r'PI Number:\s*(\S+)', t), 'incoterms': find(r'Incoterms:\s*([^\n]+)', t),
                                'payment_terms': find(r'Payment(?: Terms)?:\s*([^\n]+)', t),
                                'project': find(r'Project:\s*([^\n]+)', t)}, src, flags, 0.85)
+
+
+def unlabelled_total(t, vat, flags):
+    """Old templates print the total as a bare 'AED 389,200' line with no 'Total' word.
+    Take the last bare amount line and cross-check it against the line prices and VAT."""
+    lines = t.splitlines()
+    bare = [i for i, l in enumerate(lines) if re.fullmatch(r'(?:\s*' + CUR_AMOUNT + r')+\s*', l)]
+    if not bare:
+        return None, None, vat
+    i = bare[-1]
+    amount = money(re.findall(CUR_AMOUNT, lines[i])[-1])  # AED is printed last when USD is shown too
+    if vat is not None:
+        net = amount - vat
+        flags.append(f'Total line has no label: read {fmt(amount)} as the total incl. VAT (net {fmt(net)})')
+        return net, amount, vat
+    prices = [money(x) * (-1 if re.search(r'discount', l, re.I) else 1)
+              for l in lines[:i] if not re.search(r'vat', l, re.I) for x in re.findall(CUR_AMOUNT + r'\s*$', l)]
+    s = sum(prices) if prices else None
+    check = 'matches the sum of the line prices' if s is not None and abs(s - amount) <= 1 else \
+        f'does NOT match the sum of the line prices ({fmt(s)})' if s is not None else 'line prices not found to check'
+    excl = re.search(r'exclud\w* any vat|excl\.? vat', t, re.I)
+    flags.append(f'Total line has no label: read {fmt(amount)} as the total ({check})' +
+                 ('; quote says excluding VAT' if excl else ''))
+    return amount, amount, None
 
 
 def quotation(b, t, src):
@@ -304,6 +357,11 @@ def quotation(b, t, src):
         else:
             flags.append('Customer name not found: fill it in from the PDF')
     date = iso(find(r'Date\s*:\s*(' + MONTHS + r' \d{1,2}, \d{4})', t))
+    if not re.search(r'quotation|quote ref|proposal', t, re.I):
+        what = 'a site acceptance test (SAT) form' if re.search(r'SITE ACCEPTANCE TEST', t) else 'not a quotation'
+        b.add('quotation', ref, {'number': ref, 'revision': os.path.basename(src)}, src,
+              [f'This file is {what}, not the quote: the real {ref} PDF is not in OneDrive. Reject, or attach the right file'], 0.1)
+        return
     cur = 'USD' if re.search(r'Total[^\n]*\b(?:USD|US\$)', t) else 'AED'
     def qa(inc, exc=None):
         return line_amount(t, inc, exc) or line_amount(t, inc, exc, CUR_AMOUNT)
@@ -315,6 +373,8 @@ def quotation(b, t, src):
     if net is None and total is not None and vat is not None:
         net = total - vat
         flags.append(f'Subtotal not printed; derived as {fmt(net)} from the total less VAT')
+    if net is None and total is None:
+        net, total, vat = unlabelled_total(t, vat, flags)
     if net is None:
         flags.append('Quote total not found')
     if not date:
@@ -395,14 +455,23 @@ def main():
             known_hashes.add(h)
             file_hash[rel] = h
             t = text_of(p)
+            ocr = False
+            if not t.strip():
+                t, ocr = ocr_text(p), True
             if not t.strip():
                 b.add(kind, os.path.basename(rel), {}, rel, ['No text layer (scanned PDF): needs OCR or manual entry'], 0.1)
                 continue
+            before = len(b.records)
             try:
                 {'customer_invoice': customer_invoice, 'customer_po': customer_po,
                  'supplier_po': supplier_po, 'quotation': quotation}[kind](b, t, rel)
             except Exception as e:  # keep going: one odd file must not stop the batch
                 b.add(kind, os.path.basename(rel), {}, rel, [f'Could not parse: {e}'], 0.1)
+            if ocr:
+                for r in b.records[before:]:
+                    r['flags'].insert(0, 'Read by OCR from a scan: check every name and number against the PDF')
+                    r['confidence'] = min(r['confidence'], 0.5)
+                    r['data']['ocr'] = True
     # The same document often exists several times (signed copy, revision): flag repeats.
     refs = collections.defaultdict(list)
     for r in b.records:

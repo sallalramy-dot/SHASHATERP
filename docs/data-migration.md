@@ -13,6 +13,13 @@ its controls.
    score and review flags (VAT not 5%, a total that does not add up, a
    missing TRN, a cancelled file, two files with one number, an ambiguous
    date, a scanned PDF with no text).
+   Scanned PDFs are read with OCR when `tesseract` is installed
+   (`apt-get install tesseract-ocr tesseract-ocr-ara`). OCR records are
+   flagged _Read by OCR_ and capped at 50% confidence, because OCR can misread
+   a digit: check every name and number against the PDF before approving.
+   Old quotation templates that print the total without the word "Total" are
+   read from the last bare amount line and cross-checked against the line
+   prices (or against the VAT line), with a flag either way.
 2. **Stage.** Upload the batch on _Administration › Data migration_
    (`POST /api/v1/migration/batches`, permission `migration.load`).
    Nothing reaches customers, suppliers or the archive yet.
