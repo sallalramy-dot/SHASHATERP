@@ -294,6 +294,98 @@ project), balance sheet (with the current year's result as a line, since
 there are no year-end closing journals), receivables and payables ageing by
 due date, and an account ledger with running balance.
 
+## People, maintenance and service (Phase 5)
+
+Four modules: `hr` (employees, leave, attendance, overtime, expense claims,
+payroll and WPS), `maintenance` (equipment, plans, work orders, spare parts,
+calibration), `service` (installed base, warranty, SLAs, tickets, visits,
+service invoicing, RMA and repairs) and `governance` (segregation of duties,
+access reviews, the control report and scheduled controls). Migration
+`0005_enterprise_services.sql` adds their tables; the first call for a
+company installs HR settings, the eight UAE leave types, the starter SLA and
+warranty policy, and the numbering (EMP, LV, OT, EXP, PAY, MR, WO, IB, ST,
+RMA). Everything is editable in the app.
+
+**UAE labour rules** live as pure, unit-tested functions in
+`hr/uae-labour.ts` (Federal Decree-Law 33 of 2021): annual leave accrual
+(Art. 29), sick and maternity pay tiers (Art. 30–31), overtime on basic wage
+(Art. 19, 125% / 150%), end-of-service gratuity (Art. 51, 21 then 30 days of
+basic per year, capped at two years' wage) and validation of WPS
+identifiers. HR settings hold the parameters (weekend, hours per day,
+daily-rate divisor, overtime rates, carry-forward, probation, document alert
+days, data retention).
+
+**Employees and privacy.** An employee optionally links to a user, has a
+grade, a dated salary history (basic, housing, transport, other) and WPS
+bank details. Salary and bank changes are separate, audited actions
+(`hr.salary.manage`); the salary fields are hidden from anyone without
+`hr.salary.read`, and personal data (passport, Emirates ID, IBAN, address)
+from anyone without `hr.personal.read`. Viewing personal data is itself
+audited (UAE PDPL). Leavers are anonymised `retention_years_after_exit`
+after exit; payroll and ledger figures stay.
+
+**Leave, attendance, overtime, claims.** Leave requests go through approval
+(`leave_request`); balances are computed from accrual, adjustments and
+approved or pending requests, so they cannot go negative by accident.
+Attendance can be typed or imported from CSV (a time clock export); overtime
+needs approval (`overtime_request`) and is paid in the next payroll. Expense
+claims (`expense_claim`) post on approval to expense and employee claims
+payable (with input VAT when the claim line carries a VAT amount), and are
+paid either by finance or through payroll.
+
+**Payroll.** A run per month: calculate (basic, allowances, overtime, unpaid
+leave and sick-tier deductions, adjustments, advances recovered, claims
+reimbursed), review exceptions (missing WPS details, new joiners and
+leavers, salary or bank changes since the last run, pay outside the grade
+band, negative net), reconcile with the provider's
+results (`payroll_mode = provider`; differences above `provider_tolerance`
+need a note), approve (`payroll_run`: Finance Manager, then CEO; anyone who
+changed a salary or bank detail in the period is excluded as approver),
+post, produce the WPS SIF file and mark paid. Posting books gross pay to
+salaries (or to project labour for staff charged to a project), net pay to
+salaries payable, and tops up the gratuity and leave salary provisions to
+the liability at month end, so the balance sheet carries EOSB and leave
+liabilities (blueprint gap 9).
+
+| Event                                  | Debit                                             | Credit                                               |
+| -------------------------------------- | ------------------------------------------------- | ---------------------------------------------------- |
+| Payroll posted                         | Salaries / project labour; EOSB and leave expense | Salaries payable; advances; EOSB and leave provision |
+| Payroll paid                           | Salaries payable                                  | Bank                                                 |
+| Expense claim approved                 | Expense; input VAT                                | Employee claims payable                              |
+| Spare parts to maintenance             | Repairs and maintenance                           | Inventory                                            |
+| Parts under warranty / RMA replacement | Warranty and service costs                        | Inventory                                            |
+| Chargeable service                     | (customer invoice, Phase 4 posting)               | Service revenue; output VAT                          |
+| RMA credit                             | (credit note, Phase 4 posting)                    |                                                      |
+
+**Maintenance.** Equipment has a criticality (A, B, C), an optional meter
+and calibration flag, and links to a fixed asset and an MES resource id.
+Plans fire by days or meter reading; the generator keeps one open work
+order per plan. Anyone can report a fault (`maintenance.request`); a
+machine-down report marks the equipment down until the corrective work
+order is completed. Completing needs the checklist done, a remedy for
+corrective work and a result for calibration work; a failed calibration sets
+the equipment out of calibration. Labour is booked at the employee's
+hourly cost for reporting; parts are issued from stock through the ledger.
+The reliability report gives failures, downtime, MTBF, MTTR, availability,
+PM compliance and cost per equipment.
+
+**Service.** The installed base is registered from a sales order's
+deliveries (one record per serial, or one for a quantity) with the default
+warranty policy, or by hand. A ticket found by serial number takes the
+customer, warranty coverage and SLA; response and resolution deadlines come
+from the SLA by priority (P1–P4), first response is the first
+customer-visible note, visit or move into work, and breaches are flagged by the scheduled
+control. Chargeable tickets produce a draft customer invoice (labour at the
+rate given plus parts at cost ÷ (1 − margin)). An RMA (`rma` approval:
+Service Manager, Operations Director from AED 20,000) is received into
+custody off the books, repaired with a repair log, replaced from stock or
+credited with a credit note against the original invoice.
+
+**Governance.** See [governance.md](governance.md): SoD rules enforced at
+role grant, conflicted approvers excluded from approval steps, approval
+deadlines with reminders and escalation, periodic access reviews, a control
+report, and scheduled controls with run evidence.
+
 ## MES readiness
 
 - Every record has a UUID primary key that can be shared with other systems without collisions.
@@ -313,6 +405,8 @@ due date, and an account ledger with running balance.
 - Requisition and PO lines carry `sales_order_line_id`, `bom_id` and `project_reference` for traceability.
 - Every ledger line can carry a project, WBS element and cost category, so labour and machine time booked by an
   MES later post to the same project cost report.
+- Equipment carries `mes_resource_id`, and work orders, downtime and calibration status are what an MES needs to
+  know whether a machine can be scheduled; attendance can be fed by the MES or a time clock through the CSV import.
 
 ## Conventions
 

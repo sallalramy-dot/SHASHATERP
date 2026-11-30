@@ -33,6 +33,7 @@ export async function setup(): Promise<TestContext> {
     DEV_AUTH_SECRET: 'test-secret-test-secret-test-secret-123',
     EMAIL_DRIVER: 'none',
     NOTIFICATION_WORKER_ENABLED: 'false',
+    SCHEDULER_ENABLED: 'false',
     STORAGE_DRIVER: 'local',
     STORAGE_LOCAL_DIR: mkdtempSync(join(tmpdir(), 'shashat-docs-')),
   });

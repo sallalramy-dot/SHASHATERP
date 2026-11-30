@@ -10,6 +10,7 @@ import { DATABASE, Database } from '../../database/database';
 import { rethrowUnique } from '../../common/db-errors';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService, diff } from '../audit/audit.service';
+import { SodService, type SodConflict, type SodOverride } from './sod.service';
 import { hasGroupPermission } from './authorization.service';
 
 export interface UserInput {
@@ -45,6 +46,7 @@ export class UsersService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
+    private readonly sod: SodService,
   ) {}
 
   async list(companyId: string, search?: string) {
@@ -150,6 +152,7 @@ export class UsersService {
     userId: string,
     roleId: string,
     scope: 'company' | 'group',
+    sodOverride?: SodOverride | null,
   ) {
     await this.assertExists(userId);
     const role = await this.db
@@ -167,9 +170,13 @@ export class UsersService {
       );
     }
     const companyId = scope === 'group' ? null : ctx.companyId!;
+    let warnings: SodConflict[] = [];
     await this.db
       .transaction()
       .execute(async (trx) => {
+        // ASSUMPTION: a group-wide grant is checked against the company the
+        // administrator is working in; the SoD report covers each company.
+        warnings = await this.sod.checkGrant(trx, ctx, userId, roleId, sodOverride);
         const row = await trx
           .insertInto('user_roles')
           .values({ user_id: userId, role_id: roleId, company_id: companyId })
@@ -179,11 +186,16 @@ export class UsersService {
           action: 'user.role_granted',
           entityType: 'user',
           entityId: userId,
-          after: { assignment_id: row.id, role: role.code, company_id: companyId },
+          after: {
+            assignment_id: row.id,
+            role: role.code,
+            company_id: companyId,
+            ...(warnings.length && { sod_warnings: warnings.map((w) => w.code) }),
+          },
         });
       })
       .catch((e) => rethrowUnique(e, 'The user already has this role'));
-    return this.get(ctx.companyId!, userId);
+    return { ...(await this.get(ctx.companyId!, userId)), sod_warnings: warnings };
   }
 
   async revokeRole(ctx: RequestContext, userId: string, assignmentId: string) {

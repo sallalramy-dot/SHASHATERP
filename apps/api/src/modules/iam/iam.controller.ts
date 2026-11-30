@@ -32,6 +32,14 @@ const userUpdate = userCreate
 const roleAssign = z.object({
   roleId: z.string().uuid(),
   scope: z.enum(['company', 'group']).default('company'),
+  sodOverride: z
+    .object({
+      reason: z.string().trim().min(5).max(1000),
+      compensatingControl: z.string().trim().min(5).max(1000),
+      expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    .nullable()
+    .optional(),
 });
 const roleCreate = z.object({
   code: z.string().regex(/^[a-z][a-z0-9_]{1,49}$/, 'lowercase letters, digits and _'),
@@ -86,7 +94,7 @@ export class IamController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body(zbody(roleAssign)) body: z.infer<typeof roleAssign>,
   ) {
-    return this.users.assignRole(ctx, id, body.roleId, body.scope);
+    return this.users.assignRole(ctx, id, body.roleId, body.scope, body.sodOverride);
   }
 
   @Delete('users/:id/roles/:assignmentId')

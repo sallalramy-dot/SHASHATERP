@@ -9,6 +9,8 @@ export interface PolicyStepInput {
   approverRoleId?: string | null;
   approverUserId?: string | null;
   minAmount?: string | null;
+  /** Hours before a reminder; at twice this the step escalates. */
+  dueHours?: number | null;
 }
 
 export interface PolicyInput {
@@ -56,6 +58,7 @@ export class PoliciesService {
         's.approver_user_id',
         'u.display_name as approver_user_name',
         's.min_amount',
+        's.due_hours',
       ])
       .where(
         's.policy_id',
@@ -132,6 +135,7 @@ export class PoliciesService {
             approver_role_id: s.approverKind === 'role' ? s.approverRoleId! : null,
             approver_user_id: s.approverKind === 'user' ? s.approverUserId! : null,
             min_amount: s.minAmount ?? null,
+            due_hours: s.dueHours ?? null,
           })),
         )
         .execute();

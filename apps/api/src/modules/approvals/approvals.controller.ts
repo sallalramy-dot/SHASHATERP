@@ -38,6 +38,7 @@ const policySchema = z.object({
         approverRoleId: z.string().uuid().nullable().optional(),
         approverUserId: z.string().uuid().nullable().optional(),
         minAmount: money.nullable().optional(),
+        dueHours: z.number().int().min(1).max(2160).nullable().optional(),
       }),
     )
     .min(1)

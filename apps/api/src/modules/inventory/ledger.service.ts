@@ -4,6 +4,7 @@ import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { DB, MoveType } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
+import type { MappingKey } from '../finance/chart-template';
 import { PostingService, type StockPostingMove } from '../finance/posting.service';
 
 export interface MoveInput {
@@ -35,6 +36,8 @@ export interface MoveInput {
    * (credited to the landed-cost accrual instead of GRNI).
    */
   landedUnitCost?: Decimal.Value | null;
+  /** Issues: post to this expense instead of cost of sales (maintenance and warranty spares). */
+  expenseKey?: MappingKey | null;
 }
 
 /** Location kinds whose stock can be reserved, issued and transferred freely. */
@@ -298,6 +301,7 @@ export class LedgerService {
         projectReference: m.projectReference ?? null,
         salesOrderId: m.salesOrderId ?? null,
         reason: m.reason ?? null,
+        expenseKey: m.expenseKey ?? null,
       });
     }
     await this.posting.postStock(trx, ctx, valued);

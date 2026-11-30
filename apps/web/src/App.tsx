@@ -40,7 +40,34 @@ import {
   ReportsPage,
   VatPage,
 } from './Finance';
+import { AccessReviewPage, AccessReviews, ControlReport, JobsPage, SodPage } from './Governance';
+import {
+  ClaimPage,
+  EmployeeList,
+  EmployeePage,
+  HrSettingsPage,
+  LeaveDesk,
+  MyHr,
+  PayrollList,
+  PayrollPage,
+} from './HR';
+import {
+  EquipmentList,
+  EquipmentPage,
+  ReliabilityPage,
+  WorkOrderList,
+  WorkOrderPage,
+} from './Maintenance';
 import { ProjectList, ProjectPage } from './Projects';
+import {
+  AssetPage as InstalledAssetPage,
+  InstalledBase,
+  RmaList,
+  RmaPage,
+  SlaReportPage,
+  TicketList,
+  TicketPage,
+} from './Service';
 import { SalesOrderList, SalesOrderPage } from './SalesOrders';
 import {
   AdjustmentList,
@@ -125,7 +152,10 @@ export function App() {
   const groups: { label: string; items: NavItem[] }[] = [
     {
       label: 'Work',
-      items: [{ path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') }],
+      items: [
+        { path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') },
+        { path: 'my-hr', label: 'My HR', show: can('hr.self') },
+      ],
     },
     {
       label: 'Sales',
@@ -167,6 +197,32 @@ export function App() {
       ],
     },
     {
+      label: 'Service',
+      items: [
+        { path: 'service-tickets', label: 'Tickets', show: can('service.read') },
+        { path: 'installed-base', label: 'Installed base', show: can('service.read') },
+        { path: 'rmas', label: 'Returns (RMA)', show: can('service.read') },
+        { path: 'sla-report', label: 'SLA performance', show: can('service.read') },
+      ],
+    },
+    {
+      label: 'Maintenance',
+      items: [
+        { path: 'equipment', label: 'Equipment', show: can('maintenance.request') },
+        { path: 'work-orders', label: 'Work orders', show: can('maintenance.read') },
+        { path: 'reliability', label: 'Reliability', show: can('maintenance.read') },
+      ],
+    },
+    {
+      label: 'People',
+      items: [
+        { path: 'employees', label: 'Employees', show: can('hr.employees.read') },
+        { path: 'leave-desk', label: 'Leave & attendance', show: can('hr.leave.manage') },
+        { path: 'payroll', label: 'Payroll', show: can('hr.salary.read') },
+        { path: 'hr-settings', label: 'HR rules', show: can('hr.employees.read') },
+      ],
+    },
+    {
       label: 'Projects',
       items: [{ path: 'projects', label: 'Projects', show: can('projects.read') }],
     },
@@ -194,6 +250,15 @@ export function App() {
         { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
       ],
     },
+    {
+      label: 'Governance',
+      items: [
+        { path: 'governance', label: 'Control report', show: can('governance.read') },
+        { path: 'sod', label: 'Segregation of duties', show: can('governance.read') },
+        { path: 'access-reviews', label: 'Access reviews', show: can('governance.read') },
+        { path: 'jobs', label: 'Scheduled controls', show: can('governance.read') },
+      ],
+    },
   ];
   const visible = groups
     .map((g) => ({ ...g, items: g.items.filter((i) => i.show) }))
@@ -207,11 +272,22 @@ export function App() {
         opportunities: 'pipeline',
         boms: 'products',
         labels: 'warehouses',
+        'hr-claims': 'my-hr',
       } as Record<string, string>
     )[page ?? ''] ?? page;
 
   const screen = () => {
     if (!page) return <p>Welcome. You have no modules yet; ask an administrator for a role.</p>;
+    // Reviewers reach an access review from their notification without governance access.
+    if (page === 'governance' && id === 'access-reviews' && route[2] && can('hr.self'))
+      return (
+        <AccessReviewPage
+          id={route[2]}
+          userId={me.user.id}
+          canManage={can('governance.manage')}
+          canComplete={can('governance.manage') && can('iam.roles.manage')}
+        />
+      );
     if (!allowed.includes(section))
       return <p className="error">You do not have access to this page.</p>;
     switch (page) {
@@ -416,6 +492,80 @@ export function App() {
         );
       case 'sales-settings':
         return <SalesSettingsPage canManage={can('sales.settings.manage')} />;
+      case 'my-hr':
+        return <MyHr />;
+      case 'hr-claims':
+        return id ? <ClaimPage id={id} canPost={can('finance.expenses.manage')} /> : <MyHr />;
+      case 'employees':
+        return id ? (
+          <EmployeePage
+            id={id}
+            canManage={can('hr.employees.manage')}
+            canSalary={can('hr.salary.manage')}
+          />
+        ) : (
+          <EmployeeList canCreate={can('hr.employees.manage')} />
+        );
+      case 'leave-desk':
+        return <LeaveDesk />;
+      case 'payroll':
+        return id ? (
+          <PayrollPage
+            id={id}
+            canManage={can('hr.payroll.manage')}
+            canPay={can('finance.payments.manage')}
+          />
+        ) : (
+          <PayrollList canManage={can('hr.payroll.manage')} />
+        );
+      case 'hr-settings':
+        return <HrSettingsPage canManage={can('hr.settings.manage')} />;
+      case 'equipment':
+        return id && can('maintenance.read') ? (
+          <EquipmentPage
+            id={id}
+            canManage={can('maintenance.manage')}
+            canCalibrate={can('maintenance.calibration.manage')}
+          />
+        ) : (
+          <EquipmentList canManage={can('maintenance.manage')} />
+        );
+      case 'work-orders':
+        return id ? (
+          <WorkOrderPage id={id} canManage={can('maintenance.manage')} />
+        ) : (
+          <WorkOrderList canManage={can('maintenance.manage')} />
+        );
+      case 'reliability':
+        return <ReliabilityPage />;
+      case 'service-tickets':
+        return id ? (
+          <TicketPage
+            id={id}
+            canManage={can('service.manage')}
+            canRma={can('service.rma.manage')}
+          />
+        ) : (
+          <TicketList canManage={can('service.manage')} />
+        );
+      case 'installed-base':
+        return id ? (
+          <InstalledAssetPage id={id} />
+        ) : (
+          <InstalledBase canManage={can('service.manage')} />
+        );
+      case 'rmas':
+        return id ? <RmaPage id={id} canManage={can('service.rma.manage')} /> : <RmaList />;
+      case 'sla-report':
+        return <SlaReportPage />;
+      case 'governance':
+        return <ControlReport />;
+      case 'sod':
+        return <SodPage canManage={can('governance.manage')} />;
+      case 'access-reviews':
+        return <AccessReviews canManage={can('governance.manage')} />;
+      case 'jobs':
+        return <JobsPage canManage={can('governance.manage')} />;
       default:
         return <p className="error">Page not found.</p>;
     }

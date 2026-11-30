@@ -17,6 +17,9 @@ export const APPROVABLE_DOCUMENT_TYPES = [
   'credit_note',
   'leave_request',
   'expense_claim',
+  'overtime_request',
+  'payroll_run',
+  'rma',
 ] as const;
 
 export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[number], string> = {
@@ -32,6 +35,9 @@ export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[num
   credit_note: 'Credit note',
   leave_request: 'Leave request',
   expense_claim: 'Expense claim',
+  overtime_request: 'Overtime request',
+  payroll_run: 'Payroll run',
+  rma: 'RMA (replacement or credit)',
 };
 
 export type ApprovalRequestStatus =
