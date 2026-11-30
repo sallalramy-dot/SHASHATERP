@@ -24,6 +24,7 @@ import {
   useWarehouses,
 } from './ui';
 import { currentUserId } from './api';
+import { TrnValue } from './Trn';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
@@ -59,6 +60,8 @@ interface SupplierRow {
 interface Supplier extends SupplierRow {
   name_ar: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed?: string | null;
+  vat_trn_issue?: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;
@@ -557,7 +560,7 @@ function SupplierForm({ supplier, onCancel }: { supplier?: Supplier; onCancel: (
     category: s?.category ?? '',
     country: s?.country ?? 'United Arab Emirates',
     currency: s?.currency ?? 'AED',
-    vatTrn: s?.vat_trn ?? '',
+    vatTrn: s?.vat_trn ?? s?.vat_trn_as_printed ?? '',
     tradeLicenseNo: s?.trade_license_no ?? '',
     email: s?.email ?? '',
     phone: s?.phone ?? '',
@@ -741,7 +744,9 @@ export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) 
               {[s.address?.line1, s.address?.city, s.country].filter(Boolean).join(', ') || '–'}
             </dd>
             <dt>TRN</dt>
-            <dd>{s.vat_trn ?? '–'}</dd>
+            <dd>
+              <TrnValue trn={s.vat_trn} printed={s.vat_trn_as_printed} issue={s.vat_trn_issue} />
+            </dd>
             <dt>Contact</dt>
             <dd>
               {[s.contact_name, s.contact_email, s.contact_phone].filter(Boolean).join(' · ') ||

@@ -54,7 +54,10 @@ describe('commercial modules (e2e)', () => {
       const detail = await sales.get(`/customers/${customerId}`).expect(200);
       const primaries = detail.body.contacts.filter((x: { is_primary: boolean }) => x.is_primary);
       expect(primaries.map((x: { id: string }) => x.id)).toEqual([second.body.id]);
-      await sales.post('/customers').send({ name: 'Bad TRN', vatTrn: '123' }).expect(400);
+      await sales
+        .post('/customers')
+        .send({ name: 'Bad TRN', vatTrn: '1'.repeat(41) })
+        .expect(400);
     });
 
     it('keeps the pipeline and refuses "lost" without a reason', async () => {

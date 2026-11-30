@@ -484,4 +484,34 @@ describe('data migration (e2e)', () => {
         .execute(),
     ).rejects.toThrow(/read-only/);
   });
+
+  it('keeps a TRN that is not 15 digits as printed, with the reason and a review comment', async () => {
+    const admin = await as(t, ADMIN);
+    const c = await admin
+      .post('/customers')
+      .send({ name: 'Short TRN Trading LLC', vatTrn: '10012345678903' })
+      .expect(201);
+    expect(c.body).toMatchObject({ vat_trn: null, vat_trn_as_printed: '10012345678903' });
+    expect(c.body.vat_trn_issue).toMatch(/has 14 digits; a UAE TRN has 15 \(1 missing\)/);
+    const tl = (await admin.get(`/timeline?entityType=customer&entityId=${c.body.id}`).expect(200))
+      .body;
+    expect(JSON.stringify(tl)).toMatch(/TRN to review: 10012345678903/);
+    // Correcting it clears the flag; a valid TRN is stored normally.
+    const fixed = await admin
+      .patch(`/customers/${c.body.id}`)
+      .send({ vatTrn: '100123456789003' })
+      .expect(200);
+    expect(fixed.body).toMatchObject({
+      vat_trn: '100123456789003',
+      vat_trn_as_printed: null,
+      vat_trn_issue: null,
+    });
+    // Suppliers work the same way.
+    const s = await admin
+      .post('/suppliers')
+      .send({ name: 'Long TRN Supplies', vatTrn: '1001234567890031' })
+      .expect(201);
+    expect(s.body).toMatchObject({ vat_trn: null, vat_trn_as_printed: '1001234567890031' });
+    expect(s.body.vat_trn_issue).toMatch(/16 digits.*1 too many/);
+  });
 });

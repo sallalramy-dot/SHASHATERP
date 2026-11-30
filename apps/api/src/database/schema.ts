@@ -282,6 +282,8 @@ export interface CustomersTable {
   status: Generated<'prospect' | 'active' | 'on_hold' | 'inactive'>;
   industry: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed: string | null;
+  vat_trn_issue: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;
@@ -608,6 +610,8 @@ export interface SuppliersTable {
   category: string | null;
   country: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed: string | null;
+  vat_trn_issue: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;

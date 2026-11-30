@@ -166,7 +166,6 @@ const CONTENT_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
 };
 
-const TRN = /^[0-9]{15}$/;
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const amount = (v: unknown) => {
@@ -512,7 +511,6 @@ export class MigrationService {
       const name = str(d.name) ?? str(rec.reference);
       if (!name) throw new BadRequestException('Name is missing');
       const trn = str(d.trn);
-      if (trn && !TRN.test(trn)) throw new BadRequestException(`TRN '${trn}' is not 15 digits`);
       const service = rec.record_type === 'customer' ? this.crm : this.suppliers;
       const existing = await service.findByTrnOrName(companyId, trn, name);
       targetType = rec.record_type;

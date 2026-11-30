@@ -14,6 +14,7 @@ import { likePattern, loose, normalizedName } from '../../common/columns';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { commentTrnForReview, placeTrn } from '../../common/trn';
 
 export const STAGES: OpportunityStage[] = [
   'lead',
@@ -131,7 +132,7 @@ export class CrmService {
         .selectFrom('customers')
         .select(['id', 'code', 'name'])
         .where('company_id', '=', companyId)
-        .where('vat_trn', '=', trn)
+        .where((eb) => eb.or([eb('vat_trn', '=', trn), eb('vat_trn_as_printed', '=', trn.trim())]))
         .executeTakeFirst();
       if (byTrn) return byTrn;
     }
@@ -153,7 +154,8 @@ export class CrmService {
     return similar.length === 1 ? similar[0] : undefined;
   }
 
-  async createCustomer(ctx: RequestContext, values: Row) {
+  async createCustomer(ctx: RequestContext, input: Row) {
+    const { trnIssue: issue, ...values } = placeTrn(input);
     return this.db
       .transaction()
       .execute(async (trx) => {
@@ -178,6 +180,8 @@ export class CrmService {
           entityId: row.id,
           after: row,
         });
+        if (issue)
+          await commentTrnForReview(trx, ctx, 'customer', row.id, row.vat_trn_as_printed!, issue);
         return row;
       })
       .catch((e) => rethrowUnique(e, `Customer code '${values.code}' already exists`));
@@ -276,7 +280,8 @@ export class CrmService {
     });
   }
 
-  async updateCustomer(ctx: RequestContext, id: string, patch: Row) {
+  async updateCustomer(ctx: RequestContext, id: string, input: Row) {
+    const { trnIssue: issue, ...patch } = placeTrn(input);
     const before = await this.db
       .selectFrom('customers')
       .selectAll()
@@ -302,6 +307,8 @@ export class CrmService {
           before: changes.before,
           after: changes.after,
         });
+        if (issue && patch.vat_trn_as_printed !== before.vat_trn_as_printed)
+          await commentTrnForReview(trx, ctx, 'customer', id, row.vat_trn_as_printed!, issue);
         return row;
       })
       .catch((e) => rethrowUnique(e, `Customer code '${patch.code}' already exists`));

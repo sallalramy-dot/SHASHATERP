@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
+import { TrnValue } from './Trn';
 import {
   ErrorText,
   Link,
@@ -405,6 +406,14 @@ export function LegacyDocumentPage({ id }: { id: string }) {
             partyOf(d) || '—'
           )}
         </dd>
+        {text(d.data.customer_trn ?? d.data.supplier_trn) && (
+          <>
+            <dt>TRN on the document</dt>
+            <dd>
+              <TrnValue trn={text(d.data.customer_trn ?? d.data.supplier_trn)} />
+            </dd>
+          </>
+        )}
         <dt>Project</dt>
         <dd>
           {d.project_ref} <span className="muted">{projectOf(d)}</span>

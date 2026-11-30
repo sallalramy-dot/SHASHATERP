@@ -14,6 +14,7 @@ import { likePattern, loose, normalizedName } from '../../common/columns';
 import { rethrowUnique } from '../../common/db-errors';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { commentTrnForReview, placeTrn } from '../../common/trn';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 
 type Row = Record<string, unknown>;
@@ -161,7 +162,7 @@ export class SuppliersService {
         .selectFrom('suppliers')
         .select(['id', 'code', 'name'])
         .where('company_id', '=', companyId)
-        .where('vat_trn', '=', trn)
+        .where((eb) => eb.or([eb('vat_trn', '=', trn), eb('vat_trn_as_printed', '=', trn.trim())]))
         .executeTakeFirst();
       if (byTrn) return byTrn;
     }
@@ -183,7 +184,8 @@ export class SuppliersService {
     return similar.length === 1 ? similar[0] : undefined;
   }
 
-  async create(ctx: RequestContext, values: Row) {
+  async create(ctx: RequestContext, input: Row) {
+    const { trnIssue: issue, ...values } = placeTrn(input);
     const companyId = ctx.companyId!;
     try {
       const id = await this.db.transaction().execute(async (trx) => {
@@ -210,6 +212,15 @@ export class SuppliersService {
           entityId: row.id,
           after: row,
         });
+        if (issue)
+          await commentTrnForReview(
+            trx,
+            ctx,
+            'supplier',
+            row.id,
+            values.vat_trn_as_printed as string,
+            issue,
+          );
         return row.id;
       });
       return this.get(companyId, id);
@@ -218,7 +229,8 @@ export class SuppliersService {
     }
   }
 
-  async update(ctx: RequestContext, id: string, patch: Row) {
+  async update(ctx: RequestContext, id: string, input: Row) {
+    const { trnIssue: issue, ...patch } = placeTrn(input);
     await this.db.transaction().execute(async (trx) => {
       const before = await trx
         .selectFrom('suppliers')
@@ -235,6 +247,15 @@ export class SuppliersService {
       if (patch.bank_details !== undefined)
         values.bank_details = JSON.stringify(patch.bank_details);
       await trx.updateTable('suppliers').set(loose(values)).where('id', '=', id).execute();
+      if (issue && patch.vat_trn_as_printed !== before.vat_trn_as_printed)
+        await commentTrnForReview(
+          trx,
+          ctx,
+          'supplier',
+          id,
+          patch.vat_trn_as_printed as string,
+          issue,
+        );
       await this.audit.record(trx, ctx, {
         // Status changes are the approved vendor list: audit them by name.
         action:

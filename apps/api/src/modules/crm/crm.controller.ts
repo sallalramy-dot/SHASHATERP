@@ -32,11 +32,8 @@ const customerBody = z.object({
   kind: z.enum(['company', 'government', 'individual']).optional(),
   status: z.enum(['prospect', 'active', 'on_hold', 'inactive']).optional(),
   industry: text(100),
-  vatTrn: z
-    .string()
-    .regex(/^[0-9]{15}$/, 'UAE TRN is 15 digits')
-    .nullable()
-    .optional(),
+  // Any TRN is accepted: one that is not 15 digits is kept as printed, with the reason.
+  vatTrn: z.string().trim().max(40).nullable().optional(),
   tradeLicenseNo: text(50),
   email: z.string().email().nullable().optional(),
   phone: text(50),

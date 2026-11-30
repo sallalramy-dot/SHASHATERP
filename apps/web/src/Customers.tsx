@@ -22,6 +22,7 @@ import {
   useApi,
 } from './ui';
 import { LegacyHistory } from './Legacy';
+import { TrnValue } from './Trn';
 
 interface Address {
   line1?: string;
@@ -39,6 +40,8 @@ export interface Customer {
   status: string;
   industry: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed?: string | null;
+  vat_trn_issue?: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;
@@ -279,7 +282,7 @@ function CustomerForm({
     kind: customer?.kind ?? 'company',
     status: customer?.status ?? 'active',
     industry: customer?.industry ?? '',
-    vatTrn: customer?.vat_trn ?? '',
+    vatTrn: customer?.vat_trn ?? customer?.vat_trn_as_printed ?? '',
     tradeLicenseNo: customer?.trade_license_no ?? '',
     email: customer?.email ?? '',
     phone: customer?.phone ?? '',
@@ -451,7 +454,9 @@ export function CustomerPage({
         <Card>
           <dl className="facts">
             <dt>TRN</dt>
-            <dd>{c.vat_trn ?? '–'}</dd>
+            <dd>
+              <TrnValue trn={c.vat_trn} printed={c.vat_trn_as_printed} issue={c.vat_trn_issue} />
+            </dd>
             <dt>Address</dt>
             <dd>
               {[c.billing_address?.line1, c.billing_address?.city, c.billing_address?.country]
