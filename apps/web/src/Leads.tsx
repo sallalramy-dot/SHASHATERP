@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react';
 import { date, go, money, Status, useApi } from './ui';
 
 interface Lead {
-  source: 'legacy' | 'crm';
+  source: 'legacy' | 'crm' | 'tender';
   id: string;
   number: string;
   date: string | null;
@@ -12,6 +12,7 @@ interface Lead {
   currency: string;
   outcome: 'won' | 'active' | 'lost';
   basis: string;
+  bids?: number;
 }
 
 type Pick = { year: string; outcome: Lead['outcome'] | 'all' } | null;
@@ -101,6 +102,8 @@ export function LeadsByYear() {
       <p className="muted">
         A quote from before the ERP counts as won when a customer PO or invoice is on file for it,
         and as lost when it is over a year old without one. Open a quote to set its outcome by hand.
+        Quotes to several integrators, or several options, for one project count once as an inquiry:
+        at the winning quote, else the option marked likely, else the highest.
       </p>
       {pick && (
         <>
@@ -123,12 +126,21 @@ export function LeadsByYear() {
                   key={l.id}
                   className="clickable"
                   onClick={() =>
-                    go(l.source === 'legacy' ? `/legacy/${l.id}` : `/opportunities/${l.id}`)
+                    go(
+                      l.source === 'legacy'
+                        ? `/legacy/${l.id}`
+                        : l.source === 'tender'
+                          ? `/tenders/${l.id}`
+                          : `/opportunities/${l.id}`,
+                    )
                   }
                 >
                   <td>
                     <strong>{l.number}</strong>{' '}
                     {l.source === 'legacy' && <span className="tag">Legacy</span>}
+                    {l.source === 'tender' && (
+                      <span className="tag">Inquiry · {l.bids} quotes</span>
+                    )}
                   </td>
                   <td>{date(l.date)}</td>
                   <td>

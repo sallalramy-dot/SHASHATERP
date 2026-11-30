@@ -81,17 +81,39 @@ export interface CostingLineInput {
   shipping_pct?: number | null;
   margin?: number | null;
   discount_line?: boolean;
+  /** Currency of the unit cost (and so of the line's prices); default: the tab's currency. */
+  cost_currency?: string | null;
   [k: string]: unknown;
 }
 export interface CostingOptionInput {
   tab: string;
   usd_rate?: number | null;
+  /** Rates to AED by currency, for lines priced in other currencies. */
+  fx?: Record<string, number> | null;
   lines: CostingLineInput[];
   [k: string]: unknown;
 }
 
 const r4 = (v: number) => Math.round(v * 10000) / 10000;
-const INPUTS = ['quantity', 'unit_cost', 'supplier_discount', 'shipping_pct', 'margin'] as const;
+const INPUTS = [
+  'quantity',
+  'unit_cost',
+  'supplier_discount',
+  'shipping_pct',
+  'margin',
+  'cost_currency',
+] as const;
+
+/**
+ * The currency of a costing tab: a tab with a USD rate prices in USD (the
+ * sheet's AED column is price x rate), otherwise in AED.
+ */
+export const tabCurrency = (o: { usd_rate?: number | null }) => (o.usd_rate ? 'USD' : 'AED');
+/** Rate to AED for a currency in a tab, or null when unknown. */
+export const rateToAed = (
+  o: { usd_rate?: number | null; fx?: Record<string, number> | null },
+  cur: string,
+) => (cur === 'AED' ? 1 : (o.fx?.[cur] ?? (cur === 'USD' ? (o.usd_rate ?? null) : null)));
 const nz = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 /**
@@ -103,13 +125,24 @@ const nz = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
  * option with no changed line is kept exactly as imported.
  */
 export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
-  const rate = o.usd_rate ?? null;
-  let touched = !prev || prev.lines.length !== o.lines.length || prev.usd_rate !== o.usd_rate;
+  const optCur = tabCurrency(o);
+  const optRate = rateToAed(o, optCur) ?? 1;
+  let touched =
+    !prev ||
+    prev.lines.length !== o.lines.length ||
+    prev.usd_rate !== o.usd_rate ||
+    JSON.stringify(prev.fx ?? {}) !== JSON.stringify(o.fx ?? {});
   const lines = o.lines.map((l, i) => {
     const before = prev?.lines[i];
     const same = before && INPUTS.every((k) => (before[k] ?? null) === (l[k] ?? null));
     if (same && !touched) return { ...before, ...l };
-    if (same && before && prev?.usd_rate === o.usd_rate) return { ...before, ...l };
+    if (
+      same &&
+      before &&
+      prev?.usd_rate === o.usd_rate &&
+      JSON.stringify(prev?.fx ?? {}) === JSON.stringify(o.fx ?? {})
+    )
+      return { ...before, ...l };
     touched = true;
     const q = l.quantity;
     const uc = l.unit_cost;
@@ -119,6 +152,8 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
     const dc = uc * (1 - (l.supplier_discount ?? 0));
     const upEx = dc / (1 - margin);
     const upDel = upEx * (1 + ship);
+    const cur = (l.cost_currency ?? optCur).toUpperCase();
+    const rate = rateToAed(o, cur);
     return {
       ...l,
       discounted_unit_cost: r4(dc),
@@ -127,8 +162,16 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
       unit_price_delivered: r4(upDel),
       total_price_delivered: r4(upDel * q),
       ...(rate
-        ? { total_aed: r4(upEx * q * rate), total_aed_delivered: r4(upDel * q * rate) }
-        : {}),
+        ? {
+            total_aed: r4(upEx * q * rate),
+            total_aed_delivered: r4(upDel * q * rate),
+            currency_issue: undefined,
+          }
+        : {
+            total_aed: undefined,
+            total_aed_delivered: undefined,
+            currency_issue: `No rate to AED for ${cur}: add it to the tab's rates`,
+          }),
     };
   });
   if (!touched && prev) return { ...prev, ...o, lines };
@@ -138,12 +181,14 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
   let priceEx = 0;
   for (const l of lines as CostingLineInput[]) {
     if (l.discount_line) continue;
+    // Totals are in the tab's currency: lines in another currency are converted through AED.
+    const f = (rateToAed(o, (l.cost_currency ?? optCur).toUpperCase()) ?? optRate) / optRate;
     const q = nz(l.quantity);
-    const dc = nz(l.unit_cost) * (1 - nz(l.supplier_discount));
+    const dc = nz(l.unit_cost) * (1 - nz(l.supplier_discount)) * f;
     costEx += dc * q;
     cost += dc * q * (1 + nz(l.shipping_pct));
-    priceEx += nz(l.total_price_exworks);
-    price += nz(l.total_price_delivered) || nz(l.total_price_exworks);
+    priceEx += nz(l.total_price_exworks) * f;
+    price += (nz(l.total_price_delivered) || nz(l.total_price_exworks)) * f;
   }
   return {
     ...o,

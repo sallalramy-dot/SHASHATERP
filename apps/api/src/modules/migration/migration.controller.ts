@@ -53,6 +53,11 @@ const costingLine = z
     shipping_pct: z.number().min(0).max(10).nullable().optional(),
     margin: z.number().min(-1).max(0.99).nullable().optional(),
     discount_line: z.boolean().optional(),
+    cost_currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/)
+      .nullable()
+      .optional(),
   })
   .passthrough();
 const reviseBody = z.object({
@@ -69,6 +74,10 @@ const reviseBody = z.object({
         .object({
           tab: z.string().max(200),
           usd_rate: z.number().positive().nullable().optional(),
+          fx: z
+            .record(z.string().regex(/^[A-Z]{3}$/), z.number().positive())
+            .nullable()
+            .optional(),
           lines: z.array(costingLine).max(2000),
         })
         .passthrough(),

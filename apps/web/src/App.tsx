@@ -45,6 +45,8 @@ const CustomerPage = lazyScreen(() => import('./Customers'), 'CustomerPage');
 const Inbox = lazyScreen(() => import('./Inbox'), 'Inbox');
 const OpportunityPage = lazyScreen(() => import('./Pipeline'), 'OpportunityPage');
 const Pipeline = lazyScreen(() => import('./Pipeline'), 'Pipeline');
+const Tenders = lazyScreen(() => import('./Tenders'), 'Tenders');
+const TenderPage = lazyScreen(() => import('./Tenders'), 'TenderPage');
 const Policies = lazyScreen(() => import('./Policies'), 'Policies');
 const LegacyDocumentPage = lazyScreen(() => import('./Legacy'), 'LegacyDocumentPage');
 const LegacyDocuments = lazyScreen(() => import('./Migration'), 'LegacyDocuments');
@@ -277,6 +279,11 @@ export function App() {
       icon: 'sales',
       items: [
         { path: 'pipeline', label: 'Pipeline', show: can('crm.opportunities.read') },
+        {
+          path: 'tenders',
+          label: 'Inquiries & tenders',
+          show: can('crm.opportunities.read') || can('sales.quotations.read'),
+        },
         { path: 'customers', label: 'Customers', show: can('crm.customers.read') },
         { path: 'quotations', label: 'Quotations', show: can('sales.quotations.read') },
         { path: 'sales-orders', label: 'Sales orders', show: can('sales.orders.read') },
@@ -480,6 +487,15 @@ export function App() {
         return <Policies canEdit={can('approvals.policies.manage')} />;
       case 'pipeline':
         return <Pipeline canEdit={can('crm.opportunities.manage')} />;
+      case 'tenders':
+        return id ? (
+          <TenderPage
+            id={id}
+            canEdit={can('crm.opportunities.manage') || can('sales.quotations.manage')}
+          />
+        ) : (
+          <Tenders />
+        );
       case 'opportunities':
         return id ? (
           <OpportunityPage

@@ -243,6 +243,9 @@ interface CostingLine {
   total_aed?: number;
   total_aed_delivered?: number;
   discount_line?: boolean;
+  /** Currency of the unit cost and the line's prices; default: the tab's currency. */
+  cost_currency?: string | null;
+  currency_issue?: string;
 }
 interface CostingOption {
   tab: string;
@@ -252,8 +255,25 @@ interface CostingOption {
   gross_margin_exworks?: number;
   gross_margin_delivered?: number;
   usd_rate?: number;
+  /** Rates to AED for other currencies used on this tab. */
+  fx?: Record<string, number> | null;
   notes?: string[];
 }
+
+/** A tab with a USD rate prices in USD (its AED column is price × rate); otherwise AED. */
+const tabCur = (o: CostingOption) => (o.usd_rate ? 'USD' : 'AED');
+const lineCur = (o: CostingOption, l: CostingLine) => (l.cost_currency || tabCur(o)).toUpperCase();
+/** Rates to AED shown under a tab: USD from the sheet, others added in the ERP. */
+const ratesText = (o: CostingOption) =>
+  [
+    o.usd_rate ? `1 USD = ${o.usd_rate} AED` : null,
+    ...Object.entries(o.fx ?? {})
+      .filter(([c]) => c !== 'USD' || !o.usd_rate)
+      .map(([c, r]) => `1 ${c} = ${r} AED`),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+const CURRENCIES = ['AED', 'USD', 'EUR', 'GBP', 'CNY', 'SAR', 'JPY', 'CHF', 'INR'];
 
 const n = (v?: number, digits = 0) =>
   v === undefined || v === null
@@ -273,11 +293,17 @@ export function CostingSheet({ data }: { data: Record<string, unknown> }) {
             {o.tab}
             <span className="muted">
               {' '}
-              · cost {n(o.total_cost)} · price {n(o.total_price)} · gross margin{' '}
-              {p(o.gross_margin_exworks)}
-              {o.usd_rate ? ` · USD rate ${o.usd_rate}` : ''}
+              · cost {tabCur(o)} {n(o.total_cost)} · price {tabCur(o)} {n(o.total_price)} · gross
+              margin {p(o.gross_margin_exworks)}
+              {ratesText(o) ? ` · ${ratesText(o)}` : ''}
             </span>
           </h4>
+          {!o.usd_rate && o.lines.some((l) => !l.cost_currency && !l.discount_line) && (
+            <p className="muted">
+              The sheet does not state a currency for this tab and has no USD rate: costs are read
+              as AED. Set the currency per line under Edit costing if they are not.
+            </p>
+          )}
           <table>
             <thead>
               <tr>
@@ -289,7 +315,7 @@ export function CostingSheet({ data }: { data: Record<string, unknown> }) {
                 <th className="num">Margin</th>
                 <th className="num">Unit price ex works</th>
                 <th className="num">Total ex works</th>
-                <th className="num">Total AED</th>
+                <th className="num">Total (AED)</th>
               </tr>
             </thead>
             <tbody>
@@ -308,13 +334,27 @@ export function CostingSheet({ data }: { data: Record<string, unknown> }) {
                       )}
                     </td>
                     <td className="num">{n(l.quantity, 2)}</td>
-                    <td className="num">{n(l.unit_cost, 2)}</td>
+                    <td className="num">
+                      <span className="muted">{lineCur(o, l)}</span> {n(l.unit_cost, 2)}
+                    </td>
                     <td className="num">{p(l.supplier_discount)}</td>
                     <td className="num">{p(l.shipping_pct)}</td>
                     <td className="num">{p(l.margin)}</td>
-                    <td className="num">{n(l.unit_price_exworks, 2)}</td>
-                    <td className="num">{n(l.total_price_exworks, 2)}</td>
-                    <td className="num">{n(l.total_aed, 2)}</td>
+                    <td className="num">
+                      <span className="muted">{lineCur(o, l)}</span> {n(l.unit_price_exworks, 2)}
+                    </td>
+                    <td className="num">
+                      <span className="muted">{lineCur(o, l)}</span> {n(l.total_price_exworks, 2)}
+                    </td>
+                    <td className="num">
+                      {l.currency_issue ? (
+                        <span className="flag" title={l.currency_issue}>
+                          no rate
+                        </span>
+                      ) : (
+                        n(l.total_aed, 2)
+                      )}
+                    </td>
                   </tr>
                 ))}
             </tbody>
@@ -384,6 +424,7 @@ export function LegacyDocumentPage({ id }: { id: string }) {
       {d.data.voided === true && (
         <p className="flag">Removed from the lists and totals (kept on record).</p>
       )}
+      <InquiryLink number={d.document_type === 'quotation' ? d.number : d.project_ref} />
       {d.outcome && <OutcomeEditor d={d} />}
       <RecordActions d={d} />
       {text(d.data.edited_at) && (
@@ -445,6 +486,7 @@ export function LegacyDocumentPage({ id }: { id: string }) {
           <CostingEditable doc={costing} />
         </>
       )}
+      <ProjectFiles id={d.id} />
       {d.related.filter((r) => r !== costing).length > 0 && (
         <>
           <h3>Same project</h3>
@@ -653,21 +695,24 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
     <div className="costing-sheet">
       <p className="muted">
         Edit the inputs; prices, AED totals and margins are recalculated when you save (discounted
-        cost ÷ (1 − margin), plus shipping, × USD rate). Lines you don&apos;t change keep the
-        figures from the workbook.
+        cost ÷ (1 − margin), plus shipping, × the line currency&apos;s rate to AED). Each
+        line&apos;s unit cost is in its currency; lines you don&apos;t change keep the figures from
+        the workbook.
       </p>
       {draft.map((o, oi) => (
         <div key={oi}>
-          <h4>
-            {o.tab}
-            {o.usd_rate ? <span className="muted"> · USD rate {o.usd_rate}</span> : null}
-          </h4>
+          <h4>{o.tab}</h4>
+          <RatesEditor
+            o={o}
+            onChange={(patch) => setDraft(draft.map((x, i) => (i !== oi ? x : { ...x, ...patch })))}
+          />
           <table>
             <thead>
               <tr>
                 <th>Model</th>
                 <th>Description</th>
                 <th className="num">Qty</th>
+                <th>Cur</th>
                 <th className="num">Unit cost</th>
                 <th className="num">Disc. %</th>
                 <th className="num">Shipping %</th>
@@ -692,6 +737,23 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
                       />
                     </td>
                     <td>{numIn(oi, li, 'quantity')}</td>
+                    <td>
+                      <select
+                        value={lineCur(o, l)}
+                        onChange={(e) =>
+                          set(
+                            oi,
+                            li,
+                            'cost_currency',
+                            e.target.value === tabCur(o) ? null : e.target.value,
+                          )
+                        }
+                      >
+                        {[...new Set([lineCur(o, l), ...CURRENCIES])].map((c) => (
+                          <option key={c}>{c}</option>
+                        ))}
+                      </select>
+                    </td>
                     <td>{numIn(oi, li, 'unit_cost')}</td>
                     <td>{numIn(oi, li, 'supplier_discount', true)}</td>
                     <td>{numIn(oi, li, 'shipping_pct', true)}</td>
@@ -855,5 +917,189 @@ function SetCustomer({ d }: { d: LegacyDoc }) {
       <button onClick={() => setOpen(false)}>Cancel</button>
       <ErrorText error={action.error} />
     </>
+  );
+}
+
+/** The tab's rates to AED: the USD rate from the sheet and any other currency used on its lines. */
+function RatesEditor({
+  o,
+  onChange,
+}: {
+  o: EditOption;
+  onChange: (patch: Partial<EditOption>) => void;
+}) {
+  const used = [
+    ...new Set(o.lines.map((l) => lineCur(o, l)).filter((c) => c !== 'AED' && c !== 'USD')),
+  ];
+  return (
+    <div className="toolbar">
+      <label>
+        1 USD ={' '}
+        <input
+          type="number"
+          step="any"
+          className="num"
+          style={{ width: 90 }}
+          value={o.usd_rate ?? ''}
+          onChange={(e) =>
+            onChange({ usd_rate: e.target.value === '' ? undefined : Number(e.target.value) })
+          }
+        />{' '}
+        AED
+      </label>
+      {used.map((c) => (
+        <label key={c}>
+          1 {c} ={' '}
+          <input
+            type="number"
+            step="any"
+            className="num"
+            style={{ width: 90 }}
+            value={o.fx?.[c] ?? ''}
+            onChange={(e) => {
+              const fx = { ...(o.fx ?? {}) };
+              if (e.target.value === '') delete fx[c];
+              else fx[c] = Number(e.target.value);
+              onChange({ fx });
+            }}
+          />{' '}
+          AED
+        </label>
+      ))}
+      {!o.usd_rate && <span className="muted">No USD rate: the tab is in AED.</span>}
+    </div>
+  );
+}
+
+interface ProjectFile {
+  path: string;
+  name: string;
+  folder: string;
+  kind: string;
+  size: number;
+  modified: string;
+  legacy_id: string | null;
+  legacy_number: string | null;
+}
+
+const KIND_ORDER = [
+  'Master sheet (costing)',
+  'Quotation',
+  'Customer PO',
+  'Order acknowledgement',
+  'Proforma invoice',
+  'Invoice',
+  'Delivery note',
+  'Completion / handover',
+  'Test report (SAT / FAT)',
+  'Warranty',
+  'Supplier PO',
+  'Drawing',
+  'Submittal / datasheet',
+  'Tender / BOQ / RFP',
+  'Email',
+  'Spreadsheet',
+  'Photo',
+  'Video',
+  'Other',
+];
+const size = (b: number) =>
+  b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
+
+/**
+ * Every file of the project in OneDrive, grouped by kind: the inquiry folder,
+ * files named after the quote (delivery notes, completion certificates…) and
+ * the archived POs and invoices. The master sheet comes first.
+ */
+export function ProjectFiles({ id }: { id: string }) {
+  const { data, error } = useApi<{
+    number: string | null;
+    folder: string | null;
+    master_sheet: string | null;
+    files: ProjectFile[];
+  }>(`/migration/history/${id}/files`);
+  const [kind, setKind] = useState<string | null>(null);
+  if (error) return <p className="muted">Project files: {error}</p>;
+  if (!data) return null;
+  const kinds = [...new Set(data.files.map((f) => f.kind))].sort(
+    (a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b),
+  );
+  const open = (f: ProjectFile) =>
+    f.legacy_id
+      ? `/migration/history/${f.legacy_id}/file`
+      : `/migration/project-file?path=${encodeURIComponent(f.path)}`;
+  const sheet = data.files.find((f) => f.path === data.master_sheet);
+  const shown = data.files.filter((f) => !kind || f.kind === kind);
+  return (
+    <section className="card wide">
+      <div className="card-head">
+        <h3 className="grow">Project files · {data.files.length}</h3>
+        <span className="muted">{data.folder ?? 'No inquiry folder found'}</span>
+      </div>
+      {sheet && (
+        <p>
+          <strong>Master sheet:</strong> {sheet.name} <OpenFile path={open(sheet)} />{' '}
+          <span className="muted">updated {date(sheet.modified)}</span>
+        </p>
+      )}
+      <div className="toolbar">
+        <button className={kind ? '' : 'primary'} onClick={() => setKind(null)}>
+          All
+        </button>
+        {kinds.map((k) => (
+          <button key={k} className={kind === k ? 'primary' : ''} onClick={() => setKind(k)}>
+            {k} · {data.files.filter((f) => f.kind === k).length}
+          </button>
+        ))}
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Kind</th>
+            <th>File</th>
+            <th>Folder</th>
+            <th>Modified</th>
+            <th className="num">Size</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {shown.slice(0, 500).map((f) => (
+            <tr key={f.path}>
+              <td>
+                <span className="tag">{f.kind}</span>
+              </td>
+              <td>{f.legacy_id ? <Link to={`/legacy/${f.legacy_id}`}>{f.name}</Link> : f.name}</td>
+              <td className="muted">
+                {data.folder && f.folder.startsWith(data.folder)
+                  ? f.folder.slice(data.folder.length).replace(/^\//, '') || '·'
+                  : f.folder}
+              </td>
+              <td>{date(f.modified)}</td>
+              <td className="num">{size(f.size)}</td>
+              <td>
+                <OpenFile path={open(f)} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {shown.length > 500 && <p className="muted">Showing 500 of {shown.length}.</p>}
+    </section>
+  );
+}
+
+/** The inquiry (several integrators or options) this quote belongs to, if any. */
+function InquiryLink({ number }: { number: string | null }) {
+  const { data } = useApi<
+    { id: string; number: string; title: string; status: string; bids: number }[]
+  >(number ? `/tenders?search=${encodeURIComponent(number)}` : null);
+  const t = data?.find(Boolean);
+  if (!t) return null;
+  return (
+    <p>
+      Part of inquiry <Link to={`/tenders/${t.id}`}>{t.number}</Link> · {t.title} · {t.bids} quotes
+      · <Status value={t.status} />
+    </p>
   );
 }

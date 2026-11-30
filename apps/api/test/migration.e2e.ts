@@ -423,9 +423,27 @@ describe('data migration (e2e)', () => {
     expect(line.total_price_delivered).toBe(4320); // x 1.2 x 2
     expect(line.total_aed).toBeCloseTo(13266, 2);
     expect(page.data.edit_note).toBe('two panels');
+    // A line costed in another currency: AED from that currency's rate; no rate is flagged.
+    const opts2 = page.data.options;
+    opts2[0].lines[0] = { ...opts2[0].lines[0], cost_currency: 'EUR' };
+    const noRate = await admin
+      .post(`/migration/history/${rev.body.id}/revise`)
+      .send({ options: opts2 })
+      .expect(201);
+    const p2 = (await admin.get(`/migration/history/${noRate.body.id}`).expect(200)).body;
+    expect(p2.data.options[0].lines[0].currency_issue).toMatch(/No rate to AED for EUR/);
+    expect(p2.data.options[0].lines[0].total_aed).toBeUndefined();
+    p2.data.options[0].fx = { EUR: 4 };
+    const withRate = await admin
+      .post(`/migration/history/${noRate.body.id}/revise`)
+      .send({ options: p2.data.options })
+      .expect(201);
+    const p3 = (await admin.get(`/migration/history/${withRate.body.id}`).expect(200)).body;
+    expect(p3.data.options[0].lines[0].total_aed).toBeCloseTo(14400, 2); // 1800 x 2 x 4
+    expect(p3.data.options[0].lines[0].currency_issue).toBeUndefined();
 
     const sales = await as(t, SALES);
-    await sales.post(`/migration/history/${rev.body.id}/revise`).send({ options }).expect(403);
+    await sales.post(`/migration/history/${withRate.body.id}/revise`).send({ options }).expect(403);
   });
 
   it('marks a legacy document cancelled or removes it from the lists, keeping it on record', async () => {
