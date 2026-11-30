@@ -166,7 +166,6 @@ const CONTENT_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
 };
 
-
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 const amount = (v: unknown) => {
   if (v === null || v === undefined || v === '') return null;
