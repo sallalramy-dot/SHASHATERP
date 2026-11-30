@@ -10,6 +10,10 @@ import { HealthController } from './modules/health/health.controller';
 import { IamModule } from './modules/iam/iam.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { OrganizationModule } from './modules/organization/organization.module';
+import { CrmModule } from './modules/crm/crm.module';
+import { EngineeringModule } from './modules/engineering/engineering.module';
+import { SalesModule } from './modules/sales/sales.module';
+import { SalesSettingsModule } from './modules/sales-settings/sales-settings.service';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -28,6 +32,10 @@ import { OrganizationModule } from './modules/organization/organization.module';
     NotificationsModule,
     ApprovalsModule,
     DocumentsModule,
+    SalesSettingsModule,
+    CrmModule,
+    EngineeringModule,
+    SalesModule,
   ],
   controllers: [HealthController],
 })

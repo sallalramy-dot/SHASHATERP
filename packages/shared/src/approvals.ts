@@ -6,6 +6,7 @@
  */
 export const APPROVABLE_DOCUMENT_TYPES = [
   'quotation',
+  'bom',
   'sales_order',
   'purchase_requisition',
   'purchase_order',
@@ -17,6 +18,7 @@ export const APPROVABLE_DOCUMENT_TYPES = [
 
 export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[number], string> = {
   quotation: 'Quotation',
+  bom: 'Bill of material',
   sales_order: 'Sales order',
   purchase_requisition: 'Purchase requisition',
   purchase_order: 'Purchase order',

@@ -27,11 +27,17 @@ export async function hasToken() {
   return !!(devToken ?? (await microsoftToken()));
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
+/** Authorization and company headers for a request to the API. */
+export async function authHeaders(init?: HeadersInit): Promise<Headers> {
+  const headers = new Headers(init);
   const token = devToken ?? (await microsoftToken());
   if (token) headers.set('authorization', `Bearer ${token}`);
   if (companyId) headers.set('x-company-id', companyId);
+  return headers;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await authHeaders(init.headers);
   if (init.body && !(init.body instanceof FormData))
     headers.set('content-type', 'application/json');
   const res = await fetch(`/api/v1${path}`, { ...init, headers });

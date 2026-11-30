@@ -2,6 +2,8 @@ import { ALL_PERMISSIONS, type Permission } from '@shashat/shared';
 import { sql } from 'kysely';
 import type { Database } from './database';
 import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
+import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
+import { seedDemoCommercial } from './demo-commercial';
 
 /**
  * Starter data: system roles, the SHASHAT company, document numbering, an
@@ -39,12 +41,19 @@ export const SYSTEM_ROLES: {
       'audit.read',
       'documents.read',
       'documents.upload',
+      'crm.customers.read',
+      'crm.opportunities.read',
+      'engineering.products.read',
+      'engineering.boms.read',
+      'sales.quotations.read',
+      'sales.quotations.costing',
+      'sales.orders.read',
     ],
   },
   {
     code: 'ops_director',
     name: 'Operations Director',
-    description: 'Approves above the manager threshold',
+    description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
       'org.companies.read',
       'iam.users.read',
@@ -55,6 +64,18 @@ export const SYSTEM_ROLES: {
       'approvals.delegations.manage',
       'documents.read',
       'documents.upload',
+      'crm.customers.read',
+      'crm.opportunities.read',
+      'engineering.products.read',
+      'engineering.products.manage',
+      'engineering.boms.read',
+      'engineering.boms.manage',
+      'engineering.boms.release',
+      'sales.quotations.read',
+      'sales.quotations.costing',
+      'sales.settings.manage',
+      'sales.orders.read',
+      'sales.orders.manage',
     ],
   },
   {
@@ -69,6 +90,17 @@ export const SYSTEM_ROLES: {
       'approvals.delegations.manage',
       'documents.read',
       'documents.upload',
+      'crm.customers.read',
+      'crm.customers.manage',
+      'crm.opportunities.read',
+      'crm.opportunities.manage',
+      'engineering.products.read',
+      'engineering.boms.read',
+      'sales.quotations.read',
+      'sales.quotations.manage',
+      'sales.quotations.costing',
+      'sales.orders.read',
+      'sales.orders.manage',
     ],
   },
   {
@@ -82,16 +114,82 @@ export const SYSTEM_ROLES: {
       'documents.upload',
     ],
   },
+  {
+    code: 'sales_engineer',
+    name: 'Sales engineer',
+    description: 'Customers, pipeline and quotations; sees selling prices, not costs or margins',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'crm.customers.read',
+      'crm.customers.manage',
+      'crm.opportunities.read',
+      'crm.opportunities.manage',
+      'engineering.products.read',
+      'sales.quotations.read',
+      'sales.quotations.manage',
+      'sales.orders.read',
+      'sales.orders.manage',
+    ],
+  },
+  {
+    code: 'estimator',
+    name: 'Estimator',
+    description: 'Costs quotations: supplier costs, shipping estimates, margins',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'crm.customers.read',
+      'crm.opportunities.read',
+      'engineering.products.read',
+      'engineering.boms.read',
+      'sales.quotations.read',
+      'sales.quotations.manage',
+      'sales.quotations.costing',
+      'sales.orders.read',
+    ],
+  },
+  {
+    code: 'engineer',
+    name: 'Design engineer',
+    description: 'Maintains products and bills of material',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.submit',
+      'documents.read',
+      'documents.upload',
+      'engineering.products.read',
+      'engineering.products.manage',
+      'engineering.boms.read',
+      'engineering.boms.manage',
+    ],
+  },
 ];
 
-const SEQUENCES = [
-  ['quotation', 'QT'],
-  ['sales_order', 'SO'],
-  ['purchase_requisition', 'PR'],
-  ['purchase_order', 'PO'],
-  ['payment_voucher', 'PV'],
-  ['journal_entry', 'JV'],
-] as const;
+// ASSUMPTION: quotations follow SHASHAT's existing numbering (SHA-QT-25-571:
+// 2-digit year, restarting each year). Everything else keeps the default.
+const SEQUENCES: {
+  type: string;
+  prefix: string;
+  padding?: number;
+  resetYearly?: boolean;
+  yearDigits?: 2 | 4;
+}[] = [
+  { type: 'quotation', prefix: 'SHA-QT', padding: 3, yearDigits: 2 },
+  { type: 'sales_order', prefix: 'SO' },
+  { type: 'purchase_requisition', prefix: 'PR' },
+  { type: 'purchase_order', prefix: 'PO' },
+  { type: 'payment_voucher', prefix: 'PV' },
+  { type: 'journal_entry', prefix: 'JV' },
+  { type: 'customer', prefix: 'CUS', padding: 5, resetYearly: false },
+  { type: 'opportunity', prefix: 'OPP', padding: 4 },
+];
 
 export interface SeedOptions {
   adminEmail: string;
@@ -126,8 +224,22 @@ export const DEMO_USERS = [
     email: 'sales@shashat.local',
     name: 'Demo Sales Engineer',
     title: 'Sales Engineer',
-    role: 'employee',
+    role: 'sales_engineer',
     reportsTo: 'manager@shashat.local',
+  },
+  {
+    email: 'estimator@shashat.local',
+    name: 'Demo Estimator',
+    title: 'Estimation Engineer',
+    role: 'estimator',
+    reportsTo: 'manager@shashat.local',
+  },
+  {
+    email: 'engineer@shashat.local',
+    name: 'Demo Design Engineer',
+    title: 'Design Engineer',
+    role: 'engineer',
+    reportsTo: 'ops@shashat.local',
   },
 ] as const;
 
@@ -178,13 +290,40 @@ export async function seed(db: Database, opts: SeedOptions) {
       .onConflict((oc) => oc.columns(['company_id', 'code']).doNothing())
       .execute();
 
-    for (const [type, prefix] of SEQUENCES) {
+    for (const sq of SEQUENCES) {
       await trx
         .insertInto('document_sequences')
-        .values({ company_id: company.id, document_type: type, prefix })
+        .values({
+          company_id: company.id,
+          document_type: sq.type,
+          prefix: sq.prefix,
+          padding: sq.padding ?? 6,
+          reset_yearly: sq.resetYearly ?? true,
+          year_digits: sq.yearDigits ?? 4,
+        })
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();
     }
+    // Installs from Phase 1 have the old QT-2026-000001 format; switch it to
+    // SHASHAT's format if no quotation number was ever issued.
+    await trx
+      .updateTable('document_sequences')
+      .set({ prefix: 'SHA-QT', padding: 3, year_digits: 2 })
+      .where('company_id', '=', company.id)
+      .where('document_type', '=', 'quotation')
+      .where('prefix', '=', 'QT')
+      .where('current_year', 'is', null)
+      .execute();
+
+    await trx
+      .insertInto('sales_settings')
+      .values({
+        company_id: company.id,
+        ...SETTINGS_DEFAULTS,
+        fx_rates: JSON.stringify(SETTINGS_DEFAULTS.fx_rates),
+      })
+      .onConflict((oc) => oc.column('company_id').doNothing())
+      .execute();
 
     let admin = await trx
       .selectFrom('users')
@@ -253,6 +392,37 @@ export async function seed(db: Database, opts: SeedOptions) {
         .execute();
     }
 
+    // BoM review: a starter one-step rule (Operations Director). Edit it under
+    // Approval rules, e.g. to add an engineering manager review before it.
+    const hasBomPolicy = await trx
+      .selectFrom('approval_policies')
+      .select('id')
+      .where('company_id', '=', company.id)
+      .where('document_type', '=', 'bom')
+      .executeTakeFirst();
+    if (!hasBomPolicy) {
+      const policy = await trx
+        .insertInto('approval_policies')
+        .values({
+          company_id: company.id,
+          document_type: 'bom',
+          name: 'BoM review and approval (starter)',
+          created_by: admin.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('approval_policy_steps')
+        .values({
+          policy_id: policy.id,
+          sequence: 10,
+          name: 'Engineering approval (Operations Director)',
+          approver_kind: 'role',
+          approver_role_id: roleIds.ops_director,
+        })
+        .execute();
+    }
+
     if (opts.demoUsers) {
       for (const d of DEMO_USERS) {
         const managerId =
@@ -292,6 +462,8 @@ export async function seed(db: Database, opts: SeedOptions) {
           .execute();
       }
     }
+
+    if (opts.demoUsers) await seedDemoCommercial(trx, company.id, admin.id);
 
     return { companyId: company.id, adminId: admin.id, roleIds };
   });

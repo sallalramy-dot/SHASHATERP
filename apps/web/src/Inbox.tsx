@@ -4,6 +4,8 @@ import { api } from './api';
 interface InboxItem {
   id: string;
   title: string;
+  document_type: string;
+  document_id: string;
   document_number: string | null;
   amount: string | null;
   currency: string | null;
@@ -11,6 +13,9 @@ interface InboxItem {
   initiator_name: string;
   submitted_at: string;
 }
+
+/** Screens that show the document behind an approval. */
+const DOCUMENT_LINK: Record<string, string> = { quotation: '/quotations', bom: '/boms' };
 
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[] | null>(null);
@@ -44,7 +49,13 @@ export function Inbox() {
           {items?.map((r) => (
             <tr key={r.id}>
               <td>
-                <strong>{r.title}</strong>
+                {DOCUMENT_LINK[r.document_type] ? (
+                  <a href={`#${DOCUMENT_LINK[r.document_type]}/${r.document_id}`}>
+                    <strong>{r.title}</strong>
+                  </a>
+                ) : (
+                  <strong>{r.title}</strong>
+                )}
                 <div className="muted">
                   {r.document_number} · {r.step_name} · from {r.initiator_name}
                 </div>

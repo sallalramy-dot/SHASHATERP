@@ -16,9 +16,12 @@ export function formatNumber(
   value: number,
   padding: number,
   year: number | null,
+  yearDigits = 4,
 ): string {
   const n = String(value).padStart(padding, '0');
-  return year ? `${prefix}-${year}-${n}` : `${prefix}-${n}`;
+  if (!year) return `${prefix}-${n}`;
+  const y = yearDigits === 2 ? String(year % 100).padStart(2, '0') : String(year);
+  return `${prefix}-${y}-${n}`;
 }
 
 /**
@@ -58,7 +61,13 @@ export class SequencesService {
       })
       .where('company_id', '=', companyId)
       .where('document_type', '=', documentType)
-      .returning(['prefix', 'padding', 'reset_yearly', sql<string>`next_value - 1`.as('allocated')])
+      .returning([
+        'prefix',
+        'padding',
+        'reset_yearly',
+        'year_digits',
+        sql<string>`next_value - 1`.as('allocated'),
+      ])
       .executeTakeFirst();
     if (!row) throw new NotFoundException(`No numbering configured for '${documentType}'`);
     return formatNumber(
@@ -66,6 +75,7 @@ export class SequencesService {
       Number(row.allocated),
       row.padding,
       row.reset_yearly ? year : null,
+      row.year_digits,
     );
   }
 
@@ -81,7 +91,13 @@ export class SequencesService {
   /** Create or change a sequence. The counter itself is never reset through the API. */
   async upsert(
     ctx: RequestContext,
-    input: { documentType: string; prefix: string; padding: number; resetYearly: boolean },
+    input: {
+      documentType: string;
+      prefix: string;
+      padding: number;
+      resetYearly: boolean;
+      yearDigits: 2 | 4;
+    },
   ) {
     return this.db.transaction().execute(async (trx) => {
       const row = await trx
@@ -92,12 +108,14 @@ export class SequencesService {
           prefix: input.prefix,
           padding: input.padding,
           reset_yearly: input.resetYearly,
+          year_digits: input.yearDigits,
         })
         .onConflict((oc) =>
           oc.columns(['company_id', 'document_type']).doUpdateSet({
             prefix: input.prefix,
             padding: input.padding,
             reset_yearly: input.resetYearly,
+            year_digits: input.yearDigits,
             updated_at: new Date(),
           }),
         )
