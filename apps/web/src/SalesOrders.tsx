@@ -10,6 +10,7 @@ import {
   money,
   num,
   pct,
+  post,
   Status,
   useAction,
   useApi,
@@ -138,8 +139,19 @@ export function SalesOrderList() {
   );
 }
 
-export function SalesOrderPage({ id, canManage }: { id: string; canManage: boolean }) {
+export function SalesOrderPage({
+  id,
+  canManage,
+  canRequisition,
+  canReserve,
+}: {
+  id: string;
+  canManage: boolean;
+  canRequisition: boolean;
+  canReserve: boolean;
+}) {
   const { data: o, error, setData } = useApi<Order>(`/sales-orders/${id}`);
+  const [message, setMessage] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const action = useAction();
   if (!o) return <ErrorText error={error} />;
@@ -184,8 +196,49 @@ export function SalesOrderPage({ id, canManage }: { id: string; canManage: boole
         {canManage && !editing && o.status !== 'cancelled' && o.status !== 'completed' && (
           <button onClick={() => setEditing(true)}>Edit PO details</button>
         )}
+        {canReserve && ['confirmed', 'in_progress'].includes(o.status) && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const [wh] = await api<{ id: string }[]>('/warehouses');
+                if (!wh) throw new Error('Set up a warehouse first');
+                const r = await post<{ sku: string; short: string }[]>(
+                  `/sales-orders/${id}/reserve`,
+                  { warehouseId: wh.id },
+                );
+                const short = r.filter((x) => Number(x.short) > 0);
+                setMessage(
+                  !r.length
+                    ? 'Nothing left to reserve.'
+                    : short.length
+                      ? `Reserved what is in stock. Short: ${short.map((x) => `${x.sku} ${num(x.short)}`).join(', ')}.`
+                      : 'All open lines are reserved from stock.',
+                );
+              })
+            }
+          >
+            Reserve stock
+          </button>
+        )}
+        {canRequisition && ['confirmed', 'in_progress'].includes(o.status) && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const r = await post<{ id: string }>(`/sales-orders/${id}/requisition`, {
+                  explodeBoms: true,
+                });
+                go(`/purchase-requisitions/${r.id}`);
+              })
+            }
+          >
+            Requisition materials
+          </button>
+        )}
       </div>
       <ErrorText error={action.error} />
+      {message && <p className="muted">{message}</p>}
       {editing ? (
         <PoForm order={o} busy={action.busy} onSave={patch} onCancel={() => setEditing(false)} />
       ) : (

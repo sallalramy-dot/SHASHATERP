@@ -15,7 +15,13 @@ interface InboxItem {
 }
 
 /** Screens that show the document behind an approval. */
-const DOCUMENT_LINK: Record<string, string> = { quotation: '/quotations', bom: '/boms' };
+const DOCUMENT_LINK: Record<string, string> = {
+  quotation: '/quotations',
+  bom: '/boms',
+  purchase_requisition: '/purchase-requisitions',
+  purchase_order: '/purchase-orders',
+  stock_adjustment: '/stock-adjustments',
+};
 
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[] | null>(null);

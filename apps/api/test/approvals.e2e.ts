@@ -324,10 +324,12 @@ describe('approval engine (e2e)', () => {
     const versions = history.body.filter(
       (p: { document_type: string }) => p.document_type === 'purchase_order',
     );
+    // Version 1 is the starter purchase order DoA from the seed.
     expect(
       versions.map((p: { version: number; is_active: boolean }) => [p.version, p.is_active]),
     ).toEqual([
-      [2, true],
+      [3, true],
+      [2, false],
       [1, false],
     ]);
   });

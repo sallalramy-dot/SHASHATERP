@@ -358,6 +358,9 @@ export interface ProductsTable {
   supplier_discount_pct: NumericDefault;
   lead_time_days: number | null;
   status: Generated<'active' | 'inactive'>;
+  tracking: Generated<'none' | 'lot' | 'serial'>;
+  requires_inspection: Generated<boolean>;
+  barcode: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -570,6 +573,515 @@ export interface SalesOrderLinesTable {
   delivered_qty: NumericDefault;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: supply chain
+// ---------------------------------------------------------------------------
+
+type Created = ColumnType<Date, Date | string | undefined, never>;
+
+export type SupplierStatus = 'prospective' | 'approved' | 'on_hold' | 'blocked';
+
+export interface SuppliersTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  name: string;
+  name_ar: string | null;
+  status: Generated<SupplierStatus>;
+  category: string | null;
+  country: string | null;
+  vat_trn: string | null;
+  trade_license_no: string | null;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  address: Json<Record<string, unknown>>;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  currency: Generated<string>;
+  payment_terms: string | null;
+  incoterms: string | null;
+  lead_time_days: number | null;
+  rating: number | null;
+  bank_details: Json<Record<string, unknown>>;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface SupplierItemsTable {
+  id: Generated<string>;
+  company_id: string;
+  supplier_id: string;
+  product_id: string;
+  supplier_sku: string | null;
+  unit_price: Numeric;
+  currency: string;
+  min_order_qty: NumericDefault;
+  lead_time_days: number | null;
+  is_preferred: Generated<boolean>;
+  valid_until: DateNullable;
+  updated_at: Timestamp;
+}
+
+export interface WarehousesTable {
+  id: Generated<string>;
+  company_id: string;
+  site_id: string | null;
+  code: string;
+  name: string;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type LocationKind = 'receiving' | 'storage' | 'quarantine' | 'rejected' | 'shipping';
+
+export interface LocationsTable {
+  id: Generated<string>;
+  company_id: string;
+  warehouse_id: string;
+  code: string;
+  name: string | null;
+  kind: Generated<LocationKind>;
+  zone: string | null;
+  rack: string | null;
+  shelf: string | null;
+  bin: string | null;
+  barcode: string;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
+}
+
+export interface LotsTable {
+  id: Generated<string>;
+  company_id: string;
+  product_id: string;
+  lot_no: string;
+  supplier_lot: string | null;
+  expiry_date: DateNullable;
+  supplier_id: string | null;
+  created_at: Timestamp;
+}
+
+export type SerialStatus = 'in_stock' | 'issued' | 'returned_to_supplier' | 'scrapped';
+
+export interface SerialsTable {
+  id: Generated<string>;
+  company_id: string;
+  product_id: string;
+  serial_no: string;
+  lot_id: string | null;
+  status: Generated<SerialStatus>;
+  location_id: string | null;
+  supplier_id: string | null;
+  sales_order_id: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface SerialGenealogyTable {
+  id: Generated<string>;
+  company_id: string;
+  parent_serial_id: string;
+  component_product_id: string;
+  component_lot_id: string | null;
+  component_serial_id: string | null;
+  quantity: Numeric;
+  production_order_id: string | null;
+  recorded_at: Timestamp;
+}
+
+export type MoveType =
+  'receipt' | 'inspection' | 'transfer' | 'issue' | 'adjustment' | 'supplier_return';
+
+export interface StockMovesTable {
+  id: Generated<string>;
+  company_id: string;
+  moved_at: Created;
+  move_type: MoveType;
+  product_id: string;
+  lot_id: string | null;
+  serial_id: string | null;
+  from_location_id: string | null;
+  to_location_id: string | null;
+  quantity: Numeric;
+  uom: string;
+  unit_cost: NumericDefault;
+  value: NumericDefault;
+  source_type: string;
+  source_id: string;
+  source_line_id: string | null;
+  source_number: string | null;
+  sales_order_id: string | null;
+  sales_order_line_id: string | null;
+  project_reference: string | null;
+  reason: string | null;
+  created_by: string | null;
+}
+
+export interface StockBalancesTable {
+  id: Generated<string>;
+  company_id: string;
+  product_id: string;
+  location_id: string;
+  lot_id: string | null;
+  quantity: NumericDefault;
+  updated_at: Timestamp;
+}
+
+export interface StockValuationTable {
+  company_id: string;
+  product_id: string;
+  quantity: NumericDefault;
+  value: NumericDefault;
+  average_cost: NumericDefault;
+  updated_at: Timestamp;
+}
+
+export interface StockReservationsTable {
+  id: Generated<string>;
+  company_id: string;
+  product_id: string;
+  warehouse_id: string;
+  sales_order_id: string | null;
+  sales_order_line_id: string | null;
+  quantity: Numeric;
+  issued_qty: NumericDefault;
+  status: Generated<'active' | 'consumed' | 'released'>;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ReorderRulesTable {
+  id: Generated<string>;
+  company_id: string;
+  product_id: string;
+  warehouse_id: string;
+  min_qty: Numeric;
+  reorder_qty: Numeric;
+  is_active: Generated<boolean>;
+  updated_at: Timestamp;
+}
+
+export type RequisitionStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'partially_ordered'
+  | 'ordered'
+  | 'cancelled';
+
+export interface PurchaseRequisitionsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  status: Generated<RequisitionStatus>;
+  title: string;
+  requested_by: string;
+  department_id: string | null;
+  needed_by: DateNullable;
+  warehouse_id: string | null;
+  sales_order_id: string | null;
+  project_reference: string | null;
+  source: Generated<'manual' | 'sales_order' | 'reorder'>;
+  estimated_total: NumericDefault;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  notes: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface PurchaseRequisitionLinesTable {
+  id: Generated<string>;
+  requisition_id: string;
+  line_no: number;
+  product_id: string | null;
+  description: string;
+  quantity: Numeric;
+  uom: Generated<string>;
+  estimated_unit_cost: NumericDefault;
+  suggested_supplier_id: string | null;
+  needed_by: DateNullable;
+  sales_order_line_id: string | null;
+  bom_id: string | null;
+  ordered_qty: NumericDefault;
+  notes: string | null;
+}
+
+export interface RfqsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  status: Generated<'draft' | 'sent' | 'awarded' | 'cancelled'>;
+  title: string;
+  requisition_id: string | null;
+  response_due: DateNullable;
+  notes: string | null;
+  awarded_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface RfqLinesTable {
+  id: Generated<string>;
+  rfq_id: string;
+  line_no: number;
+  product_id: string | null;
+  description: string;
+  quantity: Numeric;
+  uom: Generated<string>;
+  requisition_line_id: string | null;
+}
+
+export interface RfqSuppliersTable {
+  id: Generated<string>;
+  rfq_id: string;
+  supplier_id: string;
+  status: Generated<'invited' | 'quoted' | 'declined' | 'awarded' | 'not_awarded'>;
+  quote_reference: string | null;
+  quote_date: DateNullable;
+  valid_until: DateNullable;
+  currency: string | null;
+  fx_rate: NumericNullable;
+  lead_time_days: number | null;
+  payment_terms: string | null;
+  incoterms: string | null;
+  notes: string | null;
+}
+
+export interface RfqQuoteLinesTable {
+  id: Generated<string>;
+  rfq_supplier_id: string;
+  rfq_line_id: string;
+  unit_price: Numeric;
+  lead_time_days: number | null;
+  notes: string | null;
+}
+
+export type PurchaseOrderStatus =
+  | 'draft'
+  | 'pending_approval'
+  | 'approved'
+  | 'rejected'
+  | 'issued'
+  | 'partially_received'
+  | 'received'
+  | 'closed'
+  | 'cancelled';
+
+export interface PurchaseOrdersTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  revision: Generated<number>;
+  status: Generated<PurchaseOrderStatus>;
+  supplier_id: string;
+  order_date: DateCol;
+  expected_delivery: DateNullable;
+  warehouse_id: string;
+  currency: string;
+  fx_rate: NumericDefault;
+  vat_rate: NumericDefault;
+  incoterms: string | null;
+  payment_terms: string | null;
+  delivery_address: string | null;
+  supplier_reference: string | null;
+  requisition_id: string | null;
+  rfq_id: string | null;
+  sales_order_id: string | null;
+  project_reference: string | null;
+  subtotal: NumericDefault;
+  vat_amount: NumericDefault;
+  total: NumericDefault;
+  total_base: NumericDefault;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  issued_at: TimestampNullable;
+  issued_document_id: string | null;
+  notes: string | null;
+  internal_notes: string | null;
+  buyer_id: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface PurchaseOrderLinesTable {
+  id: Generated<string>;
+  purchase_order_id: string;
+  line_no: number;
+  product_id: string | null;
+  supplier_sku: string | null;
+  description: string;
+  quantity: Numeric;
+  uom: Generated<string>;
+  unit_price: Numeric;
+  line_total: NumericDefault;
+  received_qty: NumericDefault;
+  requisition_line_id: string | null;
+  rfq_line_id: string | null;
+  sales_order_line_id: string | null;
+  expected_delivery: DateNullable;
+}
+
+export interface GoodsReceiptsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  purchase_order_id: string;
+  supplier_id: string;
+  warehouse_id: string;
+  received_at: Timestamp;
+  delivery_note: string | null;
+  landed_costs: Json<{ kind: string; amount: string }[]>;
+  landed_cost_total: NumericDefault;
+  notes: string | null;
+  received_by: string | null;
+  created_at: Timestamp;
+}
+
+export type InspectionStatus = 'not_required' | 'pending' | 'passed' | 'failed' | 'partial';
+
+export interface GoodsReceiptLinesTable {
+  id: Generated<string>;
+  goods_receipt_id: string;
+  line_no: number;
+  purchase_order_line_id: string;
+  product_id: string;
+  quantity: Numeric;
+  uom: string;
+  location_id: string | null;
+  lot_id: string | null;
+  serial_ids: ColumnType<string[], string[] | undefined, string[]>;
+  unit_cost: Numeric;
+  landed_cost: NumericDefault;
+  inspection_status: Generated<InspectionStatus>;
+  accepted_qty: NumericDefault;
+  rejected_qty: NumericDefault;
+  returned_qty: NumericDefault;
+  inspection_notes: string | null;
+  inspected_by: string | null;
+  inspected_at: TimestampNullable;
+}
+
+export interface StockTransfersTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  notes: string | null;
+  posted_by: string | null;
+  posted_at: Timestamp;
+}
+
+export interface GoodsIssuesTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  sales_order_id: string | null;
+  project_reference: string | null;
+  issued_to: string | null;
+  notes: string | null;
+  posted_by: string | null;
+  posted_at: Timestamp;
+}
+
+export type AdjustmentStatus =
+  'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'cancelled';
+
+export interface StockAdjustmentsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  status: Generated<AdjustmentStatus>;
+  warehouse_id: string;
+  reason: string;
+  count_session_id: string | null;
+  value_change: NumericDefault;
+  approval_amount: NumericDefault;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  posted_at: TimestampNullable;
+  posted_by: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface StockAdjustmentLinesTable {
+  id: Generated<string>;
+  adjustment_id: string;
+  line_no: number;
+  product_id: string;
+  location_id: string;
+  lot_id: string | null;
+  serial_id: string | null;
+  quantity_change: Numeric;
+  unit_cost: NumericNullable;
+  notes: string | null;
+}
+
+export interface CountSessionsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  status: Generated<'open' | 'completed' | 'cancelled'>;
+  warehouse_id: string;
+  location_id: string | null;
+  adjustment_id: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  completed_at: TimestampNullable;
+}
+
+export interface CountLinesTable {
+  id: Generated<string>;
+  count_session_id: string;
+  product_id: string;
+  location_id: string;
+  lot_id: string | null;
+  system_qty: Numeric;
+  counted_qty: NumericNullable;
+  counted_by: string | null;
+  counted_at: TimestampNullable;
+}
+
+export interface DomainEventsTable {
+  id: Generated<string>;
+  company_id: string;
+  event_type: string;
+  aggregate_type: string;
+  aggregate_id: string;
+  payload: Json<Record<string, unknown>>;
+  occurred_at: Timestamp;
+  published_at: TimestampNullable;
+}
+
+export interface ProductionOrdersTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  status: Generated<'planned' | 'released' | 'in_progress' | 'completed' | 'cancelled'>;
+  product_id: string;
+  bom_id: string | null;
+  quantity: Numeric;
+  due_date: DateNullable;
+  warehouse_id: string | null;
+  sales_order_id: string | null;
+  sales_order_line_id: string | null;
+  project_reference: string | null;
+  mes_reference: string | null;
+  created_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -603,6 +1115,36 @@ export interface DB {
   quotation_lines: QuotationLinesTable;
   sales_orders: SalesOrdersTable;
   sales_order_lines: SalesOrderLinesTable;
+  suppliers: SuppliersTable;
+  supplier_items: SupplierItemsTable;
+  warehouses: WarehousesTable;
+  locations: LocationsTable;
+  lots: LotsTable;
+  serials: SerialsTable;
+  serial_genealogy: SerialGenealogyTable;
+  stock_moves: StockMovesTable;
+  stock_balances: StockBalancesTable;
+  stock_valuation: StockValuationTable;
+  stock_reservations: StockReservationsTable;
+  reorder_rules: ReorderRulesTable;
+  purchase_requisitions: PurchaseRequisitionsTable;
+  purchase_requisition_lines: PurchaseRequisitionLinesTable;
+  rfqs: RfqsTable;
+  rfq_lines: RfqLinesTable;
+  rfq_suppliers: RfqSuppliersTable;
+  rfq_quote_lines: RfqQuoteLinesTable;
+  purchase_orders: PurchaseOrdersTable;
+  purchase_order_lines: PurchaseOrderLinesTable;
+  goods_receipts: GoodsReceiptsTable;
+  goods_receipt_lines: GoodsReceiptLinesTable;
+  stock_transfers: StockTransfersTable;
+  goods_issues: GoodsIssuesTable;
+  stock_adjustments: StockAdjustmentsTable;
+  stock_adjustment_lines: StockAdjustmentLinesTable;
+  count_sessions: CountSessionsTable;
+  count_lines: CountLinesTable;
+  domain_events: DomainEventsTable;
+  production_orders: ProductionOrdersTable;
 }
 
 export type User = Selectable<UsersTable>;
