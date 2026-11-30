@@ -2466,8 +2466,8 @@ export interface SavedViewsTable {
   state: Json<Record<string, unknown>>;
   shared: Generated<boolean>;
   owner_id: string;
-  created_at: Generated<Timestamp>;
-  updated_at: Generated<Timestamp>;
+  created_at: Timestamp;
+  updated_at: Timestamp;
 }
 
 export interface ImportBatchesTable {
