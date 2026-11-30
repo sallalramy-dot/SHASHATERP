@@ -758,6 +758,30 @@ export class QuotationsService implements OnModuleInit {
     return row;
   }
 
+  /**
+   * The accepted option of a quotation as the customer saw it: sections with
+   * their price display and lines with their print mode. Used to print the
+   * Order Acknowledgement in the same layout as the quotation.
+   */
+  async optionLayout(executor: Kysely<DB>, quotationId: string, optionId: string | null) {
+    const option = (await this.tree(executor, quotationId)).find((o) => o.id === optionId);
+    return (option?.sections ?? []).map((s) => ({
+      title: s.title,
+      description: s.description,
+      price_display: s.price_display as 'lump_sum' | 'itemized',
+      total: s.total,
+      lines: s.lines.map((l) => ({
+        model: l.model,
+        description: l.description,
+        quantity: l.quantity,
+        uom: l.uom,
+        unit_price: l.unit_price,
+        line_total: l.line_total,
+        print_mode: l.print_mode as 'show' | 'hidden',
+      })),
+    }));
+  }
+
   private async tree(executor: Kysely<DB>, id: string) {
     const options = await executor
       .selectFrom('quotation_options')

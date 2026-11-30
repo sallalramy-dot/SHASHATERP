@@ -9,5 +9,6 @@ import { SalesOrdersService } from './sales-orders.service';
   imports: [CrmModule, DocumentsModule],
   controllers: [SalesController],
   providers: [QuotationsService, SalesOrdersService],
+  exports: [QuotationsService, SalesOrdersService],
 })
 export class SalesModule {}

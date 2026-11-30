@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { EmailButton } from './EmailDocument';
 import { api, currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { parsePasted } from './excel';
@@ -475,7 +476,7 @@ export function QuotationPage({
   canManage: boolean;
   canConvert: boolean;
 }) {
-  const { data: q, error, setData } = useApi<Quotation>(`/quotations/${id}`);
+  const { data: q, error, setData, reload } = useApi<Quotation>(`/quotations/${id}`);
   const settings = useApi<Settings>('/sales/settings');
   const customer = useApi<{ contacts: { id: string; name: string }[] }>(
     q ? `/customers/${q.customer_id}` : null,
@@ -805,8 +806,21 @@ export function QuotationPage({
             Costing sheet
           </button>
         )}
+        {canManage && ['approved', 'sent', 'accepted'].includes(q.status) && !dirty && (
+          <EmailButton
+            type="quotation"
+            id={q.id}
+            primary={q.status === 'approved'}
+            label={q.status === 'approved' ? t('Email to customer') : t('Email again')}
+            onSent={() => void reload()}
+          />
+        )}
         {canManage && q.status === 'approved' && (
-          <button className="primary" onClick={() => act('send')} disabled={action.busy || dirty}>
+          <button
+            onClick={() => act('send')}
+            disabled={action.busy || dirty}
+            title={t('Sent outside the ERP (for example by hand)')}
+          >
             Mark as sent
           </button>
         )}

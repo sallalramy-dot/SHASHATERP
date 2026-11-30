@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, authHeaders } from './api';
+import { DeliveryActions, DeliveryStatus, type GoodsIssueRow } from './Deliveries';
 import {
   ApprovalCard,
   type ApprovalSummary,
@@ -14,6 +15,7 @@ import {
   type Location,
   money,
   num,
+  openPdf,
   plain,
   post,
   Status,
@@ -1495,9 +1497,15 @@ function IssueForm({ warehouseId }: { warehouseId: string }) {
     ) ?? [];
   const [soId, setSoId] = useState('');
   const so = useApi<SalesOrderLines>(soId ? `/sales-orders/${soId}` : null).data;
-  const [f, setF] = useState({ projectReference: '', issuedTo: '', notes: '' });
+  const [f, setF] = useState({
+    projectReference: '',
+    issuedTo: '',
+    deliveryAddress: '',
+    notes: '',
+  });
   const [lines, setLines] = useState<PickLine[]>([]);
   const [done, setDone] = useState<string | null>(null);
+  const [doneId, setDoneId] = useState<string | null>(null);
   const action = useAction();
   return (
     <Card title="Issue stock">
@@ -1526,6 +1534,14 @@ function IssueForm({ warehouseId }: { warehouseId: string }) {
         <Field label="Issued to">
           <input value={f.issuedTo} onChange={(e) => setF({ ...f, issuedTo: e.target.value })} />
         </Field>
+        {soId && (
+          <Field label="Delivery address (printed on the delivery note)" wide>
+            <input
+              value={f.deliveryAddress}
+              onChange={(e) => setF({ ...f, deliveryAddress: e.target.value })}
+            />
+          </Field>
+        )}
         <Field label="Notes" wide>
           <input value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
         </Field>
@@ -1552,17 +1568,30 @@ function IssueForm({ warehouseId }: { warehouseId: string }) {
         }
       />
       <ErrorText error={action.error} />
-      {done && <p>Posted {done}.</p>}
+      {done && (
+        <p>
+          Posted {done}.{' '}
+          {doneId && (
+            <button
+              className="link"
+              onClick={() => void openPdf(`/goods-issues/${doneId}/delivery-note`)}
+            >
+              Print the delivery note
+            </button>
+          )}
+        </p>
+      )}
       <div className="buttons">
         <button
           className="primary"
           disabled={action.busy || !lines.length}
           onClick={() =>
             action.run(async () => {
-              const g = await post<{ number: string }>('/goods-issues', {
+              const g = await post<{ id: string; number: string }>('/goods-issues', {
                 salesOrderId: soId || null,
                 projectReference: f.projectReference || null,
                 issuedTo: f.issuedTo || null,
+                deliveryAddress: (soId && f.deliveryAddress) || null,
                 notes: f.notes || null,
                 lines: lines.map((l) => ({
                   ...pickBody(l),
@@ -1571,6 +1600,7 @@ function IssueForm({ warehouseId }: { warehouseId: string }) {
                 })),
               });
               setDone(g.number);
+              setDoneId(soId ? g.id : null);
               setLines([]);
             })
           }
@@ -1708,17 +1738,7 @@ function History() {
       notes: string | null;
     }[]
   >('/stock-transfers').data;
-  const issues = useApi<
-    {
-      id: string;
-      number: string;
-      posted_at: string;
-      posted_by_name: string | null;
-      sales_order_number: string | null;
-      project_reference: string | null;
-      issued_to: string | null;
-    }[]
-  >('/goods-issues').data;
+  const { data: issues, reload: reloadIssues } = useApi<GoodsIssueRow[]>('/goods-issues');
   const [source, setSource] = useState<{ type: string; id: string; number: string } | null>(null);
   const moves = useApi<Move[]>(
     source ? `/stock/moves?sourceType=${source.type}&sourceId=${source.id}` : null,
@@ -1744,6 +1764,10 @@ function History() {
                     .join(' · ') || '–'}
                 </td>
                 <td>{g.posted_by_name}</td>
+                <td>{g.sales_order_id && <DeliveryStatus issue={g} />}</td>
+                <td>
+                  <DeliveryActions issue={g} onChange={() => void reloadIssues()} />
+                </td>
               </tr>
             ))}
             {issues?.length === 0 && (

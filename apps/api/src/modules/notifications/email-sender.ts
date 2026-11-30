@@ -1,10 +1,21 @@
 import { Logger } from '@nestjs/common';
 import { createTransport, type Transporter } from 'nodemailer';
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
 export interface EmailMessage {
-  to: string;
+  /** One address, or several for a document sent to a customer or supplier. */
+  to: string | string[];
+  cc?: string[];
+  /** Replies go to the person who sent the document, not to the ERP mailbox. */
+  replyTo?: string;
   subject: string;
   text: string;
+  attachments?: EmailAttachment[];
 }
 
 export interface EmailSender {
@@ -17,7 +28,11 @@ export const EMAIL_SENDER = Symbol('EMAIL_SENDER');
 export class ConsoleEmailSender implements EmailSender {
   private readonly logger = new Logger('Email');
   async send(m: EmailMessage) {
-    this.logger.log(`To: ${m.to} | ${m.subject}\n${m.text}`);
+    const to = Array.isArray(m.to) ? m.to.join(', ') : m.to;
+    const files = m.attachments?.length
+      ? `\n[attached: ${m.attachments.map((a) => a.filename).join(', ')}]`
+      : '';
+    this.logger.log(`To: ${to} | ${m.subject}\n${m.text}${files}`);
   }
 }
 
@@ -46,7 +61,15 @@ export class SmtpEmailSender implements EmailSender {
   }
 
   async send(m: EmailMessage) {
-    await this.transport.sendMail({ from: this.from, to: m.to, subject: m.subject, text: m.text });
+    await this.transport.sendMail({
+      from: this.from,
+      to: m.to,
+      ...(m.cc?.length && { cc: m.cc }),
+      ...(m.replyTo && { replyTo: m.replyTo }),
+      subject: m.subject,
+      text: m.text,
+      ...(m.attachments?.length && { attachments: m.attachments }),
+    });
   }
 }
 

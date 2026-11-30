@@ -3090,3 +3090,19 @@ section.legacy {
 tr.clickable {
   cursor: pointer;
 }
+
+/* Document buttons inside a table row (delivery notes). */
+.buttons.inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+ul.plain {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+ul.plain li {
+  padding: 2px 0;
+}

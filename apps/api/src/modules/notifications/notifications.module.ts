@@ -31,6 +31,6 @@ import { NotificationsService } from './notifications.service';
       },
     },
   ],
-  exports: [NotificationsService, DeliveryWorker],
+  exports: [NotificationsService, DeliveryWorker, EMAIL_SENDER],
 })
 export class NotificationsModule {}

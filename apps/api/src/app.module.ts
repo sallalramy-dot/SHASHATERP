@@ -32,6 +32,7 @@ import { WorkbooksModule } from './modules/workbooks/workbooks.module';
 import { TimelineModule } from './modules/timeline/timeline.module';
 import { PresalesModule } from './modules/presales/presales.module';
 import { FxModule } from './modules/fx/fx.module';
+import { OutboundModule } from './modules/outbound/outbound.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -72,6 +73,7 @@ import { FxModule } from './modules/fx/fx.module';
     TimelineModule,
     PresalesModule,
     FxModule,
+    OutboundModule,
   ],
   controllers: [HealthController],
 })
