@@ -2497,6 +2497,29 @@ export interface SavedViewsTable {
   updated_at: Timestamp;
 }
 
+export interface WorkbooksTable {
+  id: Generated<string>;
+  company_id: string;
+  entity_type: 'quotation' | 'opportunity' | 'project' | 'customer';
+  entity_id: string;
+  title: string;
+  data: Json<WorkbookData>;
+  version: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  deleted_at: TimestampNullable;
+}
+export interface WorkbookData {
+  cells: Record<string, string>;
+  cols?: number;
+  rows?: number;
+  widths?: Record<string, number>;
+  /** Cells shown in bold (headers, totals). */
+  bold?: string[];
+}
+
 export interface ImportBatchesTable {
   id: Generated<string>;
   company_id: string;
@@ -2690,6 +2713,7 @@ export interface DB {
   saved_views: SavedViewsTable;
   fx_rates: FxRatesTable;
   credit_releases: CreditReleasesTable;
+  workbooks: WorkbooksTable;
 }
 
 export type User = Selectable<UsersTable>;

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
+import { RecordWorkbooks } from './Workbook';
 import {
   ApprovalCard,
   type ApprovalSummary,
@@ -425,6 +426,7 @@ export function ProjectPage({
         approval={p.approval}
         note="The budget becomes the project's cost baseline once approved."
       />
+      <RecordWorkbooks entityType="project" entityId={p.id} canCreate={canManage} />
       <div className="toolbar">
         <button className={tab === 'plan' ? 'primary' : ''} onClick={() => setTab('plan')}>
           WBS and milestones

@@ -2483,3 +2483,226 @@ table.dt.sheet tbody tr:hover .sheet-cell {
   border-color: var(--bad) !important;
   background: var(--bad-soft) !important;
 }
+
+/* ---------- Workbooks ---------- */
+.workbook-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.workbook-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+}
+.workbook-list li:hover {
+  background: var(--surface-2);
+}
+.workbook-list li .muted {
+  margin-inline-start: auto;
+}
+.workbook-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.workbook-page .page-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.workbook-title {
+  font-size: 1.45rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 2px 6px;
+  margin-inline-start: -7px;
+  min-width: 260px;
+}
+.workbook-title:hover:not(:disabled),
+.workbook-title:focus {
+  border-color: var(--border);
+  background: var(--surface);
+}
+.wb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wb-toolbar button {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+.wb-toolbar button.icon {
+  min-width: 34px;
+  font-size: 1rem;
+}
+.wb-help summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-size: 0.9rem;
+}
+.wb-help p {
+  position: absolute;
+  inset-inline-end: 24px;
+  z-index: 20;
+  max-width: 420px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+}
+.wb-formula {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.wb-addr {
+  min-width: 86px;
+  padding: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  background: var(--surface-2);
+  border-inline-end: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+}
+.wb-fx {
+  padding: 8px 10px;
+  color: var(--faint);
+  font-style: italic;
+  font-family: serif;
+  display: flex;
+  align-items: center;
+}
+.wb-formula input {
+  flex: 1;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  background: transparent;
+}
+.wb-formula input:focus {
+  box-shadow: none;
+}
+.wb-grid {
+  overflow: auto;
+  max-height: calc(100vh - 300px);
+  min-height: 320px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  outline: none;
+  user-select: none;
+}
+.wb-grid:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 35%, transparent);
+}
+.wb-grid table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: max-content;
+  font-size: 0.875rem;
+}
+.wb-grid th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-align: center;
+  height: 26px;
+  border-bottom: 1px solid var(--border);
+  border-inline-end: 1px solid var(--border);
+  cursor: pointer;
+}
+.wb-grid tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  top: auto;
+}
+.wb-grid th.corner {
+  inset-inline-start: 0;
+  z-index: 3;
+}
+.wb-grid th.on {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.wb-grid td {
+  height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--surface-3);
+  border-inline-end: 1px solid var(--surface-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: cell;
+  vertical-align: middle;
+  position: relative;
+}
+.wb-grid td.num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.wb-grid td.b {
+  font-weight: 700;
+}
+.wb-grid td.f:not(.err) {
+  color: var(--text);
+}
+.wb-grid td.err {
+  color: var(--bad);
+  font-weight: 600;
+}
+.wb-grid td.in {
+  background: var(--primary-soft);
+}
+.wb-grid td.active {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+  z-index: 1;
+}
+.wb-grid td:has(.wb-edit) {
+  padding: 0;
+  overflow: visible;
+}
+.wb-edit {
+  width: 100%;
+  min-width: 100%;
+  height: 28px;
+  border: 0;
+  border-radius: 0;
+  padding: 0 7px;
+  font: inherit;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(16 24 40 / 18%);
+}
+.wb-status {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  font-size: 0.85rem;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.wb-status b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}

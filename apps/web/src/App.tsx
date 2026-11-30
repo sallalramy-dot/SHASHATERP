@@ -32,6 +32,7 @@ function lazyScreen<M extends Record<K, AnyScreen>, K extends keyof M>(
   return lazy(() => load().then((m) => ({ default: m[name] as M[K] })));
 }
 const FxRatesPage = lazyScreen(() => import('./Controls'), 'FxRatesPage');
+const WorkbookPage = lazyScreen(() => import('./Workbook'), 'WorkbookPage');
 const Home = lazyScreen(() => import('./Home'), 'Home');
 const CompanySettings = lazyScreen(() => import('./Admin'), 'CompanySettings');
 const SalesSettingsPage = lazyScreen(() => import('./Admin'), 'SalesSettingsPage');
@@ -431,7 +432,8 @@ export function App() {
           canComplete={can('governance.manage') && can('iam.roles.manage')}
         />
       );
-    if (section !== 'home' && !allowed.includes(section))
+    // Workbooks check access against the record they belong to (on the server).
+    if (section !== 'home' && section !== 'workbooks' && !allowed.includes(section))
       return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
       case 'home':
@@ -602,6 +604,8 @@ export function App() {
         return <VatPage canManage={can('finance.vat.manage')} />;
       case 'fx-rates':
         return <FxRatesPage />;
+      case 'workbooks':
+        return id ? <WorkbookPage id={id} /> : null;
       case 'finance-reports':
         return <ReportsPage />;
       case 'finance-settings':

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from './api';
 import { Activities, type Customer } from './Customers';
+import { RecordWorkbooks } from './Workbook';
 import { Card, date, ErrorText, Field, go, Link, money, Status, useAction, useApi } from './ui';
 
 const STAGES = ['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost'] as const;
@@ -388,6 +389,7 @@ export function OpportunityPage({
         canEdit={canEdit}
         onChange={reload}
       />
+      <RecordWorkbooks entityType="opportunity" entityId={o.id} canCreate={canEdit} />
     </section>
   );
 }

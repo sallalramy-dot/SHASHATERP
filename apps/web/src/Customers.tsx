@@ -6,6 +6,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { ImportExcel, type ImportField } from './ImportExcel';
 import { saveField } from './sheet';
+import { RecordWorkbooks } from './Workbook';
 import {
   Card,
   date,
@@ -465,6 +466,7 @@ export function CustomerPage({
         </Card>
       )}
       <CustomerCredit customerId={id} />
+      <RecordWorkbooks entityType="customer" entityId={id} canCreate={canEdit} />
       <Contacts customerId={id} contacts={c.contacts} canEdit={canEdit} onChange={reload} />
       <Card
         title="Opportunities"

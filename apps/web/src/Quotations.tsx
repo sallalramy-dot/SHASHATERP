@@ -6,6 +6,7 @@ import { ask, toast } from './feedback';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
+import { RecordWorkbooks } from './Workbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -1302,6 +1303,9 @@ export function QuotationPage({
           PDF of {option.name} only
         </button>
       </Card>
+      {q.can_see_costs && (
+        <RecordWorkbooks entityType="quotation" entityId={q.id} canCreate={canManage} />
+      )}
     </section>
   );
 }
