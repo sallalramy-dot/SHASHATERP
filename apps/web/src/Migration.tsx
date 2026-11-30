@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { api } from './api';
 import { Card, ErrorText, Link, Status, date, labelOf, money, post, useAction, useApi } from './ui';
 
 interface Batch {
@@ -185,6 +186,20 @@ export function MigrationBatchPage({
       await reload();
     });
 
+  // A record that failed to load (e.g. a fixed setup problem) is approved again in one go.
+  const retryFailed = () =>
+    action.run(async () => {
+      const failed = await api<ImportRecord[]>(`/migration/batches/${id}/records?status=failed`);
+      if (!window.confirm(`Approve ${failed.length} failed records again so they can be retried?`))
+        return;
+      for (const r of failed)
+        await post(`/migration/records/${r.id}/review`, {
+          decision: 'approve',
+          note: r.flags.length ? 'Retry after a failed load' : undefined,
+        });
+      await reload();
+    });
+
   const load = () =>
     action.run(async () => {
       if (!window.confirm('Load every approved record into the ERP? This cannot be undone.'))
@@ -223,6 +238,11 @@ export function MigrationBatchPage({
                 {canReview && (
                   <button disabled={action.busy} onClick={approveAllClean}>
                     Approve all without flags
+                  </button>
+                )}
+                {canReview && !!b.counts.failed && (
+                  <button disabled={action.busy} onClick={retryFailed}>
+                    Retry {b.counts.failed} failed
                   </button>
                 )}
                 {canLoad && (
