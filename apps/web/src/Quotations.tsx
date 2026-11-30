@@ -27,7 +27,7 @@ import {
   useAction,
   useApi,
 } from './ui';
-import { LegacyHistory } from './Legacy';
+import { LEGACY_PREFIX, openRow, partyOf, projectOf, useLegacyRows, withLegacy } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types (as returned by the API; cost fields are absent without permission)
@@ -159,7 +159,21 @@ interface QuoteRow {
 }
 
 export function QuotationList({ canCreate }: { canCreate: boolean }) {
-  const { data, error } = useApi<QuoteRow[]>('/quotations');
+  const live = useApi<QuoteRow[]>('/quotations');
+  const legacy = useLegacyRows<QuoteRow>('quotation', (d) => ({
+    id: LEGACY_PREFIX + d.id,
+    number: d.number,
+    revision: 0,
+    status: 'legacy',
+    customer_name: partyOf(d),
+    project_name: projectOf(d),
+    quote_date: d.document_date ?? '',
+    max_grand_total: d.total_amount,
+    salesperson_name: null,
+    option_count: '1',
+  }));
+  const data = withLegacy(live.data, legacy);
+  const error = live.error;
   const [creating, setCreating] = useState(false);
   const showMargin = data?.some((q) => 'min_margin_pct' in q);
   const columns: Column<QuoteRow>[] = [
@@ -251,13 +265,14 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
         error={error}
         columns={columns}
         rowKey={(q) => q.id}
-        onOpen={(q) => go(`/quotations/${q.id}`)}
+        onOpen={(q) => openRow(q, (id) => `/quotations/${id}`)}
         userId={currentUserId() ?? undefined}
         presets={[
           { name: 'Drafts', state: { filters: { status: ['draft'] } } },
           { name: 'Awaiting approval', state: { filters: { status: ['pending_approval'] } } },
           { name: 'Sent to customer', state: { filters: { status: ['approved', 'sent'] } } },
           { name: 'Won', state: { filters: { status: ['accepted'] } } },
+          { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
         ]}
         empty={t('No quotations.')}
         actions={
@@ -269,7 +284,6 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
         }
         intro={creating && <NewQuotation onCancel={() => setCreating(false)} />}
       />
-      <LegacyHistory type="quotation,costing_sheet" title="Quotations before the ERP" />
     </>
   );
 }

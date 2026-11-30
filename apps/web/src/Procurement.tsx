@@ -29,7 +29,15 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { ImportExcel, type ImportField } from './ImportExcel';
 import { saveField } from './sheet';
-import { LegacyHistory } from './Legacy';
+import {
+  LEGACY_PREFIX,
+  LegacyHistory,
+  legacyNet,
+  openRow,
+  partyOf,
+  useLegacyRows,
+  withLegacy,
+} from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1904,7 +1912,22 @@ interface PoRow {
 
 export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
   const [adding, setAdding] = useState(false);
-  const { data, error } = useApi<PoRow[]>('/purchase-orders');
+  const live = useApi<PoRow[]>('/purchase-orders');
+  const legacy = useLegacyRows<PoRow>('supplier_po', (d) => ({
+    id: LEGACY_PREFIX + d.id,
+    number: d.number,
+    revision: 0,
+    status: 'legacy',
+    supplier_name: partyOf(d),
+    order_date: d.document_date ?? '',
+    expected_delivery: null,
+    currency: d.currency,
+    total: d.total_amount ?? '0',
+    // Only AED purchases have a known AED value; others have no rate on file.
+    total_base: d.currency === 'AED' ? legacyNet(d) : '',
+  }));
+  const data = withLegacy(live.data, legacy);
+  const error = live.error;
   const today = new Date().toISOString().slice(0, 10);
   const late = (o: PoRow) =>
     !!o.expected_delivery &&
@@ -1983,7 +2006,7 @@ export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
         error={error}
         columns={columns}
         rowKey={(o) => o.id}
-        onOpen={(o) => go(`/purchase-orders/${o.id}`)}
+        onOpen={(o) => openRow(o, (id) => `/purchase-orders/${id}`)}
         userId={currentUserId() ?? undefined}
         presets={[
           { name: 'Awaiting approval', state: { filters: { status: ['pending_approval'] } } },
@@ -1992,6 +2015,7 @@ export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
             state: { filters: { status: ['approved', 'issued', 'partially_received'] } },
           },
           { name: 'Late deliveries', state: { filters: { late: [t('Late')] } } },
+          { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
         ]}
         empty={t('No purchase orders yet.')}
         actions={
@@ -2003,7 +2027,6 @@ export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
         }
         intro={adding && <NewPurchaseOrder onCancel={() => setAdding(false)} />}
       />
-      <LegacyHistory type="supplier_po" title="Purchase orders before the ERP" />
     </>
   );
 }

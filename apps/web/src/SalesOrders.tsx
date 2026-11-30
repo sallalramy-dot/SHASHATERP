@@ -19,7 +19,7 @@ import {
 import { currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
-import { LegacyHistory } from './Legacy';
+import { LEGACY_PREFIX, openRow, partyOf, projectOf, useLegacyRows, withLegacy } from './Legacy';
 
 interface OrderRow {
   id: string;
@@ -82,7 +82,23 @@ const NEXT: Record<string, { status: string; label: string }[]> = {
 };
 
 export function SalesOrderList() {
-  const { data, error } = useApi<OrderRow[]>('/sales-orders');
+  const live = useApi<OrderRow[]>('/sales-orders');
+  // Customer POs from before the ERP stand in for the sales orders of that time.
+  const legacy = useLegacyRows<OrderRow>('customer_po', (d) => ({
+    id: LEGACY_PREFIX + d.id,
+    number: d.number,
+    status: 'legacy',
+    customer_name: partyOf(d),
+    project_name: projectOf(d),
+    quotation_number: d.project_ref ?? '',
+    quotation_revision: 0,
+    customer_po_number: d.number,
+    order_date: d.document_date ?? '',
+    grand_total: d.total_amount ?? '0',
+    currency: d.currency,
+  }));
+  const data = withLegacy(live.data, legacy);
+  const error = live.error;
   const columns: Column<OrderRow>[] = [
     {
       key: 'number',
@@ -92,7 +108,8 @@ export function SalesOrderList() {
         <>
           <strong>{o.number}</strong>
           <div className="muted">
-            from {o.quotation_number}
+            {o.quotation_number && 'from '}
+            {o.quotation_number}
             {o.quotation_revision > 0 && ` Rev ${o.quotation_revision}`}
           </div>
         </>
@@ -151,15 +168,15 @@ export function SalesOrderList() {
         error={error}
         columns={columns}
         rowKey={(o) => o.id}
-        onOpen={(o) => go(`/sales-orders/${o.id}`)}
+        onOpen={(o) => openRow(o, (id) => `/sales-orders/${id}`)}
         userId={currentUserId() ?? undefined}
         presets={[
           { name: 'Open', state: { filters: { status: ['confirmed', 'in_progress'] } } },
           { name: 'Completed', state: { filters: { status: ['completed'] } } },
+          { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
         ]}
         empty={t('No sales orders yet. Convert an approved quotation to create one.')}
       />
-      <LegacyHistory type="customer_po" title="Customer POs before the ERP" />
     </>
   );
 }

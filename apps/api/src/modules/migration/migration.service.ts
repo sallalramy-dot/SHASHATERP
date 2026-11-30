@@ -597,15 +597,94 @@ export class MigrationService {
     };
   }
 
+  private readableTypes(ctx: RequestContext) {
+    const perms = ctx.permissions ?? new Set<string>();
+    return (Object.keys(HISTORY_READ) as LegacyDocumentType[]).filter(
+      (t) => perms.has('migration.read') || perms.has(HISTORY_READ[t]),
+    );
+  }
+
+  /**
+   * One legacy document with everything else archived under the same project
+   * (its quote, costing sheet, customer POs, invoices and supplier POs).
+   */
+  async historyDocument(ctx: RequestContext, id: string) {
+    const types = this.readableTypes(ctx);
+    const doc = await this.db
+      .selectFrom('legacy_documents as l')
+      .leftJoin('customers as c', 'c.id', 'l.customer_id')
+      .leftJoin('suppliers as s', 's.id', 'l.supplier_id')
+      .selectAll('l')
+      .select(['c.name as customer_name', 's.name as supplier_name'])
+      .where('l.company_id', '=', ctx.companyId!)
+      .where('l.id', '=', id)
+      .executeTakeFirst();
+    if (!doc) throw new NotFoundException('Legacy document not found');
+    if (!types.includes(doc.document_type))
+      throw new ForbiddenException('You may not view this document');
+    const related = doc.project_ref
+      ? (await this.listLegacy(ctx.companyId!, { types, projectRef: doc.project_ref })).filter(
+          (r) => r.id !== doc.id,
+        )
+      : [];
+    return { ...doc, related };
+  }
+
+  /**
+   * Pre-ERP sales and purchasing by year: quoted, ordered (customer POs),
+   * invoiced and bought. Reporting only: none of it is in the ledger.
+   */
+  async historySummary(ctx: RequestContext) {
+    const types = this.readableTypes(ctx);
+    if (!types.length) throw new ForbiddenException('You may not view these documents');
+    // Invoices count net of VAT, like revenue; other documents at their printed total.
+    const amount = sql<string>`COALESCE(
+      CASE WHEN l.document_type = 'customer_invoice' AND l.data->>'net' ~ '^-?[0-9.]+$'
+           THEN (l.data->>'net')::numeric END,
+      CASE WHEN l.document_type = 'costing_sheet' AND l.data->>'net' ~ '^-?[0-9.]+$'
+           THEN (l.data->>'net')::numeric END,
+      l.total_amount, 0)`;
+    const rows = await this.db
+      .selectFrom('legacy_documents as l')
+      .select([
+        'l.document_type',
+        sql<string>`to_char(l.document_date, 'YYYY')`.as('year'),
+        sql<string>`count(*)`.as('count'),
+        sql<string>`sum(${amount}) FILTER (WHERE l.currency = 'AED')`.as('amount'),
+        sql<string>`count(*) FILTER (WHERE l.currency <> 'AED')`.as('other_currency'),
+      ])
+      .where('l.company_id', '=', ctx.companyId!)
+      .where('l.document_type', 'in', types)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('legacy_documents as n')
+              .select('n.id')
+              .whereRef('n.company_id', '=', 'l.company_id')
+              .whereRef('n.document_type', '=', 'l.document_type')
+              .whereRef('n.number', '=', 'l.number')
+              .whereRef('n.revision', '>', 'l.revision'),
+          ),
+        ),
+      )
+      .groupBy(['l.document_type', sql`to_char(l.document_date, 'YYYY')`])
+      .orderBy(sql`to_char(l.document_date, 'YYYY')`)
+      .execute();
+    return rows.map((r) => ({
+      type: r.document_type,
+      year: r.year,
+      count: Number(r.count),
+      amount: Number(r.amount ?? 0),
+      otherCurrency: Number(r.other_currency),
+    }));
+  }
+
   /** Legacy documents limited to the types the user may read in the ERP. */
   async history(
     ctx: RequestContext,
     f: { type?: string; search?: string; customerId?: string; supplierId?: string },
   ) {
-    const perms = ctx.permissions ?? new Set<string>();
-    const allowed = (Object.keys(HISTORY_READ) as LegacyDocumentType[]).filter(
-      (t) => perms.has('migration.read') || perms.has(HISTORY_READ[t]),
-    );
+    const allowed = this.readableTypes(ctx);
     const wanted = f.type ? f.type.split(',') : null; // e.g. "quotation,costing_sheet"
     const types = wanted ? allowed.filter((t) => wanted.includes(t)) : allowed;
     if (!types.length) throw new ForbiddenException('You may not view these documents');
@@ -620,6 +699,7 @@ export class MigrationService {
       search?: string;
       customerId?: string;
       supplierId?: string;
+      projectRef?: string;
     },
   ) {
     let q = this.db
@@ -644,7 +724,8 @@ export class MigrationService {
       )
       .orderBy('l.document_date', 'desc')
       .orderBy('l.number', 'desc')
-      .limit(500);
+      .limit(5000);
+    if (f.projectRef) q = q.where('l.project_ref', '=', f.projectRef);
     if (f.type) q = q.where('l.document_type', '=', f.type as LegacyDocumentType);
     if (f.types) q = q.where('l.document_type', 'in', f.types);
     if (f.customerId) q = q.where('l.customer_id', '=', f.customerId);

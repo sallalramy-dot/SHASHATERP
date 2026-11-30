@@ -126,6 +126,16 @@ export class MigrationController {
     return this.migration.history(ctx, { type, search, customerId, supplierId });
   }
 
+  @Get('history/summary')
+  historySummary(@Ctx() ctx: RequestContext) {
+    return this.migration.historySummary(ctx);
+  }
+
+  @Get('history/:id')
+  historyDocument(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.historyDocument(ctx, id);
+  }
+
   @Get('history/:id/file')
   async legacyFile(
     @Ctx() ctx: RequestContext,

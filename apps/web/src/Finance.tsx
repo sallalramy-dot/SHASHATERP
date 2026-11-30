@@ -24,7 +24,7 @@ import { currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
-import { LegacyHistory } from './Legacy';
+import { LEGACY_PREFIX, openRow, partyOf, useLegacyRows, withLegacy } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Shared lookups
@@ -423,7 +423,23 @@ interface Invoice extends InvoiceRow {
 
 export function InvoiceList({ canManage }: { canManage: boolean }) {
   const [adding, setAdding] = useState(false);
-  const { data, error } = useApi<InvoiceRow[]>('/finance/invoices');
+  const live = useApi<InvoiceRow[]>('/finance/invoices');
+  // Invoices from before the ERP: listed for reference, never posted or open.
+  const legacy = useLegacyRows<InvoiceRow>('customer_invoice', (d) => ({
+    id: LEGACY_PREFIX + d.id,
+    number: d.number,
+    kind: 'invoice',
+    status: 'legacy',
+    customer_name: partyOf(d),
+    project_code: d.project_ref,
+    invoice_date: d.document_date ?? '',
+    due_date: null,
+    currency: d.currency,
+    total: d.total_amount ?? '0',
+    amount_paid: '0',
+  }));
+  const data = withLegacy(live.data, legacy);
+  const error = live.error;
   const today = new Date().toISOString().slice(0, 10);
   const open = (i: InvoiceRow) =>
     ['posted', 'partially_paid'].includes(i.status) ? Number(i.total) - Number(i.amount_paid) : 0;
@@ -518,7 +534,7 @@ export function InvoiceList({ canManage }: { canManage: boolean }) {
         error={error}
         columns={columns}
         rowKey={(i) => i.id}
-        onOpen={(i) => go(`/invoices/${i.id}`)}
+        onOpen={(i) => openRow(i, (id) => `/invoices/${id}`)}
         userId={currentUserId() ?? undefined}
         presets={[
           { name: 'Unpaid', state: { filters: { status: ['posted', 'partially_paid'] } } },
@@ -528,6 +544,7 @@ export function InvoiceList({ canManage }: { canManage: boolean }) {
             name: 'By customer',
             state: { group: 'customer', filters: { status: ['posted', 'partially_paid'] } },
           },
+          { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
         ]}
         empty={t('No invoices. Invoice a sales order or a project milestone, or create one here.')}
         actions={
@@ -539,7 +556,6 @@ export function InvoiceList({ canManage }: { canManage: boolean }) {
         }
         intro={adding && <NewInvoice onCancel={() => setAdding(false)} />}
       />
-      <LegacyHistory type="customer_invoice" title="Invoices before the ERP" />
     </>
   );
 }

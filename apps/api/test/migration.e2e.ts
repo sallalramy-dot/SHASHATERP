@@ -356,4 +356,19 @@ describe('data migration (e2e)', () => {
     expect(sheet.project_ref).toBe('SHA-QT-25-901');
     expect(sheet.data.options[0].lines[0].model).toBe('LED-P1.8');
   });
+
+  it('opens a legacy document with its project, and sums history by year', async () => {
+    const admin = await as(t, ADMIN);
+    const [quote] = (
+      await admin.get('/migration/history?type=quotation&search=SHA-QT-25-901').expect(200)
+    ).body;
+    const page = await admin.get(`/migration/history/${quote.id}`).expect(200);
+    expect(page.body.number).toBe('SHA-QT-25-901');
+    expect(page.body.related.map((d: { document_type: string }) => d.document_type)).toContain(
+      'costing_sheet',
+    );
+    const summary = await admin.get('/migration/history/summary').expect(200);
+    const quoted = summary.body.filter((r: { type: string }) => r.type === 'quotation');
+    expect(quoted.reduce((n: number, r: { count: number }) => n + r.count, 0)).toBeGreaterThan(0);
+  });
 });

@@ -57,7 +57,7 @@ export class HomeService {
     const out: {
       currency: string;
       kpis: typeof kpis;
-      revenueByMonth?: { month: string; revenue: number }[];
+      revenueByMonth?: { month: string; revenue: number; legacy?: number }[];
       pipelineByStage?: { stage: string; count: number; value: number; weighted: number }[];
       receivablesAgeing?: Record<'current' | 'd30' | 'd60' | 'd90' | 'over90', number>;
       approvals?: unknown[];
@@ -77,13 +77,36 @@ export class HomeService {
         )
         .orderBy('month')
         .execute();
-      const series: { month: string; revenue: number }[] = [];
+      // Invoices from before the ERP (archived, never posted) still count as revenue here.
+      const legacy = await this.db
+        .selectFrom('legacy_documents')
+        .select([
+          sql<string>`to_char(date_trunc('month', document_date), 'YYYY-MM-DD')`.as('month'),
+          sql<string>`sum((data->>'net')::numeric)`.as('revenue'),
+        ])
+        .where('company_id', '=', companyId)
+        .where('document_type', '=', 'customer_invoice')
+        .where('currency', '=', company.base_currency)
+        .where(sql<boolean>`data->>'net' ~ '^-?[0-9.]+$'`)
+        .where(
+          'document_date',
+          '>=',
+          sql<string>`(date_trunc('month', current_date) - interval '5 months')::date`,
+        )
+        .groupBy(sql`date_trunc('month', document_date)`)
+        .execute();
+      const series: { month: string; revenue: number; legacy?: number }[] = [];
       const start = new Date();
       start.setUTCDate(1);
       for (let i = 5; i >= 0; i--) {
         const d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() - i, 1));
         const key = d.toISOString().slice(0, 10);
-        series.push({ month: key, revenue: n(months.find((m) => m.month === key)?.revenue) });
+        const old = n(legacy.find((m) => m.month === key)?.revenue);
+        series.push({
+          month: key,
+          revenue: n(months.find((m) => m.month === key)?.revenue) + old,
+          ...(old ? { legacy: old } : {}),
+        });
       }
       out.revenueByMonth = series;
       kpis.revenueMonth = {

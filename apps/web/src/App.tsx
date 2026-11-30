@@ -46,6 +46,7 @@ const Inbox = lazyScreen(() => import('./Inbox'), 'Inbox');
 const OpportunityPage = lazyScreen(() => import('./Pipeline'), 'OpportunityPage');
 const Pipeline = lazyScreen(() => import('./Pipeline'), 'Pipeline');
 const Policies = lazyScreen(() => import('./Policies'), 'Policies');
+const LegacyDocumentPage = lazyScreen(() => import('./Legacy'), 'LegacyDocumentPage');
 const LegacyDocuments = lazyScreen(() => import('./Migration'), 'LegacyDocuments');
 const MigrationBatchPage = lazyScreen(() => import('./Migration'), 'MigrationBatchPage');
 const MigrationBatches = lazyScreen(() => import('./Migration'), 'MigrationBatches');
@@ -448,7 +449,11 @@ export function App() {
         />
       );
     // Workbooks check access against the record they belong to (on the server).
-    if (!['home', 'workbooks', 'proposals'].includes(section) && !allowed.includes(section))
+    // A legacy document checks its own type's permission on the server.
+    if (
+      !['home', 'workbooks', 'proposals', 'legacy'].includes(section) &&
+      !allowed.includes(section)
+    )
       return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
       case 'home':
@@ -467,6 +472,8 @@ export function App() {
         ) : (
           <MigrationBatches canLoad={can('migration.load')} />
         );
+      case 'legacy':
+        return id ? <LegacyDocumentPage id={id} /> : null;
       case 'legacy-documents':
         return <LegacyDocuments />;
       case 'policies':

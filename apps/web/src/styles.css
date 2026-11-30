@@ -3086,3 +3086,7 @@ section.legacy {
   padding-top: 12px;
   border-top: 1px dashed var(--border, #ddd);
 }
+
+tr.clickable {
+  cursor: pointer;
+}
