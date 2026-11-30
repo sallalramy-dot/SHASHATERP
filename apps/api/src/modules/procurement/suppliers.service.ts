@@ -1,3 +1,4 @@
+import { rateOn } from '../fx/fx.service';
 import {
   Inject,
   Injectable,
@@ -26,6 +27,7 @@ export async function fxToBase(
   executor: Kysely<DB>,
   companyId: string,
   currency: string,
+  onDate?: string,
 ): Promise<Decimal> {
   const company = await executor
     .selectFrom('companies')
@@ -33,10 +35,12 @@ export async function fxToBase(
     .where('id', '=', companyId)
     .executeTakeFirstOrThrow();
   if (currency === company.base_currency) return new Decimal(1);
+  const dated = await rateOn(executor, companyId, currency, onDate);
+  if (dated) return dated;
   const rate = (await settings.get(companyId, executor)).fx_rates[currency];
   if (!rate)
     throw new UnprocessableEntityException(
-      `No exchange rate for ${currency}. Add it under Quotation defaults, or give the rate.`,
+      `No exchange rate for ${currency}. Add it under Finance › Exchange rates, or give the rate.`,
     );
   return new Decimal(rate);
 }

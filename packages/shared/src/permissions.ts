@@ -54,6 +54,8 @@ export const PERMISSIONS = {
   'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
   'sales.orders.read': 'View sales orders',
   'sales.orders.manage': 'Convert quotations to sales orders and update orders',
+  'sales.credit.override':
+    'Release a sales order that fails the credit check (credit limit, credit hold or overdue invoices), with a reason',
 
   // Procurement
   'procurement.suppliers.read': 'View suppliers and their price lists',

@@ -28,6 +28,7 @@ import { HomeModule } from './modules/home/home.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { MigrationModule } from './modules/migration/migration.module';
 import { ViewsModule } from './modules/views/views.module';
+import { FxModule } from './modules/fx/fx.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -64,6 +65,7 @@ import { ViewsModule } from './modules/views/views.module';
     PlatformModule,
     MigrationModule,
     ViewsModule,
+    FxModule,
   ],
   controllers: [HealthController],
 })

@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { sql } from 'kysely';
@@ -12,6 +13,8 @@ import type { RequestContext } from '../../common/auth-context';
 import { likePattern, loose } from '../../common/columns';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+import { creditCheck } from './credit';
 import { QuotationsService } from './quotations.service';
 
 export interface ConvertInput {
@@ -46,7 +49,101 @@ export class SalesOrdersService {
     private readonly audit: AuditService,
     private readonly sequences: SequencesService,
     private readonly quotations: QuotationsService,
+    private readonly settings: SalesSettingsService,
   ) {}
+
+  /** Credit position of a customer, optionally with a proposed order, and open releases. */
+  async credit(
+    ctx: RequestContext,
+    customerId: string,
+    order?: { amount: string; currency: string },
+  ) {
+    const check = await creditCheck(
+      this.db,
+      this.settings,
+      ctx.companyId!,
+      customerId,
+      order ?? null,
+    );
+    const releases = await this.db
+      .selectFrom('credit_releases as r')
+      .innerJoin('users as u', 'u.id', 'r.released_by')
+      .select([
+        'r.id',
+        'r.max_amount',
+        'r.reason',
+        'r.expires_at',
+        'r.released_at',
+        'r.used_at',
+        'r.revoked_at',
+        'u.display_name as released_by_name',
+      ])
+      .where('r.company_id', '=', ctx.companyId!)
+      .where('r.customer_id', '=', customerId)
+      .orderBy('r.released_at', 'desc')
+      .limit(20)
+      .execute();
+    return { ...check, releases };
+  }
+
+  /** Finance or the CEO releases credit for one order (maker-checker with sales). */
+  async releaseCredit(
+    ctx: RequestContext,
+    customerId: string,
+    input: { maxAmount: string; reason: string; validDays: number },
+  ) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const c = await trx
+        .selectFrom('customers')
+        .select('id')
+        .where('id', '=', customerId)
+        .where('company_id', '=', companyId)
+        .executeTakeFirst();
+      if (!c) throw new NotFoundException('Customer not found');
+      const row = await trx
+        .insertInto('credit_releases')
+        .values({
+          company_id: companyId,
+          customer_id: customerId,
+          max_amount: input.maxAmount,
+          reason: input.reason,
+          expires_at: new Date(Date.now() + input.validDays * 864e5),
+          released_by: ctx.user!.id,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'credit_release.created',
+        entityType: 'credit_release',
+        entityId: row.id,
+        after: {
+          customer_id: customerId,
+          max_amount: row.max_amount,
+          reason: row.reason,
+          expires_at: row.expires_at,
+        },
+      });
+      return row;
+    });
+  }
+
+  async revokeCreditRelease(ctx: RequestContext, id: string) {
+    const res = await this.db
+      .updateTable('credit_releases')
+      .set({ revoked_at: new Date() })
+      .where('id', '=', id)
+      .where('company_id', '=', ctx.companyId!)
+      .where('used_at', 'is', null)
+      .where('revoked_at', 'is', null)
+      .executeTakeFirst();
+    if (res.numUpdatedRows === 0n) throw new NotFoundException('Open credit release not found');
+    await this.audit.record(this.db, ctx, {
+      action: 'credit_release.revoked',
+      entityType: 'credit_release',
+      entityId: id,
+    });
+  }
 
   async convert(ctx: RequestContext, quotationId: string, input: ConvertInput) {
     const companyId = ctx.companyId!;
@@ -58,6 +155,32 @@ export class SalesOrdersService {
       } = await this.quotations.lockForConversion(trx, companyId, quotationId);
       const option = tree.find((o) => o.id === input.optionId);
       if (!option) throw new BadRequestException('That option is not on this quotation');
+      const credit = await creditCheck(trx, this.settings, companyId, q.customer_id, {
+        amount: option.grand_total,
+        currency: q.currency,
+      });
+      let releaseId: string | null = null;
+      if (credit.blocked) {
+        const release = await trx
+          .selectFrom('credit_releases')
+          .select(['id'])
+          .where('company_id', '=', companyId)
+          .where('customer_id', '=', q.customer_id)
+          .where('used_at', 'is', null)
+          .where('revoked_at', 'is', null)
+          .where('expires_at', '>', new Date())
+          .where('max_amount', '>=', credit.order_amount)
+          .orderBy('released_at')
+          .forUpdate()
+          .executeTakeFirst();
+        if (!release)
+          throw new UnprocessableEntityException({
+            message: `Credit check: ${credit.reasons.join(' ')} Ask finance to release credit for this customer.`,
+            code: 'credit_hold',
+            credit,
+          });
+        releaseId = release.id;
+      }
       const number = await this.sequences.next(trx, companyId, 'sales_order');
       const order = await trx
         .insertInto('sales_orders')
@@ -91,6 +214,7 @@ export class SalesOrdersService {
           cost_total:
             option.price_basis === 'delivered' ? option.cost_delivered : option.cost_ex_works,
           notes: input.notes ?? null,
+          credit_release_id: releaseId,
           created_by: ctx.user!.id,
         })
         .returning(['id'])
@@ -117,6 +241,19 @@ export class SalesOrdersService {
             })),
           )
           .execute();
+      }
+      if (releaseId) {
+        await trx
+          .updateTable('credit_releases')
+          .set({ used_by_order: order.id, used_at: new Date() })
+          .where('id', '=', releaseId)
+          .execute();
+        await this.audit.record(trx, ctx, {
+          action: 'credit_release.used',
+          entityType: 'credit_release',
+          entityId: releaseId,
+          after: { order: number, reasons: credit.reasons, exposure: credit.exposure },
+        });
       }
       await this.quotations.markAccepted(trx, ctx, q, option.id);
       await this.audit.record(trx, ctx, {

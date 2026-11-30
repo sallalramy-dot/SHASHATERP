@@ -35,6 +35,7 @@ export const SYSTEM_ROLES: {
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'sales.credit.override',
       'hr.employees.read',
       'hr.salary.read',
       'maintenance.read',
@@ -325,6 +326,7 @@ export const SYSTEM_ROLES: {
     description:
       'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
     permissions: [
+      'sales.credit.override',
       'migration.read',
       'migration.review',
       'hr.salary.read',

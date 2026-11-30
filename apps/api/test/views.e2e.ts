@@ -42,6 +42,12 @@ describe('saved views (e2e)', () => {
     expect((await admin.get('/views?list=quotations').expect(200)).body).toEqual([]);
   });
 
+  it('lists colleagues by name only', async () => {
+    const r = await (await as(t, SALES)).get('/directory/users').expect(200);
+    expect(r.body.map((u: { display_name: string }) => u.display_name)).toContain('sales');
+    expect(Object.keys(r.body[0]).sort()).toEqual(['display_name', 'id']);
+  });
+
   it('rejects bad list keys and oversized views', async () => {
     const admin = await as(t, ADMIN);
     await admin.get('/views?list=Bad%20Key').expect(400);

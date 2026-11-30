@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, currentUserId } from './api';
+import { CustomerCredit } from './Controls';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
@@ -434,6 +435,7 @@ export function CustomerPage({
           {c.notes && <p className="muted pre">{c.notes}</p>}
         </Card>
       )}
+      <CustomerCredit customerId={id} />
       <Contacts customerId={id} contacts={c.contacts} canEdit={canEdit} onChange={reload} />
       <Card
         title="Opportunities"

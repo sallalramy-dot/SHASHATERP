@@ -2368,3 +2368,64 @@ button.sm-text {
     flex: 1;
   }
 }
+
+/* ---------- Controls: figures, meters, delegation ---------- */
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.kpi-row .kpi {
+  display: grid;
+  gap: 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.kpi-row .kpi b {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+.meter {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  border-radius: 999px;
+  transition: width 0.4s var(--ease);
+}
+.meter.warn span {
+  background: var(--warn);
+}
+.meter.bad span {
+  background: var(--bad);
+}
+ul.reasons {
+  margin: 0 0 10px;
+  padding: 10px 14px 10px 30px;
+  border-radius: 10px;
+  background: var(--bad-soft);
+  color: var(--bad-text);
+}
+.delegation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.delegation:last-child {
+  border-bottom: 0;
+}
+.form.inline:has(> .field) {
+  align-items: flex-end;
+}

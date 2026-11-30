@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -155,6 +157,14 @@ const convertBody = z.object({
   customerPoDate: z.string().date().nullable().optional(),
   requestedDelivery: z.string().date().nullable().optional(),
   notes: text(4000),
+});
+const creditReleaseBody = z.object({
+  maxAmount: z
+    .union([z.string(), z.number()])
+    .transform(String)
+    .refine((v) => /^\d{1,15}(\.\d{1,2})?$/.test(v) && Number(v) > 0, 'A positive amount'),
+  reason: z.string().trim().min(3).max(500),
+  validDays: z.number().int().min(1).max(30).default(7),
 });
 const orderUpdate = z.object({
   status: z.enum(['confirmed', 'in_progress', 'completed', 'cancelled']).optional(),
@@ -318,6 +328,38 @@ export class SalesController {
     @Body(zbody(convertBody)) b: z.infer<typeof convertBody>,
   ) {
     return this.orders.convert(ctx, id, b);
+  }
+
+  @Get('customers/:id/credit')
+  @RequirePermissions('sales.orders.read')
+  credit(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('amount') amount?: string,
+    @Query('currency') currency?: string,
+  ) {
+    const order =
+      amount && /^\d+(\.\d+)?$/.test(amount) && currency && /^[A-Z]{3}$/.test(currency)
+        ? { amount, currency }
+        : undefined;
+    return this.orders.credit(ctx, id, order);
+  }
+
+  @Post('customers/:id/credit-releases')
+  @RequirePermissions('sales.credit.override')
+  releaseCredit(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(creditReleaseBody)) b: z.infer<typeof creditReleaseBody>,
+  ) {
+    return this.orders.releaseCredit(ctx, id, b);
+  }
+
+  @Delete('credit-releases/:id')
+  @HttpCode(204)
+  @RequirePermissions('sales.credit.override')
+  revokeCredit(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.orders.revokeCreditRelease(ctx, id);
   }
 
   // Sales orders ----------------------------------------------------------

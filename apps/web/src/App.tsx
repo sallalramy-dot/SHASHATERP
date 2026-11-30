@@ -1,5 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react';
-import { api, currentCompany, hasToken, setCompany, setCurrentUserId, setDevToken } from './api';
+import {
+  api,
+  currentCompany,
+  hasToken,
+  setCompany,
+  setCurrentUserId,
+  setDevToken,
+  setPermissions,
+} from './api';
 import { FeedbackHost } from './feedback';
 import {
   loadSignInConfig,
@@ -23,6 +31,7 @@ function lazyScreen<M extends Record<K, AnyScreen>, K extends keyof M>(
 ) {
   return lazy(() => load().then((m) => ({ default: m[name] as M[K] })));
 }
+const FxRatesPage = lazyScreen(() => import('./Controls'), 'FxRatesPage');
 const Home = lazyScreen(() => import('./Home'), 'Home');
 const CompanySettings = lazyScreen(() => import('./Admin'), 'CompanySettings');
 const SalesSettingsPage = lazyScreen(() => import('./Admin'), 'SalesSettingsPage');
@@ -224,6 +233,7 @@ export function App() {
   if (!me) return <SignIn config={signIn} onSignedIn={load} error={error} />;
 
   const company = me.companies.find((c) => c.id === currentCompany()) ?? me.companies[0];
+  setPermissions(company?.permissions ?? []);
   const can = (p: string) => !!company?.permissions.includes(p);
   const modules: Module[] = [
     {
@@ -320,6 +330,7 @@ export function App() {
         { path: 'banking', label: 'Bank reconciliation', show: can('finance.read') },
         { path: 'assets', label: 'Fixed assets', show: can('finance.read') },
         { path: 'vat', label: 'VAT returns', show: can('finance.read') },
+        { path: 'fx-rates', label: 'Exchange rates', show: can('finance.read') },
         { path: 'finance-reports', label: 'Reports', show: can('finance.reports.read') },
         { path: 'finance-settings', label: 'Settings', show: can('finance.read') },
       ],
@@ -589,6 +600,8 @@ export function App() {
         );
       case 'vat':
         return <VatPage canManage={can('finance.vat.manage')} />;
+      case 'fx-rates':
+        return <FxRatesPage />;
       case 'finance-reports':
         return <ReportsPage />;
       case 'finance-settings':

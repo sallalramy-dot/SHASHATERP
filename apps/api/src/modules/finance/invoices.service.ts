@@ -426,7 +426,8 @@ export class InvoicesService implements OnModuleInit {
     if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
     const settings = await this.posting.settings(trx, companyId);
     const currency = input.currency ?? customer.currency ?? 'AED';
-    const fx = input.fxRate ?? (await this.fx(trx, companyId, currency));
+    const fx =
+      input.fxRate ?? (await this.fx(trx, companyId, currency, input.invoiceDate ?? undefined));
     const row = await trx
       .insertInto('customer_invoices')
       .values({
@@ -830,8 +831,8 @@ export class InvoicesService implements OnModuleInit {
     }
   }
 
-  private async fx(executor: Kysely<DB>, companyId: string, currency: string) {
-    return (await fxToBase(this.salesSettings, executor, companyId, currency)).toString();
+  private async fx(executor: Kysely<DB>, companyId: string, currency: string, onDate?: string) {
+    return (await fxToBase(this.salesSettings, executor, companyId, currency, onDate)).toString();
   }
 
   private materialFields(

@@ -1,4 +1,5 @@
 import { api, currentUserId } from './api';
+import { Delegations } from './Controls';
 import { DataTable, type Column } from './DataTable';
 import { ask, toast } from './feedback';
 import { t } from './i18n';
@@ -167,6 +168,7 @@ export function Inbox() {
       }
       userId={currentUserId() ?? undefined}
       presets={[{ name: 'By type', state: { group: 'type' } }]}
+      intro={<Delegations />}
       empty={t('Nothing waiting for you. Nice work.')}
       bulk={[
         { label: t('Approve selected'), tone: 'primary', run: (rows) => act(rows, 'approve') },

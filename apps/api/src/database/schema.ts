@@ -289,6 +289,7 @@ export interface CustomersTable {
   billing_address: Json<Record<string, unknown>>;
   shipping_address: Json<Record<string, unknown>>;
   payment_terms: string | null;
+  credit_overdue_days: number | null;
   credit_limit: NumericNullable;
   currency: Generated<string>;
   account_manager_id: string | null;
@@ -565,6 +566,7 @@ export interface SalesOrdersTable {
   grand_total: Numeric;
   cost_total: Numeric;
   notes: string | null;
+  credit_release_id: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -2458,6 +2460,31 @@ export type ImportRecordType =
 export type ImportRecordStatus = 'pending' | 'approved' | 'rejected' | 'loaded' | 'failed';
 export type LegacyDocumentType = 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
 
+export interface FxRatesTable {
+  id: Generated<string>;
+  company_id: string;
+  currency: string;
+  rate_date: ColumnType<string, string, string>;
+  rate: ColumnType<string, string, string>;
+  source: Generated<string>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface CreditReleasesTable {
+  id: Generated<string>;
+  company_id: string;
+  customer_id: string;
+  max_amount: ColumnType<string, string, string>;
+  reason: string;
+  expires_at: Timestamp;
+  released_by: string;
+  released_at: Generated<Timestamp>;
+  used_by_order: string | null;
+  used_at: TimestampNullable;
+  revoked_at: TimestampNullable;
+}
+
 export interface SavedViewsTable {
   id: Generated<string>;
   company_id: string;
@@ -2661,6 +2688,8 @@ export interface DB {
   import_records: ImportRecordsTable;
   legacy_documents: LegacyDocumentsTable;
   saved_views: SavedViewsTable;
+  fx_rates: FxRatesTable;
+  credit_releases: CreditReleasesTable;
 }
 
 export type User = Selectable<UsersTable>;

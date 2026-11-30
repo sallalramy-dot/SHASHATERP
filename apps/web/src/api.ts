@@ -59,3 +59,12 @@ export function setCurrentUserId(id: string | null) {
 export function currentUserId() {
   return meId;
 }
+
+let perms = new Set<string>();
+/** Permissions of the signed-in user in the current company (set by the app). */
+export function setPermissions(list: string[]) {
+  perms = new Set(list);
+}
+export function can(permission: string) {
+  return perms.has(permission);
+}

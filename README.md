@@ -141,6 +141,9 @@ from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm set
 - **Excel import**: customers, suppliers and products import from an Excel sheet with a template, a preview, and a file of rows to fix. Quotation sections take lines pasted straight from Excel.
 - **Bulk actions**: select several approvals and approve, return or reject them together.
 - **Phones**: on a narrow screen each list row becomes a card.
+- **Exchange rates** (Finance › Exchange rates): one rate per currency per day; documents take the latest rate on or before their date.
+- **Credit control**: the customer page shows the credit limit, open receivables, overdue amount and what is available. An order that fails the check is blocked until finance releases credit for it.
+- **Away?** (My approvals): hand your approvals to a colleague for your leave dates; it ends by itself and the trail shows who acted for whom.
 
 AI is not part of this build. The foundations for adding it later safely are described in [docs/ai-readiness.md](docs/ai-readiness.md).
 
