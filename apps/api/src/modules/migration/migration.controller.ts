@@ -42,6 +42,37 @@ const batchBody = z.object({
   records: z.array(recordBody).min(1).max(20000),
 });
 
+const num = z.number().finite().nullable().optional();
+const costingLine = z
+  .object({
+    model: z.string().max(500).nullable().optional(),
+    description: z.string().max(8000).nullable().optional(),
+    quantity: num,
+    unit_cost: num,
+    supplier_discount: z.number().min(0).max(1).nullable().optional(),
+    shipping_pct: z.number().min(0).max(10).nullable().optional(),
+    margin: z.number().min(-1).max(0.99).nullable().optional(),
+    discount_line: z.boolean().optional(),
+  })
+  .passthrough();
+const reviseBody = z.object({
+  outcome: z.enum(['won', 'active', 'lost']).nullable().optional(),
+  outcomeNote: z.string().trim().max(2000).nullable().optional(),
+  title: z.string().trim().max(500).nullable().optional(),
+  options: z
+    .array(
+      z
+        .object({
+          tab: z.string().max(200),
+          usd_rate: z.number().positive().nullable().optional(),
+          lines: z.array(costingLine).max(2000),
+        })
+        .passthrough(),
+    )
+    .max(50)
+    .optional(),
+  note: z.string().trim().max(2000).nullable().optional(),
+});
 const reviewBody = z.object({
   decision: z.enum(['approve', 'reject']),
   note: z.string().trim().max(2000).nullable().optional(),
@@ -129,6 +160,22 @@ export class MigrationController {
   @Get('history/summary')
   historySummary(@Ctx() ctx: RequestContext) {
     return this.migration.historySummary(ctx);
+  }
+
+  /** Every lead by year with its outcome: pre-ERP quotes and CRM opportunities. */
+  @Get('history/leads')
+  leads(@Ctx() ctx: RequestContext) {
+    return this.migration.leads(ctx);
+  }
+
+  /** Edit a legacy document (outcome, title, costing lines): saved as a new revision. */
+  @Post('history/:id/revise')
+  revise(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(reviseBody)) b: z.infer<typeof reviseBody>,
+  ) {
+    return this.migration.revise(ctx, id, b);
   }
 
   @Get('history/:id')

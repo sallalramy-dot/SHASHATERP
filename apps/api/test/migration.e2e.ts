@@ -371,4 +371,50 @@ describe('data migration (e2e)', () => {
     const quoted = summary.body.filter((r: { type: string }) => r.type === 'quotation');
     expect(quoted.reduce((n: number, r: { count: number }) => n + r.count, 0)).toBeGreaterThan(0);
   });
+
+  it('lists leads by outcome, and edits a quote outcome and its costing as new revisions', async () => {
+    const admin = await as(t, ADMIN);
+    const leads = (await admin.get('/migration/history/leads').expect(200)).body;
+    const lead = leads.find((l: { number: string }) => l.number === 'SHA-QT-25-901');
+    expect(['won', 'active', 'lost']).toContain(lead.outcome);
+
+    const edited = await admin
+      .post(`/migration/history/${lead.id}/revise`)
+      .send({ outcome: 'won', outcomeNote: 'PO by email' })
+      .expect(201);
+    expect(edited.body.revision).toBeGreaterThan(0);
+    // Editing an older revision is refused.
+    await admin.post(`/migration/history/${lead.id}/revise`).send({ outcome: 'lost' }).expect(409);
+    const after = (await admin.get('/migration/history/leads').expect(200)).body.find(
+      (l: { number: string }) => l.number === 'SHA-QT-25-901',
+    );
+    expect(after).toMatchObject({ id: edited.body.id, outcome: 'won', basis: 'set by hand' });
+
+    const [sheet] = (
+      await admin.get('/migration/history?type=costing_sheet&search=SHA-QT-25-901').expect(200)
+    ).body;
+    const options = sheet.data.options;
+    options[0].usd_rate = 3.685;
+    options[0].lines[0] = {
+      ...options[0].lines[0],
+      quantity: 2,
+      unit_cost: 1000,
+      supplier_discount: 0.1,
+      shipping_pct: 0.2,
+      margin: 0.5,
+    };
+    const rev = await admin
+      .post(`/migration/history/${sheet.id}/revise`)
+      .send({ options, note: 'two panels' })
+      .expect(201);
+    const page = (await admin.get(`/migration/history/${rev.body.id}`).expect(200)).body;
+    const line = page.data.options[0].lines[0];
+    expect(line.unit_price_exworks).toBe(1800); // 1000 x 0.9 / 0.5
+    expect(line.total_price_delivered).toBe(4320); // x 1.2 x 2
+    expect(line.total_aed).toBeCloseTo(13266, 2);
+    expect(page.data.edit_note).toBe('two panels');
+
+    const sales = await as(t, SALES);
+    await sales.post(`/migration/history/${rev.body.id}/revise`).send({ options }).expect(403);
+  });
 });

@@ -4,6 +4,7 @@ import { api } from './api';
 import { Activities, type Customer } from './Customers';
 import { RecordFiles, RequirementsCard } from './Presales';
 import { RecordWorkbooks } from './Workbook';
+import { LeadsByYear } from './Leads';
 import { Card, date, ErrorText, Field, go, Link, money, Status, useAction, useApi } from './ui';
 
 const STAGES = ['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost'] as const;
@@ -74,6 +75,7 @@ export function Pipeline({
         <span className="grow" />
         {canEdit && <button onClick={() => setCreating(true)}>New opportunity</button>}
       </div>
+      {!customerFilter && <LeadsByYear />}
       {creating && (
         <Card title="New opportunity">
           <OpportunityForm

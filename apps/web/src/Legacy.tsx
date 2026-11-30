@@ -1,7 +1,20 @@
 import { useState } from 'react';
-import { ErrorText, Link, date, go, labelOf, money, openPdf, useApi } from './ui';
+import { api } from './api';
+import {
+  ErrorText,
+  Link,
+  Status,
+  date,
+  go,
+  labelOf,
+  money,
+  openPdf,
+  useAction,
+  useApi,
+} from './ui';
 
 export interface LegacyDoc {
+  revision: number;
   id: string;
   document_type: string;
   number: string;
@@ -310,7 +323,18 @@ export function CostingSheet({ data }: { data: Record<string, unknown> }) {
 
 interface LegacyDetail extends LegacyDoc {
   related: LegacyDoc[];
+  outcome?: 'won' | 'active' | 'lost';
+  outcome_set?: boolean;
 }
+
+/** Save an edit of a legacy document (a new revision) and open the new revision. */
+const revise = async (id: string, body: Record<string, unknown>) => {
+  const row = await api<{ id: string }>(`/migration/history/${id}/revise`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+  go(`/legacy/${row.id}`);
+};
 
 const FIELDS: [string, string][] = [
   ['customer', 'Customer'],
@@ -352,6 +376,14 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         or stock.
       </p>
       {flags && <p className="flag">{flags}</p>}
+      {d.outcome && <OutcomeEditor d={d} />}
+      {text(d.data.edited_at) && (
+        <p className="muted">
+          Edited in the ERP on {date(text(d.data.edited_at))}
+          {text(d.data.edit_note) && `: ${text(d.data.edit_note)}`} (revision {d.revision}; the
+          imported original is kept)
+        </p>
+      )}
       <dl className="facts">
         <dt>Date</dt>
         <dd>{date(d.document_date)}</dd>
@@ -393,7 +425,7 @@ export function LegacyDocumentPage({ id }: { id: string }) {
             Costing sheet{' '}
             {costing !== d && <OpenFile path={`/migration/history/${costing.id}/file`} />}
           </h3>
-          <CostingSheet data={costing.data} />
+          <CostingEditable doc={costing} />
         </>
       )}
       {d.related.filter((r) => r !== costing).length > 0 && (
@@ -489,5 +521,232 @@ export function SalesHistoryCard() {
         </tbody>
       </table>
     </section>
+  );
+}
+
+/** Won, still active or lost: worked out from the orders on file, or set by hand. */
+function OutcomeEditor({ d }: { d: LegacyDetail }) {
+  const [editing, setEditing] = useState(false);
+  const [outcome, setOutcome] = useState<string>(d.outcome ?? 'active');
+  const [note, setNote] = useState(text(d.data.outcome_note) ?? '');
+  const action = useAction();
+  return (
+    <div className="toolbar">
+      <span>Outcome:</span> <Status value={d.outcome!} />
+      <span className="muted">
+        {d.outcome_set
+          ? `set by hand${text(d.data.outcome_note) ? `: ${text(d.data.outcome_note)}` : ''}`
+          : d.outcome === 'won'
+            ? 'a customer PO or invoice is on file'
+            : d.outcome === 'lost'
+              ? 'no PO within six months'
+              : 'recent quote'}
+      </span>
+      {!editing ? (
+        <button className="link" onClick={() => setEditing(true)}>
+          Change
+        </button>
+      ) : (
+        <>
+          <select value={outcome} onChange={(e) => setOutcome(e.target.value)}>
+            <option value="won">Won</option>
+            <option value="active">Still active</option>
+            <option value="lost">Lost</option>
+            <option value="auto">Work it out (PO on file / age)</option>
+          </select>
+          <input
+            placeholder="Reason (optional)"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+          />
+          <button
+            className="primary"
+            disabled={action.busy}
+            onClick={() =>
+              action.run(() =>
+                revise(d.id, {
+                  outcome: outcome === 'auto' ? null : outcome,
+                  outcomeNote: note || null,
+                  note: `Outcome set to ${outcome}`,
+                }),
+              )
+            }
+          >
+            Save
+          </button>
+          <button onClick={() => setEditing(false)}>Cancel</button>
+          <ErrorText error={action.error} />
+        </>
+      )}
+    </div>
+  );
+}
+
+type EditLine = CostingLine & { [k: string]: unknown };
+interface EditOption extends Omit<CostingOption, 'lines'> {
+  lines: EditLine[];
+  [k: string]: unknown;
+}
+
+/**
+ * The costing sheet, editable in place: change quantity, unit cost, discount,
+ * shipping or margin, add or remove lines. Prices and totals are recalculated
+ * by the server the way the SHASHAT sheet does, and saved as a new revision.
+ */
+function CostingEditable({ doc }: { doc: LegacyDoc }) {
+  const [draft, setDraft] = useState<EditOption[] | null>(null);
+  const [note, setNote] = useState('');
+  const action = useAction();
+  if (!draft)
+    return (
+      <>
+        <button
+          onClick={() =>
+            setDraft(structuredClone((doc.data.options as EditOption[] | undefined) ?? []))
+          }
+        >
+          Edit costing
+        </button>
+        <CostingSheet data={doc.data} />
+      </>
+    );
+  const set = (oi: number, li: number, k: string, v: unknown) =>
+    setDraft(
+      draft.map((o, i) =>
+        i !== oi ? o : { ...o, lines: o.lines.map((l, j) => (j !== li ? l : { ...l, [k]: v })) },
+      ),
+    );
+  const numIn = (oi: number, li: number, k: keyof CostingLine, pct = false) => {
+    const v = draft[oi]!.lines[li]![k] as number | undefined;
+    return (
+      <input
+        type="number"
+        step="any"
+        className="num"
+        style={{ width: pct ? 64 : 96 }}
+        value={v === undefined || v === null ? '' : pct ? Math.round(v * 100000) / 1000 : v}
+        onChange={(e) => {
+          const raw = e.target.value;
+          set(oi, li, k, raw === '' ? null : pct ? Number(raw) / 100 : Number(raw));
+        }}
+      />
+    );
+  };
+  return (
+    <div className="costing-sheet">
+      <p className="muted">
+        Edit the inputs; prices, AED totals and margins are recalculated when you save (discounted
+        cost ÷ (1 − margin), plus shipping, × USD rate). Lines you don&apos;t change keep the
+        figures from the workbook.
+      </p>
+      {draft.map((o, oi) => (
+        <div key={oi}>
+          <h4>
+            {o.tab}
+            {o.usd_rate ? <span className="muted"> · USD rate {o.usd_rate}</span> : null}
+          </h4>
+          <table>
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Description</th>
+                <th className="num">Qty</th>
+                <th className="num">Unit cost</th>
+                <th className="num">Disc. %</th>
+                <th className="num">Shipping %</th>
+                <th className="num">Margin %</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {o.lines.map((l, li) =>
+                l.discount_line ? null : (
+                  <tr key={li}>
+                    <td>
+                      <input
+                        value={l.model ?? ''}
+                        onChange={(e) => set(oi, li, 'model', e.target.value)}
+                      />
+                    </td>
+                    <td>
+                      <input
+                        value={l.description ?? ''}
+                        onChange={(e) => set(oi, li, 'description', e.target.value)}
+                      />
+                    </td>
+                    <td>{numIn(oi, li, 'quantity')}</td>
+                    <td>{numIn(oi, li, 'unit_cost')}</td>
+                    <td>{numIn(oi, li, 'supplier_discount', true)}</td>
+                    <td>{numIn(oi, li, 'shipping_pct', true)}</td>
+                    <td>{numIn(oi, li, 'margin', true)}</td>
+                    <td>
+                      <button
+                        className="link"
+                        title="Remove line"
+                        onClick={() =>
+                          setDraft(
+                            draft.map((x, i) =>
+                              i !== oi ? x : { ...x, lines: x.lines.filter((_, j) => j !== li) },
+                            ),
+                          )
+                        }
+                      >
+                        ✕
+                      </button>
+                    </td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+          <button
+            className="link"
+            onClick={() =>
+              setDraft(
+                draft.map((x, i) =>
+                  i !== oi
+                    ? x
+                    : {
+                        ...x,
+                        lines: [
+                          ...x.lines,
+                          {
+                            model: '',
+                            quantity: 1,
+                            unit_cost: 0,
+                            supplier_discount: 0,
+                            shipping_pct: x.lines.find((y) => y.shipping_pct)?.shipping_pct ?? 0,
+                            margin: x.lines.find((y) => y.margin)?.margin ?? 0,
+                          },
+                        ],
+                      },
+                ),
+              )
+            }
+          >
+            + Add line
+          </button>
+        </div>
+      ))}
+      <div className="toolbar">
+        <input
+          className="grow"
+          placeholder="What changed (optional)"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() =>
+            action.run(() => revise(doc.id, { options: draft, note: note || 'Costing edited' }))
+          }
+        >
+          Save costing
+        </button>
+        <button onClick={() => setDraft(null)}>Cancel</button>
+      </div>
+      <ErrorText error={action.error} />
+    </div>
   );
 }

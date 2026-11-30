@@ -62,6 +62,98 @@ const HISTORY_READ: Record<LegacyDocumentType, string> = {
   costing_sheet: 'sales.quotations.costing',
 };
 
+// Who may edit a legacy document (saved as a new revision).
+const REVISE_PERMS: Record<LegacyDocumentType, string[]> = {
+  quotation: ['sales.quotations.manage'],
+  costing_sheet: ['sales.quotations.manage', 'sales.quotations.costing'],
+  customer_po: ['migration.load'],
+  customer_invoice: ['migration.load'],
+  supplier_po: ['migration.load'],
+};
+
+export interface CostingLineInput {
+  model?: string | null;
+  description?: string | null;
+  quantity?: number | null;
+  unit_cost?: number | null;
+  supplier_discount?: number | null;
+  shipping_pct?: number | null;
+  margin?: number | null;
+  discount_line?: boolean;
+  [k: string]: unknown;
+}
+export interface CostingOptionInput {
+  tab: string;
+  usd_rate?: number | null;
+  lines: CostingLineInput[];
+  [k: string]: unknown;
+}
+
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
+const INPUTS = ['quantity', 'unit_cost', 'supplier_discount', 'shipping_pct', 'margin'] as const;
+const nz = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/**
+ * Recalculate a costing tab the way SHASHAT's sheet does: discounted cost =
+ * unit cost x (1 - supplier discount); price ex works = discounted cost /
+ * (1 - margin); delivered = ex works x (1 + shipping %); AED = USD x rate.
+ * Only lines whose inputs changed from `prev` (or new lines) are recalculated,
+ * so figures typed by hand in the original workbook stay as they were; an
+ * option with no changed line is kept exactly as imported.
+ */
+export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
+  const rate = o.usd_rate ?? null;
+  let touched = !prev || prev.lines.length !== o.lines.length || prev.usd_rate !== o.usd_rate;
+  const lines = o.lines.map((l, i) => {
+    const before = prev?.lines[i];
+    const same = before && INPUTS.every((k) => (before[k] ?? null) === (l[k] ?? null));
+    if (same && !touched) return { ...before, ...l };
+    if (same && before && prev?.usd_rate === o.usd_rate) return { ...before, ...l };
+    touched = true;
+    const q = l.quantity;
+    const uc = l.unit_cost;
+    if (l.discount_line || q == null || uc == null) return l;
+    const margin = Math.min(Math.max(l.margin ?? 0, 0), 0.99);
+    const ship = l.shipping_pct ?? 0;
+    const dc = uc * (1 - (l.supplier_discount ?? 0));
+    const upEx = dc / (1 - margin);
+    const upDel = upEx * (1 + ship);
+    return {
+      ...l,
+      discounted_unit_cost: r4(dc),
+      unit_price_exworks: r4(upEx),
+      total_price_exworks: r4(upEx * q),
+      unit_price_delivered: r4(upDel),
+      total_price_delivered: r4(upDel * q),
+      ...(rate
+        ? { total_aed: r4(upEx * q * rate), total_aed_delivered: r4(upDel * q * rate) }
+        : {}),
+    };
+  });
+  if (!touched && prev) return { ...prev, ...o, lines };
+  let cost = 0;
+  let costEx = 0;
+  let price = 0;
+  let priceEx = 0;
+  for (const l of lines as CostingLineInput[]) {
+    if (l.discount_line) continue;
+    const q = nz(l.quantity);
+    const dc = nz(l.unit_cost) * (1 - nz(l.supplier_discount));
+    costEx += dc * q;
+    cost += dc * q * (1 + nz(l.shipping_pct));
+    priceEx += nz(l.total_price_exworks);
+    price += nz(l.total_price_delivered) || nz(l.total_price_exworks);
+  }
+  return {
+    ...o,
+    lines,
+    total_cost: r4(cost),
+    total_price: r4(price),
+    gross_margin_exworks: priceEx ? r4(1 - costEx / priceEx) : undefined,
+    gross_margin_delivered: price ? r4(1 - cost / price) : undefined,
+  };
+}
+
 const CONTENT_TYPES: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -627,7 +719,29 @@ export class MigrationService {
           (r) => r.id !== doc.id,
         )
       : [];
-    return { ...doc, related };
+    if (doc.document_type !== 'quotation') return { ...doc, related };
+    // Same rule as the leads view: set by hand, else won with a PO or invoice, else by age.
+    const set = (doc.data as Record<string, unknown>).outcome;
+    // Orders count even if the reader may not open them.
+    const order = await this.db
+      .selectFrom('legacy_documents')
+      .select('id')
+      .where('company_id', '=', doc.company_id)
+      .where('project_ref', '=', doc.number)
+      .where('document_type', 'in', ['customer_po', 'customer_invoice'])
+      .executeTakeFirst();
+    const stale =
+      !!doc.document_date &&
+      new Date(doc.document_date).getTime() < Date.now() - 182 * 24 * 3600 * 1000;
+    const outcome =
+      set === 'won' || set === 'lost' || set === 'active'
+        ? set
+        : order
+          ? 'won'
+          : stale
+            ? 'lost'
+            : 'active';
+    return { ...doc, related, outcome, outcome_set: typeof set === 'string' };
   }
 
   /**
@@ -677,6 +791,237 @@ export class MigrationService {
       amount: Number(r.amount ?? 0),
       otherCurrency: Number(r.other_currency),
     }));
+  }
+
+  /**
+   * Every lead with its year and outcome: pre-ERP quotations (a quote was the
+   * lead before the ERP) and CRM opportunities. A legacy quote is won when a
+   * customer PO or invoice is on file for it, lost when it is older than six
+   * months without one, otherwise still active; a user can set the outcome.
+   */
+  async leads(ctx: RequestContext) {
+    const perms = ctx.permissions ?? new Set<string>();
+    const out: {
+      source: 'legacy' | 'crm';
+      id: string;
+      number: string;
+      date: string | null;
+      customer: string | null;
+      title: string | null;
+      value: number;
+      currency: string;
+      outcome: 'won' | 'active' | 'lost';
+      basis: string;
+    }[] = [];
+    if (perms.has('migration.read') || perms.has(HISTORY_READ.quotation)) {
+      const rows = await this.db
+        .selectFrom('legacy_documents as l')
+        .leftJoin('customers as c', 'c.id', 'l.customer_id')
+        .select([
+          'l.id',
+          'l.number',
+          sql<string | null>`to_char(l.document_date, 'YYYY-MM-DD')`.as('date'),
+          sql<string | null>`COALESCE(c.name, l.party_name, l.data->>'customer')`.as('customer'),
+          sql<string | null>`COALESCE(l.data->>'title', l.data->>'project')`.as('title'),
+          sql<string>`COALESCE(l.net_amount, l.total_amount, 0)`.as('value'),
+          'l.currency',
+          sql<string | null>`l.data->>'outcome'`.as('set_outcome'),
+          sql<boolean>`EXISTS (
+            SELECT 1 FROM legacy_documents w
+             WHERE w.company_id = l.company_id AND w.project_ref = l.number
+               AND w.document_type IN ('customer_po', 'customer_invoice'))`.as('has_order'),
+          sql<boolean>`l.document_date < current_date - interval '6 months'`.as('stale'),
+        ])
+        .where('l.company_id', '=', ctx.companyId!)
+        .where('l.document_type', '=', 'quotation')
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('legacy_documents as n')
+                .select('n.id')
+                .whereRef('n.company_id', '=', 'l.company_id')
+                .whereRef('n.document_type', '=', 'l.document_type')
+                .whereRef('n.number', '=', 'l.number')
+                .whereRef('n.revision', '>', 'l.revision'),
+            ),
+          ),
+        )
+        .execute();
+      for (const r of rows) {
+        const set = ['won', 'active', 'lost'].includes(r.set_outcome ?? '')
+          ? (r.set_outcome as 'won' | 'active' | 'lost')
+          : null;
+        out.push({
+          source: 'legacy',
+          id: r.id,
+          number: r.number,
+          date: r.date,
+          customer: r.customer,
+          title: r.title,
+          value: Number(r.value),
+          currency: r.currency,
+          outcome: set ?? (r.has_order ? 'won' : r.stale ? 'lost' : 'active'),
+          basis: set
+            ? 'set by hand'
+            : r.has_order
+              ? 'customer PO or invoice on file'
+              : r.stale
+                ? 'no PO within 6 months'
+                : 'recent quote',
+        });
+      }
+    }
+    if (perms.has('crm.opportunities.read')) {
+      const opps = await this.db
+        .selectFrom('opportunities as o')
+        .innerJoin('customers as c', 'c.id', 'o.customer_id')
+        .select([
+          'o.id',
+          'o.number',
+          sql<string>`to_char(o.created_at, 'YYYY-MM-DD')`.as('date'),
+          'c.name as customer',
+          'o.title',
+          sql<string>`COALESCE(o.estimated_value, 0)`.as('value'),
+          'o.currency',
+          'o.stage',
+        ])
+        .where('o.company_id', '=', ctx.companyId!)
+        .execute();
+      for (const o of opps)
+        out.push({
+          source: 'crm',
+          id: o.id,
+          number: o.number,
+          date: o.date,
+          customer: o.customer,
+          title: o.title,
+          value: Number(o.value),
+          currency: o.currency,
+          outcome: o.stage === 'won' ? 'won' : o.stage === 'lost' ? 'lost' : 'active',
+          basis: `pipeline stage: ${o.stage}`,
+        });
+    }
+    if (!out.length && !perms.has('crm.opportunities.read') && !perms.has(HISTORY_READ.quotation))
+      throw new ForbiddenException('You may not view leads');
+    return out.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+  }
+
+  /**
+   * Edit a legacy document in the ERP. The archive stays append-only: the edit
+   * is saved as the next revision of the document (the latest one is shown),
+   * so the imported original and every change remain on record.
+   */
+  async revise(
+    ctx: RequestContext,
+    id: string,
+    b: {
+      outcome?: 'won' | 'active' | 'lost' | null;
+      outcomeNote?: string | null;
+      title?: string | null;
+      options?: CostingOptionInput[];
+      note?: string | null;
+    },
+  ) {
+    const perms = ctx.permissions ?? new Set<string>();
+    return this.db.transaction().execute(async (trx) => {
+      const doc = await trx
+        .selectFrom('legacy_documents')
+        .selectAll()
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', '=', id)
+        .executeTakeFirst();
+      if (!doc) throw new NotFoundException('Legacy document not found');
+      const need = REVISE_PERMS[doc.document_type];
+      if (!need.every((p) => perms.has(p)))
+        throw new ForbiddenException('You may not edit this document');
+      // Serialise edits of one document; the edit must start from its latest revision.
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`legacy:${doc.company_id}:${doc.document_type}:${doc.number}`}))`.execute(
+        trx,
+      );
+      const latest = await trx
+        .selectFrom('legacy_documents')
+        .select((eb) => eb.fn.max('revision').as('rev'))
+        .where('company_id', '=', doc.company_id)
+        .where('document_type', '=', doc.document_type)
+        .where('number', '=', doc.number)
+        .executeTakeFirstOrThrow();
+      if (Number(latest.rev) !== doc.revision)
+        throw new ConflictException('Someone changed this document meanwhile: reload it first');
+
+      const data = { ...(doc.data as Record<string, unknown>) };
+      const changed: string[] = [];
+      if (b.outcome !== undefined) {
+        if (doc.document_type !== 'quotation')
+          throw new BadRequestException('Only a quotation has an outcome');
+        if (b.outcome === null) delete data.outcome;
+        else data.outcome = b.outcome;
+        data.outcome_note = b.outcomeNote ?? null;
+        changed.push('outcome');
+      }
+      if (b.title !== undefined) {
+        data.title = b.title;
+        changed.push('title');
+      }
+      if (b.options !== undefined) {
+        if (doc.document_type !== 'costing_sheet')
+          throw new BadRequestException('Only a costing sheet has costing lines');
+        const prev = ((data.options as CostingOptionInput[] | undefined) ?? []).filter(Boolean);
+        const options = b.options.map((o, i) =>
+          recalcOption(o, prev.find((p) => p.tab === o.tab) ?? prev[i]),
+        );
+        data.options = options;
+        data.option_count = options.length;
+        data.line_count = options.reduce((n, o) => n + o.lines.length, 0);
+        const first = options[0] as
+          | (CostingOptionInput & { total_price?: number; gross_margin_exworks?: number })
+          | undefined;
+        const aed = first
+          ? first.lines.reduce((n, l) => n + (l.discount_line ? 0 : Number(l.total_aed ?? 0)), 0)
+          : 0;
+        data.net = aed
+          ? aed.toFixed(2)
+          : first?.total_price
+            ? Number(first.total_price).toFixed(2)
+            : null;
+        data.gross_margin = first?.gross_margin_exworks ?? null;
+        changed.push('costing');
+      }
+      if (!changed.length) throw new BadRequestException('Nothing to change');
+      data.edited_by = ctx.user!.id;
+      data.edited_at = new Date().toISOString();
+      data.edit_note = b.note ?? null;
+      const row = await trx
+        .insertInto('legacy_documents')
+        .values({
+          company_id: doc.company_id,
+          document_type: doc.document_type,
+          number: doc.number,
+          document_date: doc.document_date,
+          customer_id: doc.customer_id,
+          supplier_id: doc.supplier_id,
+          party_name: doc.party_name,
+          project_ref: doc.project_ref,
+          currency: doc.currency,
+          net_amount: doc.document_type === 'costing_sheet' ? amount(data.net) : doc.net_amount,
+          vat_amount: doc.vat_amount,
+          total_amount: doc.total_amount,
+          data: JSON.stringify(data),
+          source_path: doc.source_path,
+          import_record_id: null,
+          created_by: ctx.user!.id,
+          revision: doc.revision + 1,
+        })
+        .returning(['id', 'revision'])
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'migration.legacy_document_edited',
+        entityType: 'legacy_document',
+        entityId: row.id,
+        before: { revision: doc.revision, outcome: (doc.data as Record<string, unknown>).outcome },
+        after: { revision: row.revision, changed, note: b.note ?? null, outcome: data.outcome },
+      });
+      return row;
+    });
   }
 
   /** Legacy documents limited to the types the user may read in the ERP. */
