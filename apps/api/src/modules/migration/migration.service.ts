@@ -731,7 +731,7 @@ export class MigrationService {
       .executeTakeFirst();
     const stale =
       !!doc.document_date &&
-      new Date(doc.document_date).getTime() < Date.now() - 182 * 24 * 3600 * 1000;
+      new Date(doc.document_date).getTime() < Date.now() - 365 * 24 * 3600 * 1000;
     const outcome =
       set === 'won' || set === 'lost' || set === 'active'
         ? set
@@ -797,8 +797,8 @@ export class MigrationService {
   /**
    * Every lead with its year and outcome: pre-ERP quotations (a quote was the
    * lead before the ERP) and CRM opportunities. A legacy quote is won when a
-   * customer PO or invoice is on file for it, lost when it is older than six
-   * months without one, otherwise still active; a user can set the outcome.
+   * customer PO or invoice is on file for it, lost when it is over a year
+   * old without one, otherwise still active; a user can set the outcome.
    */
   async leads(ctx: RequestContext) {
     const perms = ctx.permissions ?? new Set<string>();
@@ -838,7 +838,7 @@ export class MigrationService {
                                   AND x.number = w.number AND x.revision > w.revision))`.as(
             'has_order',
           ),
-          sql<boolean>`l.document_date < current_date - interval '6 months'`.as('stale'),
+          sql<boolean>`l.document_date < current_date - interval '1 year'`.as('stale'),
         ])
         .where('l.company_id', '=', ctx.companyId!)
         .where('l.document_type', '=', 'quotation')
@@ -875,7 +875,7 @@ export class MigrationService {
             : r.has_order
               ? 'customer PO or invoice on file'
               : r.stale
-                ? 'no PO within 6 months'
+                ? 'no PO within a year'
                 : 'recent quote',
         });
       }

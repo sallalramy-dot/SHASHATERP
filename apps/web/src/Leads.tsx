@@ -100,8 +100,7 @@ export function LeadsByYear() {
       </table>
       <p className="muted">
         A quote from before the ERP counts as won when a customer PO or invoice is on file for it,
-        and as lost when it is over six months old without one. Open a quote to set its outcome by
-        hand.
+        and as lost when it is over a year old without one. Open a quote to set its outcome by hand.
       </p>
       {pick && (
         <>

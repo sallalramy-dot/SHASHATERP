@@ -556,7 +556,7 @@ function OutcomeEditor({ d }: { d: LegacyDetail }) {
           : d.outcome === 'won'
             ? 'a customer PO or invoice is on file'
             : d.outcome === 'lost'
-              ? 'no PO within six months'
+              ? 'no PO within a year'
               : 'recent quote'}
       </span>
       {!editing ? (
