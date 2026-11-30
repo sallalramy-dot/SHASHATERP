@@ -16,6 +16,10 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
+import { Icon } from './icons';
 
 interface TicketRow {
   id: string;
@@ -75,59 +79,81 @@ const dt = (v: string | null) =>
   v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' }) : '–';
 
 export function TicketList({ canManage }: { canManage: boolean }) {
-  const [open, setOpen] = useState(true);
   const [adding, setAdding] = useState(false);
-  const list = useApi<TicketRow[]>(`/service/tickets${open ? '?open=true' : ''}`);
+  const list = useApi<TicketRow[]>('/service/tickets');
+  const columns: Column<TicketRow>[] = [
+    { key: 'number', label: t('No.'), value: (r) => r.number },
+    {
+      key: 'customer',
+      label: t('Customer / unit'),
+      value: (r) => r.customer_name,
+      facet: true,
+      render: (r) => (
+        <>
+          {r.customer_name}
+          {r.serial_no && <div className="muted">S/N {r.serial_no}</div>}
+        </>
+      ),
+    },
+    { key: 'subject', label: t('Subject'), value: (r) => r.subject },
+    { key: 'priority', label: t('Priority'), value: (r) => r.priority, facet: true },
+    { key: 'coverage', label: t('Cover'), value: (r) => labelOf(r.coverage), facet: true },
+    { key: 'assigned', label: t('Assigned'), value: (r) => r.assigned_to_name ?? '', facet: true },
+    {
+      key: 'due',
+      label: t('Resolve by'),
+      value: (r) => r.resolution_due,
+      kind: 'date',
+      render: (r) => (
+        <span className={r.resolution_breached ? 'bad-text' : ''}>{dt(r.resolution_due)}</span>
+      ),
+    },
+    {
+      key: 'sla',
+      label: t('SLA'),
+      value: (r) =>
+        r.response_breached || r.resolution_breached ? t('Breached') : t('Within SLA'),
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (r) => r.status,
+      kind: 'status',
+      facet: true,
+      render: (r) => (
+        <>
+          <Status value={r.status} />
+          {(r.response_breached || r.resolution_breached) && <Status value="sla_breached" />}
+        </>
+      ),
+    },
+  ];
+  const OPEN = ['new', 'assigned', 'in_progress', 'waiting_customer', 'waiting_parts'];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Service tickets</h2>
-        <label>
-          <input type="checkbox" checked={open} onChange={(e) => setOpen(e.target.checked)} /> Open
-          only
-        </label>
-        <span className="grow" />
+    <DataTable
+      listKey="service-tickets"
+      title={t('Service tickets')}
+      rows={list.data}
+      error={list.error}
+      columns={columns}
+      rowKey={(r) => r.id}
+      onOpen={(r) => go(`/service-tickets/${r.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Open', state: { filters: { status: OPEN } } },
+        { name: 'SLA breached', state: { filters: { sla: [t('Breached')], status: OPEN } } },
+        { name: 'By engineer', state: { group: 'assigned', filters: { status: OPEN } } },
+      ]}
+      empty={t('No tickets.')}
+      actions={
         <button className="primary" onClick={() => setAdding(true)}>
-          New ticket
+          <Icon name="plus" size={16} /> {t('New ticket')}
         </button>
-      </div>
-      <ErrorText error={list.error} />
-      {adding && <NewTicket canAssign={canManage} onCancel={() => setAdding(false)} />}
-      <table>
-        <thead>
-          <tr>
-            <th>No.</th>
-            <th>Customer / unit</th>
-            <th>Subject</th>
-            <th>Pri.</th>
-            <th>Cover</th>
-            <th>Assigned</th>
-            <th>Resolve by</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {list.data?.map((t) => (
-            <tr key={t.id} className="click" onClick={() => go(`/service-tickets/${t.id}`)}>
-              <td>{t.number}</td>
-              <td>
-                {t.customer_name}
-                {t.serial_no && <div className="muted">S/N {t.serial_no}</div>}
-              </td>
-              <td>{t.subject}</td>
-              <td>{t.priority}</td>
-              <td>{labelOf(t.coverage)}</td>
-              <td>{t.assigned_to_name ?? '–'}</td>
-              <td className={t.resolution_breached ? 'error' : ''}>{dt(t.resolution_due)}</td>
-              <td>
-                <Status value={t.status} />
-                {(t.response_breached || t.resolution_breached) && <Status value="sla_breached" />}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
+      }
+      intro={adding && <NewTicket canAssign={canManage} onCancel={() => setAdding(false)} />}
+    />
   );
 }
 

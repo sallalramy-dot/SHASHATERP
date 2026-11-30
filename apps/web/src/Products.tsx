@@ -13,8 +13,14 @@ import {
   plain,
   Status,
   useAction,
+  post,
   useApi,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
+import { Icon } from './icons';
+import { ImportExcel, type ImportField } from './ImportExcel';
 
 export interface Product {
   id: string;
@@ -106,82 +112,136 @@ interface Bom {
 const KINDS = ['finished_good', 'assembly', 'component', 'raw_material', 'service'];
 
 export function ProductList({ canEdit }: { canEdit: boolean }) {
-  const [search, setSearch] = useState('');
-  const [kind, setKind] = useState('');
-  const qs = new URLSearchParams({ ...(search && { search }), ...(kind && { kind }) }).toString();
-  const { data, error } = useApi<Product[]>(`/products${qs ? `?${qs}` : ''}`);
+  const { data, error, reload } = useApi<Product[]>('/products');
   const [creating, setCreating] = useState(false);
+  const columns: Column<Product>[] = [
+    { key: 'sku', label: t('SKU'), value: (p) => p.sku, render: (p) => <strong>{p.sku}</strong> },
+    { key: 'name', label: t('Name'), value: (p) => p.name },
+    { key: 'kind', label: t('Kind'), value: (p) => labelOf(p.kind), facet: true },
+    {
+      key: 'category',
+      label: t('Category'),
+      value: (p) => p.category ?? '',
+      facet: true,
+      hidden: true,
+    },
+    { key: 'uom', label: t('UoM'), value: (p) => p.uom },
+    {
+      key: 'cost',
+      label: t('Purchase cost'),
+      value: (p) => p.standard_cost,
+      kind: 'number',
+      render: (p) => (p.standard_cost ? `${p.cost_currency} ${num(p.standard_cost)}` : '–'),
+    },
+    {
+      key: 'lead',
+      label: t('Lead time (days)'),
+      value: (p) => p.lead_time_days,
+      kind: 'number',
+      hidden: true,
+    },
+    { key: 'tracking', label: t('Tracking'), value: (p) => p.tracking, facet: true, hidden: true },
+    {
+      key: 'bom',
+      label: t('BoM'),
+      value: (p) => (p.released_revision ? `Rev ${p.released_revision}` : ''),
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (p) => p.status,
+      kind: 'status',
+      facet: true,
+      render: (p) => <Status value={p.status} />,
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Products</h2>
-        <input
-          placeholder="Search SKU or name"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">All kinds</option>
-          {KINDS.map((k) => (
-            <option key={k} value={k}>
-              {labelOf(k)}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canEdit && <button onClick={() => setCreating(true)}>New product</button>}
-      </div>
-      {creating && (
-        <Card title="New product">
-          <ProductForm
-            onSaved={(p) => go(`/products/${p.id}`)}
-            onCancel={() => setCreating(false)}
-          />
-        </Card>
-      )}
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>SKU</th>
-            <th>Name</th>
-            <th>Kind</th>
-            <th>UoM</th>
-            <th className="num">Purchase cost</th>
-            <th>BoM</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((p) => (
-            <tr
-              key={p.id}
-              className={`click${p.status === 'inactive' ? ' inactive' : ''}`}
-              onClick={() => go(`/products/${p.id}`)}
-            >
-              <td>
-                <strong>{p.sku}</strong>
-              </td>
-              <td>{p.name}</td>
-              <td>{labelOf(p.kind)}</td>
-              <td>{p.uom}</td>
-              <td className="num">
-                {p.standard_cost ? `${p.cost_currency} ${num(p.standard_cost)}` : '–'}
-              </td>
-              <td>{p.released_revision ? `Rev ${p.released_revision}` : ''}</td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No products.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+    <DataTable
+      listKey="products"
+      title={t('Products')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(p) => p.id}
+      onOpen={(p) => go(`/products/${p.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Finished goods', state: { filters: { kind: ['Finished good'] } } },
+        { name: 'Components', state: { filters: { kind: ['Component', 'Raw material'] } } },
+        { name: 'Active', state: { filters: { status: ['active'] } } },
+      ]}
+      empty={t('No products.')}
+      actions={
+        canEdit && (
+          <>
+            <ImportExcel
+              title={t('Import products')}
+              templateName="products-template"
+              fields={PRODUCT_IMPORT}
+              create={(r) =>
+                post('/products', {
+                  sku: r.sku,
+                  name: r.name,
+                  description: r.description ?? null,
+                  ...(r.kind && { kind: r.kind.toLowerCase().replace(/ /g, '_') }),
+                  category: r.category ?? null,
+                  ...(r.uom && { uom: r.uom }),
+                  ...(r.standardCost && { standardCost: r.standardCost }),
+                  ...(r.costCurrency && { costCurrency: r.costCurrency.toUpperCase() }),
+                  ...(r.leadTimeDays && { leadTimeDays: Math.round(Number(r.leadTimeDays)) }),
+                })
+              }
+              onDone={reload}
+            />
+            <button className="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" size={16} /> {t('New product')}
+            </button>
+          </>
+        )
+      }
+      intro={
+        creating && (
+          <Card title={t('New product')}>
+            <ProductForm
+              onSaved={(p) => go(`/products/${p.id}`)}
+              onCancel={() => setCreating(false)}
+            />
+          </Card>
+        )
+      }
+    />
   );
 }
+
+const PRODUCT_IMPORT: ImportField[] = [
+  {
+    key: 'sku',
+    label: 'SKU',
+    required: true,
+    aliases: ['Part number', 'Model'],
+    example: 'LED-P2.5-IN',
+  },
+  {
+    key: 'name',
+    label: 'Name',
+    required: true,
+    aliases: ['Description short'],
+    example: 'Indoor LED module P2.5',
+  },
+  { key: 'description', label: 'Description' },
+  { key: 'kind', label: 'Kind', example: 'component' },
+  { key: 'category', label: 'Category', example: 'LED display' },
+  { key: 'uom', label: 'UoM', aliases: ['Unit'], example: 'pcs' },
+  {
+    key: 'standardCost',
+    label: 'Purchase cost',
+    kind: 'number',
+    aliases: ['Cost', 'Unit cost'],
+    example: '42.50',
+  },
+  { key: 'costCurrency', label: 'Cost currency', aliases: ['Currency'], example: 'USD' },
+  { key: 'leadTimeDays', label: 'Lead time (days)', kind: 'number', example: '28' },
+];
 
 function ProductForm({
   product,

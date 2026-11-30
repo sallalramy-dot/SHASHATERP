@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { api } from './api';
+import { api, currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { parsePasted } from './excel';
+import { ask, toast } from './feedback';
+import { t } from './i18n';
+import { Icon } from './icons';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -149,92 +154,115 @@ interface QuoteRow {
 }
 
 export function QuotationList({ canCreate }: { canCreate: boolean }) {
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
-  const qs = new URLSearchParams({
-    ...(search && { search }),
-    ...(status && { status }),
-  }).toString();
-  const { data, error } = useApi<QuoteRow[]>(`/quotations${qs ? `?${qs}` : ''}`);
+  const { data, error } = useApi<QuoteRow[]>('/quotations');
   const [creating, setCreating] = useState(false);
   const showMargin = data?.some((q) => 'min_margin_pct' in q);
+  const columns: Column<QuoteRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (q) => q.number,
+      render: (q) => (
+        <>
+          <strong>{q.number}</strong>
+          {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
+        </>
+      ),
+    },
+    {
+      key: 'customer',
+      label: t('Customer / project'),
+      value: (q) => `${q.customer_name} ${q.project_name ?? ''}`,
+      render: (q) => (
+        <>
+          {q.customer_name}
+          <div className="muted">
+            {q.project_name}
+            {Number(q.option_count) > 1 && ` · ${q.option_count} options`}
+          </div>
+        </>
+      ),
+    },
+    {
+      key: 'customer_name',
+      label: t('Customer'),
+      value: (q) => q.customer_name,
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (q) => q.quote_date,
+      kind: 'date',
+      render: (q) => date(q.quote_date),
+    },
+    {
+      key: 'salesperson',
+      label: t('Salesperson'),
+      value: (q) => q.salesperson_name ?? '',
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (q) => q.status,
+      kind: 'status',
+      facet: true,
+      render: (q) => <Status value={q.status} />,
+    },
+    {
+      key: 'total',
+      label: t('Total incl. VAT'),
+      value: (q) => q.max_grand_total,
+      kind: 'money',
+      total: true,
+      render: (q) => (
+        <>
+          {Number(q.option_count) > 1 && <span className="muted">up to </span>}
+          {money(q.max_grand_total)}
+        </>
+      ),
+    },
+    ...(showMargin
+      ? [
+          {
+            key: 'margin',
+            label: t('Margin'),
+            value: (q: QuoteRow) => (q.min_margin_pct == null ? null : Number(q.min_margin_pct)),
+            kind: 'number' as const,
+            render: (q: QuoteRow) => pct(q.min_margin_pct),
+          },
+        ]
+      : []),
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Quotations</h2>
-        <input
-          placeholder="Search number, project, customer"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All open and closed</option>
-          {[
-            'draft',
-            'pending_approval',
-            'approved',
-            'sent',
-            'accepted',
-            'declined',
-            'rejected',
-            'cancelled',
-          ].map((s) => (
-            <option key={s} value={s}>
-              {s.replace('_', ' ')}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canCreate && <button onClick={() => setCreating(true)}>New quotation</button>}
-      </div>
-      {creating && <NewQuotation onCancel={() => setCreating(false)} />}
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Customer / project</th>
-            <th>Date</th>
-            <th>Status</th>
-            <th className="num">Total incl. VAT</th>
-            {showMargin && <th className="num">Margin</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((q) => (
-            <tr key={q.id} className="click" onClick={() => go(`/quotations/${q.id}`)}>
-              <td>
-                <strong>{q.number}</strong>
-                {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
-              </td>
-              <td>
-                {q.customer_name}
-                <div className="muted">
-                  {q.project_name}
-                  {Number(q.option_count) > 1 && ` · ${q.option_count} options`}
-                </div>
-              </td>
-              <td>{date(q.quote_date)}</td>
-              <td>
-                <Status value={q.status} />
-              </td>
-              <td className="num">
-                {Number(q.option_count) > 1 && <span className="muted">up to </span>}
-                {money(q.max_grand_total)}
-              </td>
-              {showMargin && <td className="num">{pct(q.min_margin_pct)}</td>}
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No quotations.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+    <DataTable
+      listKey="quotations"
+      title={t('Quotations')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(q) => q.id}
+      onOpen={(q) => go(`/quotations/${q.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Drafts', state: { filters: { status: ['draft'] } } },
+        { name: 'Awaiting approval', state: { filters: { status: ['pending_approval'] } } },
+        { name: 'Sent to customer', state: { filters: { status: ['approved', 'sent'] } } },
+        { name: 'Won', state: { filters: { status: ['accepted'] } } },
+      ]}
+      empty={t('No quotations.')}
+      actions={
+        canCreate && (
+          <button className="primary" onClick={() => setCreating(true)}>
+            <Icon name="plus" size={16} /> {t('New quotation')}
+          </button>
+        )
+      }
+      intro={creating && <NewQuotation onCancel={() => setCreating(false)} />}
+    />
   );
 }
 
@@ -453,34 +481,75 @@ export function QuotationPage({
     setSection(si, {
       lines: option.sections[si].lines.map((l, i) => (i === li ? { ...l, ...patch } : l)),
     });
-  const addLine = (si: number, line: Partial<Line>) =>
+  const addLine = (si: number, line: Partial<Line>) => addLines(si, [line]);
+  const addLines = (si: number, added: Partial<Line>[]) =>
     setSection(si, {
       lines: [
         ...option.sections[si].lines,
-        {
-          id: newId(),
-          product_id: null,
-          model: '',
-          description: '',
-          client_reference: null,
-          quantity: '1',
-          uom: 'EA',
-          print_mode: 'show',
-          unit_price_override: null,
-          unit_price: '0',
-          line_total: '0',
-          ...(canCost && {
-            cost_method: 'manual' as const,
-            unit_cost: '0',
-            cost_currency: settings.data?.default_cost_currency ?? 'USD',
-            supplier_discount_pct: '0',
-            shipping_pct: settings.data?.default_shipping_pct ?? '20',
-            margin_pct: settings.data?.default_margin_pct ?? '52',
-          }),
-          ...line,
-        },
+        ...added.map(
+          (line) =>
+            ({
+              id: newId(),
+              product_id: null,
+              model: '',
+              description: '',
+              client_reference: null,
+              quantity: '1',
+              uom: 'EA',
+              print_mode: 'show',
+              unit_price_override: null,
+              unit_price: '0',
+              line_total: '0',
+              ...(canCost && {
+                cost_method: 'manual' as const,
+                unit_cost: '0',
+                cost_currency: settings.data?.default_cost_currency ?? 'USD',
+                supplier_discount_pct: '0',
+                shipping_pct: settings.data?.default_shipping_pct ?? '20',
+                margin_pct: settings.data?.default_margin_pct ?? '52',
+              }),
+              ...line,
+            }) as Line,
+        ),
       ],
     });
+  /**
+   * Paste rows copied from Excel: Model, Description, Qty, UoM and, for
+   * people who see costs, Unit cost and Currency. A model that matches a
+   * product SKU links the line to that product.
+   */
+  const pasteLines = async (si: number) => {
+    const cols = canCost
+      ? 'Model · Description · Qty · UoM · Unit cost · Currency'
+      : 'Model · Description · Qty · UoM';
+    const text = await ask(t('Paste lines from Excel'), {
+      label: t('Copy the rows in Excel (without the header) and paste them here'),
+      multiline: true,
+      required: true,
+      confirm: t('Add lines'),
+      body: t('Columns in this order: {cols}', { cols }),
+    });
+    if (!text) return;
+    const rows = parsePasted(text);
+    const lines = rows.map((r) => {
+      const [model = '', description = '', qty = '1', uom = '', cost = '', currency = ''] = r;
+      const p = products.data?.find((x) => x.sku.toLowerCase() === model.toLowerCase());
+      const n = (v: string) => v.replace(/[, ]/g, '');
+      return {
+        product_id: p?.id ?? null,
+        model: model || null,
+        description: description || p?.description || p?.name || model,
+        quantity: Number.isFinite(Number(n(qty))) && n(qty) ? n(qty) : '1',
+        uom: uom || p?.uom || 'EA',
+        ...(canCost && cost && Number.isFinite(Number(n(cost))) && { unit_cost: n(cost) }),
+        ...(canCost &&
+          currency &&
+          /^[A-Za-z]{3}$/.test(currency) && { cost_currency: currency.toUpperCase() }),
+      } as Partial<Line>;
+    });
+    addLines(si, lines);
+    toast(t('{n} lines added. Check them, then save.', { n: lines.length }));
+  };
   const addProduct = async (si: number, productId: string) => {
     const p = products.data?.find((x) => x.id === productId);
     if (!p) return;
@@ -508,8 +577,14 @@ export function QuotationPage({
       ...cost,
     });
   };
-  const addWarranty = (si: number) => {
-    const years = Number(window.prompt('Additional warranty years', '1'));
+  const addWarranty = async (si: number) => {
+    const years = Number(
+      await ask(t('Additional warranty years'), {
+        label: t('Years'),
+        initial: '1',
+        required: true,
+      }),
+    );
     if (!years) return;
     addLine(si, {
       model: 'Warranty extension',
@@ -1057,6 +1132,9 @@ export function QuotationPage({
                 ))}
               </select>
               <button onClick={() => addLine(si, {})}>+ Free-text line</button>
+              <button onClick={() => void pasteLines(si)}>
+                <Icon name="upload" size={15} /> {t('Paste from Excel')}
+              </button>
               {canCost && <button onClick={() => addWarranty(si)}>+ Warranty extension</button>}
               <span className="grow" />
               <button

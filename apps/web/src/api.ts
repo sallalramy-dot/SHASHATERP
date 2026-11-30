@@ -50,3 +50,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
+
+let meId: string | null = null;
+/** The signed-in user's id (set by the app after sign-in). */
+export function setCurrentUserId(id: string | null) {
+  meId = id;
+}
+export function currentUserId() {
+  return meId;
+}

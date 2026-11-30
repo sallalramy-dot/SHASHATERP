@@ -2458,6 +2458,18 @@ export type ImportRecordType =
 export type ImportRecordStatus = 'pending' | 'approved' | 'rejected' | 'loaded' | 'failed';
 export type LegacyDocumentType = 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
 
+export interface SavedViewsTable {
+  id: Generated<string>;
+  company_id: string;
+  list_key: string;
+  name: string;
+  state: Json<Record<string, unknown>>;
+  shared: Generated<boolean>;
+  owner_id: string;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface ImportBatchesTable {
   id: Generated<string>;
   company_id: string;
@@ -2648,6 +2660,7 @@ export interface DB {
   import_batches: ImportBatchesTable;
   import_records: ImportRecordsTable;
   legacy_documents: LegacyDocumentsTable;
+  saved_views: SavedViewsTable;
 }
 
 export type User = Selectable<UsersTable>;

@@ -15,6 +15,9 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
 
 interface OrderRow {
   id: string;
@@ -77,65 +80,82 @@ const NEXT: Record<string, { status: string; label: string }[]> = {
 };
 
 export function SalesOrderList() {
-  const [status, setStatus] = useState('');
-  const { data, error } = useApi<OrderRow[]>(`/sales-orders${status ? `?status=${status}` : ''}`);
+  const { data, error } = useApi<OrderRow[]>('/sales-orders');
+  const columns: Column<OrderRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (o) => o.number,
+      render: (o) => (
+        <>
+          <strong>{o.number}</strong>
+          <div className="muted">
+            from {o.quotation_number}
+            {o.quotation_revision > 0 && ` Rev ${o.quotation_revision}`}
+          </div>
+        </>
+      ),
+    },
+    {
+      key: 'customer',
+      label: t('Customer / project'),
+      value: (o) => `${o.customer_name} ${o.project_name ?? ''}`,
+      render: (o) => (
+        <>
+          {o.customer_name}
+          <div className="muted">{o.project_name}</div>
+        </>
+      ),
+    },
+    {
+      key: 'customer_name',
+      label: t('Customer'),
+      value: (o) => o.customer_name,
+      facet: true,
+      hidden: true,
+    },
+    { key: 'po', label: t('Customer PO'), value: (o) => o.customer_po_number ?? '' },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (o) => o.order_date,
+      kind: 'date',
+      render: (o) => date(o.order_date),
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (o) => o.status,
+      kind: 'status',
+      facet: true,
+      render: (o) => <Status value={o.status} />,
+    },
+    { key: 'currency', label: t('Currency'), value: (o) => o.currency, facet: true, hidden: true },
+    {
+      key: 'total',
+      label: t('Total incl. VAT'),
+      value: (o) => o.grand_total,
+      kind: 'money',
+      total: true,
+      render: (o) => money(o.grand_total, o.currency),
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Sales orders</h2>
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>
-          {['confirmed', 'in_progress', 'completed', 'cancelled'].map((s) => (
-            <option key={s} value={s}>
-              {s.replace('_', ' ')}
-            </option>
-          ))}
-        </select>
-      </div>
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Customer / project</th>
-            <th>Customer PO</th>
-            <th>Date</th>
-            <th>Status</th>
-            <th className="num">Total incl. VAT</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((o) => (
-            <tr key={o.id} className="click" onClick={() => go(`/sales-orders/${o.id}`)}>
-              <td>
-                <strong>{o.number}</strong>
-                <div className="muted">
-                  from {o.quotation_number}
-                  {o.quotation_revision > 0 && ` Rev ${o.quotation_revision}`}
-                </div>
-              </td>
-              <td>
-                {o.customer_name}
-                <div className="muted">{o.project_name}</div>
-              </td>
-              <td>{o.customer_po_number ?? '–'}</td>
-              <td>{date(o.order_date)}</td>
-              <td>
-                <Status value={o.status} />
-              </td>
-              <td className="num">{money(o.grand_total, o.currency)}</td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No sales orders yet. Convert an approved quotation to create one.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+    <DataTable
+      listKey="sales-orders"
+      title={t('Sales orders')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(o) => o.id}
+      onOpen={(o) => go(`/sales-orders/${o.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Open', state: { filters: { status: ['confirmed', 'in_progress'] } } },
+        { name: 'Completed', state: { filters: { status: ['completed'] } } },
+      ]}
+      empty={t('No sales orders yet. Convert an approved quotation to create one.')}
+    />
   );
 }
 

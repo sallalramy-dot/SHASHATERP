@@ -137,6 +137,10 @@ from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm set
 - **Ctrl K**: search customers, quotations, orders, suppliers, products, projects, invoices and employees you have access to, or jump to any page.
 - **Dark theme and Arabic**: the moon and عربي buttons in the top bar. Arabic mirrors the layout right to left; see assumption 83 for what is translated so far.
 - **Approval trail**: documents under approval show each step, who acted and the controls that apply.
+- **Smart lists**: customers, quotations, sales orders, purchase orders, suppliers, products, invoices, bills, employees, service tickets and My approvals share one list. Search (press `/`), filter chips, sort by any column, group with subtotals, choose columns, compact rows, and export what you see to Excel. Ready-made views (for example _Overdue_ invoices or _Late deliveries_) sit above each list; **Save view** keeps your own, and you can share it with the company or copy its link.
+- **Excel import**: customers, suppliers and products import from an Excel sheet with a template, a preview, and a file of rows to fix. Quotation sections take lines pasted straight from Excel.
+- **Bulk actions**: select several approvals and approve, return or reject them together.
+- **Phones**: on a narrow screen each list row becomes a card.
 
 AI is not part of this build. The foundations for adding it later safely are described in [docs/ai-readiness.md](docs/ai-readiness.md).
 

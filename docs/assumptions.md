@@ -131,3 +131,12 @@ Modelled on the QT-571 costing sheet. Where the sheet and the scope of work diff
 | 88  | Approving a record that carries review flags, or rejecting any record, needs a note. Finance managers can review; only users with `migration.load` (system administrators to start with) can upload and load batches.    | `migration.service.ts`, `seed.ts`        |
 | 89  | Opening balances (unpaid invoices, unpaid supplier bills, the trial balance) and stock on hand are loaded separately at cut-over, not from this archive. Stock is deferred at SHASHAT's request (2026-11-29).            | `docs/data-migration.md`                 |
 | 90  | Slash dates on customer POs (for example 10/1/25) are read month/day/year, as on the customer PO template seen most, and flagged for review whenever both readings are possible.                                         | `tools/migration/extract.py`             |
+
+## Everyday speed pack (smart lists)
+
+| #   | Assumption                                                                                                                                                                                                         | Where                                   |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| 91  | A saved view keeps only how a list is shown (filters, columns, sort, grouping, density). It is private unless its owner shares it with the company; only the owner changes or deletes it.                          | `0008_saved_views.sql`, `views.service` |
+| 92  | Lists filter, sort, group and total the rows already loaded (the latest 500 for the larger registers); the list says so when that limit is reached. Server-side filtering can be added per list when volumes grow. | `apps/web/src/DataTable.tsx`            |
+| 93  | Excel import creates each row through the normal API, one at a time, so numbering, validation, permissions and the audit trail apply exactly as for a person typing it. Imported suppliers start as prospective.   | `apps/web/src/ImportExcel.tsx`          |
+| 94  | Bulk approval acts on each document separately through the approval engine; one failure does not stop the others and is reported by document number.                                                               | `apps/web/src/Inbox.tsx`                |

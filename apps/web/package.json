@@ -12,6 +12,7 @@
   "dependencies": {
     "@azure/msal-browser": "^4.30.0",
     "@shashat/shared": "workspace:*",
+    "exceljs": "4.4.0",
     "qrcode": "1.5.4",
     "react": "^19.1.10",
     "react-dom": "^19.1.10"
