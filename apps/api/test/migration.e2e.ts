@@ -217,7 +217,7 @@ describe('data migration (e2e)', () => {
       .expect(409);
   });
 
-  it('rejects a duplicate document number and keeps the archive read-only', async () => {
+  it('rejects a duplicate number, archives a revision, and keeps the archive read-only', async () => {
     const admin = await as(t, ADMIN);
     const again = await admin
       .post('/migration/batches')
@@ -233,6 +233,29 @@ describe('data migration (e2e)', () => {
     expect(res.body.errors[0].error).toMatch(/already in the legacy archive/);
     await admin.post(`/migration/batches/${again.body.id}/discard`).expect(201);
 
+    // A revised file (delta run marks it `supersedes`) is archived as revision 1.
+    const rev = batch.records[3];
+    const revised = await admin
+      .post('/migration/batches')
+      .send({
+        ...batch,
+        name: 'Delta',
+        records: [{ ...rev, data: { ...rev.data, total: '90000.00', supersedes: true } }],
+      })
+      .expect(201);
+    const rrecs = await admin.get(`/migration/batches/${revised.body.id}/records`).expect(200);
+    await admin
+      .post(`/migration/records/${rrecs.body[0].id}/review`)
+      .send({ decision: 'approve' })
+      .expect(201);
+    const rres = await admin.post(`/migration/batches/${revised.body.id}/load`).expect(201);
+    expect(rres.body).toMatchObject({ loaded: 1, failed: 0 });
+    const inv = (
+      await admin.get('/migration/legacy-documents?type=customer_invoice').expect(200)
+    ).body.filter((d: { number: string }) => d.number === 'SHA-INV-25-901');
+    expect(inv).toHaveLength(1);
+    expect(inv[0]).toMatchObject({ revision: 1, total_amount: '90000.00' });
+
     await expect(sql`UPDATE legacy_documents SET total_amount = 1`.execute(t.db)).rejects.toThrow(
       /read-only/,
     );
@@ -247,6 +270,7 @@ describe('data migration (e2e)', () => {
         'migration.record_approved',
         'migration.batch_loaded',
         'migration.legacy_document_loaded',
+        'migration.legacy_document_revised',
         'migration.batch_discarded',
       ]),
     );

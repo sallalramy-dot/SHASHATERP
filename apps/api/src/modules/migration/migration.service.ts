@@ -436,6 +436,19 @@ export class MigrationService {
           )
         : undefined;
       const row = await this.db.transaction().execute(async (trx) => {
+        // A revised source file (extractor sets `supersedes`) is archived as the
+        // next revision of the number; anything else with a known number is refused.
+        let revision = 0;
+        if (d.supersedes === true) {
+          const last = await trx
+            .selectFrom('legacy_documents')
+            .select((eb) => eb.fn.max('revision').as('rev'))
+            .where('company_id', '=', companyId)
+            .where('document_type', '=', rec.record_type as LegacyDocumentType)
+            .where('number', '=', number)
+            .executeTakeFirst();
+          if (last?.rev !== null && last?.rev !== undefined) revision = Number(last.rev) + 1;
+        }
         const doc = await trx
           .insertInto('legacy_documents')
           .values({
@@ -455,6 +468,7 @@ export class MigrationService {
             source_path: rec.source_path,
             import_record_id: rec.id,
             created_by: ctx.user!.id,
+            revision,
           })
           .returning(['id'])
           .executeTakeFirstOrThrow()
@@ -464,10 +478,11 @@ export class MigrationService {
             throw e;
           });
         await this.audit.record(trx, ctx, {
-          action: 'migration.legacy_document_loaded',
+          action:
+            revision > 0 ? 'migration.legacy_document_revised' : 'migration.legacy_document_loaded',
           entityType: 'legacy_document',
           entityId: doc.id,
-          after: { type: rec.record_type, number, source: rec.source_path },
+          after: { type: rec.record_type, number, revision, source: rec.source_path },
         });
         return doc;
       });
@@ -506,6 +521,19 @@ export class MigrationService {
       .selectAll('l')
       .select(['c.name as customer_name', 's.name as supplier_name'])
       .where('l.company_id', '=', companyId)
+      // Only the latest revision of each number.
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('legacy_documents as n')
+              .select('n.id')
+              .whereRef('n.company_id', '=', 'l.company_id')
+              .whereRef('n.document_type', '=', 'l.document_type')
+              .whereRef('n.number', '=', 'l.number')
+              .whereRef('n.revision', '>', 'l.revision'),
+          ),
+        ),
+      )
       .orderBy('l.document_date', 'desc')
       .orderBy('l.number', 'desc')
       .limit(500);

@@ -2511,6 +2511,7 @@ export interface LegacyDocumentsTable {
   source_path: string;
   import_record_id: string | null;
   created_by: string | null;
+  revision: Generated<number>;
   created_at: Timestamp;
 }
 

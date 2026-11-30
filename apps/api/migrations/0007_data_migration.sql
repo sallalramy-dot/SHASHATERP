@@ -71,8 +71,11 @@ CREATE TABLE legacy_documents (
   source_path      text NOT NULL,
   import_record_id uuid REFERENCES import_records (id),
   created_by       uuid REFERENCES users (id),
+  -- A document revised in OneDrive before go-live is loaded again as a new row
+  -- with the next revision; the archive stays append-only and shows the latest.
+  revision         integer NOT NULL DEFAULT 0 CHECK (revision >= 0),
   created_at       timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT legacy_documents_number_uniq UNIQUE (company_id, document_type, number)
+  CONSTRAINT legacy_documents_number_uniq UNIQUE (company_id, document_type, number, revision)
 );
 CREATE INDEX legacy_documents_customer_idx ON legacy_documents (customer_id);
 CREATE INDEX legacy_documents_supplier_idx ON legacy_documents (supplier_id);

@@ -3,6 +3,14 @@
 
 Usage:
     python3 tools/migration/extract.py <root folder> -o batch.json --own-trn <TRN> [--limit N] [--only P-IN/Invoices ...]
+            [--state state.json]
+
+Incremental runs: with --state, files whose content (SHA-256) is already in the
+state file are skipped, so the batch holds only new and changed files (a delta).
+A document number that was extracted before (same file changed, or a new
+file) becomes a revision: it is marked `supersedes` so loading it replaces the archived copy.
+Customers and suppliers already extracted are not repeated. The state file is
+updated at the end of the run; keep one state file per source folder.
 
 It reads, never writes, the source folder. The output is a JSON file in the
 shape POST /api/v1/migration/batches expects; upload it on the ERP's
@@ -19,6 +27,7 @@ Needs `pdftotext` (poppler-utils). PDFs with no text layer are reported as
 flagged records so they can be read by OCR or by hand.
 """
 import argparse
+import hashlib
 import collections
 import datetime as dt
 import json
@@ -344,13 +353,23 @@ def main():
     ap.add_argument('--name', default=None)
     ap.add_argument('--limit', type=int, default=0, help='at most N files per document type (for a dry run)')
     ap.add_argument('--only', nargs='*', default=[], help='only paths starting with these prefixes')
+    ap.add_argument('--state', default=None, help='state file for incremental (delta) runs; created if missing')
     ap.add_argument('--own-trn', default=None, help="SHASHAT's own TRN, so it is never read as a customer's")
     a = ap.parse_args()
     global OWN_TRN
     OWN_TRN = a.own_trn or OWN_TRN
     if not OWN_TRN:
         ap.error('give --own-trn (or set SHASHAT_TRN)')
+    state = {'version': 1, 'files': {}, 'documents': {}, 'parties': []}
+    if a.state and os.path.exists(a.state):
+        with open(a.state, encoding='utf-8') as fh:
+            state = json.load(fh)
+    known_hashes = {v['sha256'] for v in state['files'].values()}
     b = Batch()
+    for k in state['parties']:
+        b.parties[tuple(k)] = None  # already extracted in an earlier run
+    skipped = collections.Counter()
+    file_hash = {}
     seen = collections.Counter()
     inventory = collections.Counter()
     for dp, _, fs in os.walk(a.root):
@@ -364,6 +383,13 @@ def main():
             if kind in ('skip', 'other') or (a.limit and seen[kind] >= a.limit):
                 continue
             seen[kind] += 1
+            with open(p, 'rb') as fh:
+                h = hashlib.sha256(fh.read()).hexdigest()
+            if h in known_hashes:
+                skipped['unchanged' if state['files'].get(rel, {}).get('sha256') == h else 'copy of a known file'] += 1
+                continue
+            known_hashes.add(h)
+            file_hash[rel] = h
             t = text_of(p)
             if not t.strip():
                 b.add(kind, os.path.basename(rel), {}, rel, ['No text layer (scanned PDF): needs OCR or manual entry'], 0.1)
@@ -383,12 +409,34 @@ def main():
             for r in rs:
                 r['flags'].append(f'{len(rs)} files carry number {ref}: approve one, reject the others')
                 r['confidence'] = min(r['confidence'], 0.6)
+    # Revisions: a number extracted before from another file replaces the archived copy.
+    for r in b.records:
+        if r['recordType'] in ('customer', 'supplier') or not r['reference']:
+            continue
+        prev = state['documents'].get(f"{r['recordType']}|{r['reference']}")
+        if prev:
+            r['data']['supersedes'] = True
+            r['flags'].append(f'Changed file: {r["reference"]} was extracted before; loading this replaces it' if prev == r['sourcePath']
+                              else f'Revision: {r["reference"]} was extracted before from {prev}; loading this replaces it')
+            r['confidence'] = min(r['confidence'], 0.7)
+    if a.state:
+        for r in b.records:
+            if r['recordType'] in ('customer', 'supplier'):
+                continue
+            if r['reference']:
+                state['documents'][f"{r['recordType']}|{r['reference']}"] = r['sourcePath']
+        for rel, h in file_hash.items():
+            state['files'][rel] = {'sha256': h, 'extracted': dt.date.today().isoformat()}
+        state['parties'] = sorted({tuple(k) for k in b.parties}, key=lambda k: (k[0], k[1] or ''))
+        state['parties'] = [list(k) for k in state['parties']]
+        with open(a.state, 'w', encoding='utf-8') as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=0)
     out = {'name': a.name or f'Import {dt.date.today().isoformat()}', 'source': os.path.basename(os.path.abspath(a.root)),
            'extractor': VERSION, 'records': b.records}
     with open(a.out, 'w', encoding='utf-8') as fh:
         json.dump(out, fh, ensure_ascii=False, indent=1)
     kinds = collections.Counter(r['recordType'] for r in b.records)
-    print(json.dumps({'inventory': inventory, 'records': kinds,
+    print(json.dumps({'inventory': inventory, 'records': kinds, 'skipped': skipped,
                       'flagged': sum(1 for r in b.records if r['flags'])}, indent=1), file=sys.stderr)
 
 

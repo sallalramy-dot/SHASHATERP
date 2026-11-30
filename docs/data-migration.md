@@ -41,6 +41,29 @@ Every step writes to the audit log (`migration.*`).
 
 "In" and "Out" mean money in and out, not stock.
 
+## Keeping up until go-live (delta runs)
+
+The OneDrive folders keep changing until go-live, so the extractor runs
+incrementally:
+
+    python3 tools/migration/extract.py <root> -o delta.json --own-trn <TRN> --state state.json
+
+- `state.json` holds the SHA-256 of every file already extracted, the source of
+  each document number, and the parties seen. Keep one per source folder, out
+  of the repository.
+- Files whose content is already in the state are skipped (unchanged, or a
+  byte-identical copy elsewhere), so each batch holds only new and changed
+  files.
+- A number that was extracted before (the file changed, or a new revision file)
+  is marked `supersedes`. Loading it archives it as the next `revision` of that
+  number; the archive stays append-only and lists the latest revision. A
+  repeated number without `supersedes` is still refused.
+- Customers and suppliers already extracted are not repeated; at load, a party
+  is matched to an existing one by TRN or name.
+
+Each delta is uploaded and approved like any other batch. A last delta runs on
+the cut-over day, after which new work happens only in the ERP.
+
 ## Cut-over (to agree)
 
 1. Master data: customers and suppliers (this tool).
