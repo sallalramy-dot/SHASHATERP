@@ -83,8 +83,11 @@ def counterparty_trns(t):
 
 
 def vat_checks(net, vat, total, flags):
-    if net is not None and vat is not None and abs(net * Decimal('0.05') - vat) > Decimal('0.05'):
-        flags.append(f'VAT {vat} is not 5% of {net}')
+    if net is not None and vat is not None and abs(net * Decimal('0.05') - vat) > Decimal('1'):
+        if abs(net / 21 - vat) <= Decimal('2'):
+            flags.append(f'VAT {vat} is 1/21 of {net} (4.76%), not 5%: the PDF template seems to back VAT out of the subtotal')
+        else:
+            flags.append(f'VAT {vat} is not 5% of {net}')
     if net is not None and vat is not None and total is not None and abs(net + vat - total) > Decimal('1'):
         flags.append(f'Total {total} is not net {net} + VAT {vat}')
 
@@ -228,14 +231,15 @@ def customer_po(b, t, src):
 
 
 AMOUNT = r'([\d,]+\.\d\d)\b'
+CUR_AMOUNT = r'(?:AED|USD|US\$|\$)\s*([\d,]+(?:\.\d+)?)'
 
 
-def line_amount(t, include, exclude=None):
+def line_amount(t, include, exclude=None, pattern=AMOUNT):
     """Last amount on the last line matching `include` (and not `exclude`)."""
     hit = None
     for line in t.splitlines():
         if re.search(include, line, re.I) and not (exclude and re.search(exclude, line, re.I)):
-            amounts = re.findall(AMOUNT, line)
+            amounts = re.findall(pattern, line)
             if amounts:
                 hit = amounts[-1]
     return money(hit)
@@ -275,9 +279,41 @@ def quotation(b, t, src):
         m = re.search(r'QT-(\d\d)-(\d{3})', src)
         ref = f'SHA-QT-{m.group(1)}-{m.group(2)}' if m else None
         flags.append('Quote reference taken from the folder name')
-    cust = find(r'^\s*To:\s*(.+?)(?:\s{2,}|$)', t, re.M)
-    b.add('quotation', ref, {'number': ref, 'customer': cust, 'project_id': find(r'Project ID:\s*(\S+)', t),
-                             'title': find(r'Project Name:\s*(.+?)(?:\s{2,}|$)', t, re.M),
+    title = find(r'Project Name:\s*(.+?)(?:\s{2,}|$)', t, re.M)
+    to = find(r'^\s*To:[ \t]*(\S.*?)(?:\s{2,}|$)', t, re.M)
+    attn = find(r'Attention:\s*(.+?)(?:\s{2,}|$)', t, re.M)
+    cust, contact = None, None
+    if attn and re.search(r'M/S', attn):
+        cust = re.sub(r'^.*?M/S\s*:?\s*', '', attn).strip(' .')
+    elif to:
+        cust, contact = re.sub(r'^(?:Attention:\s*)?(?:M/S\s*:?\s*)?', '', to).strip(' .'), attn
+    else:
+        contact = attn
+        if title and ' - ' in title:
+            cust = title.split(' - ')[0].strip()
+            flags.append(f'Customer guessed from the project name as "{cust}": confirm it')
+        else:
+            flags.append('Customer name not found: fill it in from the PDF')
+    date = iso(find(r'Date\s*:\s*(' + MONTHS + r' \d{1,2}, \d{4})', t))
+    cur = 'USD' if re.search(r'Total[^\n]*\b(?:USD|US\$)', t) else 'AED'
+    def qa(inc, exc=None):
+        return line_amount(t, inc, exc) or line_amount(t, inc, exc, CUR_AMOUNT)
+    net = (qa(r'Total Amount\s*\(?After Discount\)?') or qa(r'Total Project Value') or
+           qa(r'^\s*(?:Grand )?Total(?: Amount| Price)?\s*(?:\((?:USD|AED)\))?\s*(?::|(?:AED|USD|US\$|\$)?\s*[\d,]+(?:\.\d+)?\s*$)', r'includ|in total|discount'))
+    vat = qa(r'^\s*VAT\b', r'exclu')
+    total = qa(r'total[^\n]*includ\w* vat') or (net + vat if net is not None and vat is not None else net)
+    if net is None:
+        flags.append('Quote total not found')
+    if not date:
+        flags.append('Quote date not found')
+    if vat is not None:
+        vat_checks(net, vat, total, flags)
+    b.party('customer', cust, None, src, contact=contact,
+            address=find(r'^Address:\s*(.+?)(?:\s{2,}|$)', t, re.M))
+    b.add('quotation', ref, {'number': ref, 'date': date, 'customer': cust, 'contact': contact,
+                             'project_id': find(r'Project ID:\s*(.+?)(?:\s{2,}|$)', t, re.M), 'title': title,
+                             'currency': cur, 'net': fmt(net), 'vat': fmt(vat), 'total': fmt(total),
+                             'payment_terms': find(r'Payment\s*:\s*([^\n]+)', t),
                              'validity': find(r'Validity\s*:\s*([^\n]+)', t), 'revision': os.path.basename(src)},
           src, flags, 0.8)
 
