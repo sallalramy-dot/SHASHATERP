@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { RequestContext } from '../../common/auth-context';
-import { likePattern } from '../../common/columns';
+import { likePattern, normalizedName } from '../../common/columns';
 import { DATABASE, Database } from '../../database/database';
 import type { DB } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
@@ -711,8 +711,20 @@ export class TendersService {
         .orderBy('l.revision', 'desc')
         .executeTakeFirst();
       if (!q) throw new NotFoundException(`Quotation ${b.legacyQuoteNumber} is not in the archive`);
-      // Explicit values win: one quote number is sometimes sent to two integrators.
-      customerId = customerId !== undefined ? customerId : q.customer_id;
+      // Explicit values win: one quote number is sometimes sent to two integrators,
+      // so the archived quote's customer applies only when no other integrator is named.
+      if (customerId === undefined && integratorName && q.customer && q.customer_id) {
+        const same = (
+          await sql<{
+            same: boolean;
+          }>`SELECT ${normalizedName(sql.val(integratorName))} = ${normalizedName(sql.val(q.customer))} AS same`.execute(
+            trx,
+          )
+        ).rows[0]!;
+        if (same.same) customerId = q.customer_id;
+      }
+      customerId =
+        customerId !== undefined ? customerId : integratorName ? undefined : q.customer_id;
       integratorName = integratorName ?? q.customer;
       value = value ?? q.net_amount ?? q.total_amount;
       currency = currency ?? q.currency;
@@ -740,6 +752,18 @@ export class TendersService {
       value = value ?? o.estimated_value;
       currency = currency ?? o.currency;
       bidDate = bidDate ?? o.date;
+    }
+    if (customerId === undefined && integratorName) {
+      // Link a named integrator to its customer record when the name matches one only.
+      const match = await trx
+        .selectFrom('customers')
+        .select('id')
+        .where('company_id', '=', companyId)
+        .where(normalizedName(sql.ref('name')), '=', normalizedName(sql.val(integratorName)))
+        .where('status', '!=', 'inactive')
+        .limit(2)
+        .execute();
+      if (match.length === 1) customerId = match[0]!.id;
     }
     if (customerId && !integratorName) {
       const c = await trx
