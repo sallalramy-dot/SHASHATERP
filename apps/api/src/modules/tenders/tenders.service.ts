@@ -27,6 +27,8 @@ export interface BidInput {
   /** Option of this integrator's quote ("1", "2", "A"...), when several were sent. */
   optionLabel?: string | null;
   isLikely?: boolean;
+  /** 'budgetary': a budget price to the end client, outside value and win/loss. */
+  kind?: 'bid' | 'budgetary';
   details?: Record<string, unknown>;
 }
 
@@ -51,8 +53,16 @@ const integratorKey = (b: { customer_id: string | null; integrator_name: string 
  * the option marked likely, else the highest.
  */
 export function inquiryValue(
-  bids: { value: string | null; currency: string; outcome: string; is_likely: boolean }[],
+  all: {
+    value: string | null;
+    currency: string;
+    outcome: string;
+    is_likely: boolean;
+    kind?: string;
+  }[],
 ) {
+  // Budgetary prices to the end client are not part of the pipeline.
+  const bids = all.filter((b) => b.kind !== 'budgetary');
   const pick =
     bids.find((b) => b.outcome === 'won') ??
     bids
@@ -165,6 +175,7 @@ export class TendersService {
         'currency',
         'outcome',
         'is_likely',
+        'kind',
         'customer_id',
         'integrator_name',
       ])
@@ -179,7 +190,9 @@ export class TendersService {
       const v = inquiryValue(mine);
       return {
         ...r,
-        integrator_count: new Set(mine.map(integratorKey)).size,
+        integrator_count: new Set(mine.filter((b) => b.kind !== 'budgetary').map(integratorKey))
+          .size,
+        budgetary: mine.filter((b) => b.kind === 'budgetary').length,
         value: v.value,
         currency: v.currency,
         weighted:
@@ -205,7 +218,7 @@ export class TendersService {
       bids,
       value: v.value,
       currency: v.currency,
-      integrator_count: new Set(bids.map(integratorKey)).size,
+      integrator_count: new Set(bids.filter((b) => b.kind !== 'budgetary').map(integratorKey)).size,
     };
   }
 
@@ -229,6 +242,7 @@ export class TendersService {
         sql<string | null>`to_char(b.bid_date, 'YYYY-MM-DD')`.as('bid_date'),
         'b.source_path',
         'b.option_label',
+        'b.kind',
         'b.is_likely',
         'b.details',
         'b.outcome',
@@ -280,7 +294,9 @@ export class TendersService {
       });
       // A bid with a customer PO or invoice on file is the winner.
       const bids = await this.bids(trx, t.id);
-      const evidenced = bids.filter((b) => b.order_on_file || b.opportunity_stage === 'won');
+      const evidenced = bids.filter(
+        (b) => b.kind !== 'budgetary' && (b.order_on_file || b.opportunity_stage === 'won'),
+      );
       const who = new Set(evidenced.map(integratorKey));
       if (who.size === 1) {
         // One integrator ordered; with several options, the likely (else highest) one.
@@ -413,6 +429,10 @@ export class TendersService {
       .where('tender_id', '=', id)
       .executeTakeFirst();
     if (!winner) throw new NotFoundException('Bid not found');
+    if (winner.kind === 'budgetary')
+      throw new BadRequestException(
+        "A budgetary quote doesn't win: add the integrator's or contractor's quote and award that",
+      );
     const t = await trx
       .selectFrom('tenders')
       .select('number')
@@ -429,6 +449,7 @@ export class TendersService {
       .select(['id', 'customer_id', 'integrator_name', 'opportunity_id'])
       .where('tender_id', '=', id)
       .where('id', '!=', bidId)
+      .where('kind', '!=', 'budgetary')
       .execute();
     const sameIntegrator = (b: (typeof others)[number]) =>
       integratorKey(b) === integratorKey(winner);
@@ -516,6 +537,7 @@ export class TendersService {
         .updateTable('tender_bids')
         .set({ outcome: 'lost', outcome_reason: why })
         .where('tender_id', '=', id)
+        .where('kind', '!=', 'budgetary')
         .returning(['opportunity_id'])
         .execute();
       await trx
@@ -578,11 +600,44 @@ export class TendersService {
     return this.get(ctx, id);
   }
 
+  /** Mark a quote as budgetary (to the end client) or as a real bid. */
+  async setKind(ctx: RequestContext, id: string, bidId: string, kind: 'bid' | 'budgetary') {
+    this.assert(ctx, MANAGE);
+    await this.db.transaction().execute(async (trx) => {
+      const t = await this.lock(trx, ctx, id);
+      if (kind === 'budgetary' && t.winner_bid_id === bidId)
+        throw new ConflictException('This quote won the inquiry: reopen it first');
+      const res = await trx
+        .updateTable('tender_bids')
+        .set({ kind, ...(kind === 'budgetary' ? { is_likely: false } : {}) })
+        .where('tender_id', '=', id)
+        .where('id', '=', bidId)
+        .executeTakeFirst();
+      if (!Number(res.numUpdatedRows)) throw new NotFoundException('Bid not found');
+      await this.audit.record(trx, ctx, {
+        action: 'tender.bid_kind',
+        entityType: 'tender',
+        entityId: id,
+        after: { bidId, kind },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
   /** Mark the option most likely to be ordered: the inquiry counts at its value. */
   async setLikely(ctx: RequestContext, id: string, bidId: string) {
     this.assert(ctx, MANAGE);
     await this.db.transaction().execute(async (trx) => {
       await this.lock(trx, ctx, id);
+      const bid = await trx
+        .selectFrom('tender_bids')
+        .select('kind')
+        .where('tender_id', '=', id)
+        .where('id', '=', bidId)
+        .executeTakeFirst();
+      if (!bid) throw new NotFoundException('Bid not found');
+      if (bid.kind === 'budgetary')
+        throw new BadRequestException('A budgetary quote is not in the pipeline');
       const res = await trx
         .updateTable('tender_bids')
         .set({ is_likely: sql<boolean>`id = ${bidId}` })
@@ -615,6 +670,7 @@ export class TendersService {
         'b.is_likely',
       ])
       .where('t.company_id', '=', ctx.companyId!)
+      .where('b.kind', '!=', 'budgetary')
       .execute();
     const per = new Map<
       string,
@@ -792,7 +848,8 @@ export class TendersService {
         bid_date: bidDate ?? null,
         source_path: sourcePath ?? null,
         option_label: b.optionLabel ?? null,
-        is_likely: b.isLikely ?? false,
+        kind: b.kind ?? 'bid',
+        is_likely: b.kind === 'budgetary' ? false : (b.isLikely ?? false),
         details: JSON.stringify(b.details ?? {}),
         created_by: ctx.user!.id,
       })

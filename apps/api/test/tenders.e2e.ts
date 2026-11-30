@@ -101,6 +101,49 @@ describe('tenders (e2e)', () => {
     });
   });
 
+  it('keeps budgetary quotes to the end client out of value and win/loss', async () => {
+    const sales = await as(t, SALES);
+    const x = await sales
+      .post('/tenders')
+      .send({
+        title: 'HQ lobby wall',
+        bids: [
+          { integratorName: 'Owner Energy HQ', value: '500000.00', kind: 'budgetary' },
+          { integratorName: 'Epsilon Contracting', value: '200000.00' },
+          { integratorName: 'Zeta Integration', value: '180000.00' },
+        ],
+      })
+      .expect(201);
+    expect(x.body.value).toBe(200000); // the budgetary price is not the pipeline value
+    expect(x.body.integrator_count).toBe(2);
+    const by = (name: string, body = x.body) =>
+      body.bids.find((b: { integrator_name: string }) => b.integrator_name === name);
+    const budget = by('Owner Energy HQ');
+    expect(budget.kind).toBe('budgetary');
+    await sales.post(`/tenders/${x.body.id}/award`).send({ bidId: budget.id }).expect(400);
+    await sales.post(`/tenders/${x.body.id}/bids/${budget.id}/likely`).expect(400);
+
+    const won = await sales
+      .post(`/tenders/${x.body.id}/award`)
+      .send({ bidId: by('Zeta Integration').id })
+      .expect(201);
+    expect(won.body.value).toBe(180000);
+    expect(by('Owner Energy HQ', won.body).outcome).toBe('open'); // untouched
+    expect(by('Epsilon Contracting', won.body).outcome).toBe('lost');
+    const report = (await sales.get('/tenders/integrators').expect(200)).body;
+    expect(report.some((r: { integrator: string }) => r.integrator === 'Owner Energy HQ')).toBe(
+      false,
+    );
+
+    // A quote marked by hand: counts again once it is a bid.
+    await sales.post(`/tenders/${x.body.id}/reopen`).expect(201);
+    const asBid = await sales
+      .post(`/tenders/${x.body.id}/bids/${budget.id}/kind`)
+      .send({ kind: 'bid' })
+      .expect(201);
+    expect(asBid.body.value).toBe(500000);
+  });
+
   it('flags inquiries for review and finds them by integrator', async () => {
     const sales = await as(t, SALES);
     const x = await sales

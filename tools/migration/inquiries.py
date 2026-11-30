@@ -11,8 +11,10 @@ when the grouping is uncertain:
 
   * several integrators, and a tab with no customer name (taken from the
     archived quote, or unknown);
-  * the end client quoted next to integrators;
   * no quote total read at all.
+A quote to the end client itself (police, ministry, ADNOC, ...) next to
+integrators' quotes is a budgetary price: it is marked kind 'budgetary', which
+keeps it on the inquiry but out of the pipeline value and win/loss.
 Other values for the same integrator and option in other workbooks
 (revisions) are listed in the notes.
 
@@ -96,13 +98,16 @@ def main():
             stats['single quote (no inquiry needed)'] += 1
             continue
         integrators = {k[0] for k in bids}
-        names = {b['integratorName'] for b in bids.values()}
         # One integrator: a customer taken from the archived quote is just the older sheet layout.
         if len(integrators) > 1 and any(b['_note'] for b in bids.values()):
             review.append('; '.join(sorted({f"{b['integratorName']}: {b['_note']}" for b in bids.values() if b['_note']})))
-        ends = [n for n in names if END_CLIENT.search(n)]
-        if ends and len(integrators) > 1:
-            review.append(f'the end client may have been quoted directly too ({", ".join(sorted(ends))})')
+        ends = {k[0] for k, b in bids.items() if END_CLIENT.search(b['integratorName'])}
+        if ends and integrators - ends:
+            for k, b in bids.items():
+                if k[0] in ends:
+                    b['kind'] = 'budgetary'
+            stats['budgetary quotes'] += sum(1 for k in bids if k[0] in ends)
+            integrators = integrators - ends
         alts = [f"{b['integratorName']} option {b['optionLabel'] or '-'}: also {', '.join(b['_alt'])}"
                 for b in bids.values() if b.get('_alt')]
         if not any(b['value'] for b in bids.values()):
@@ -113,6 +118,7 @@ def main():
             b.pop('_alt', None)
             if not b['legacyQuoteNumber']:
                 b.pop('legacyQuoteNumber')
+        end_client = next((b['integratorName'] for b in bids.values() if b.get('kind') == 'budgetary'), None)
         title = ts[0].get('project_name') or q.get('title') or number
         stats['inquiries'] += 1
         stats['multi-integrator'] += len(integrators) > 1
@@ -121,6 +127,7 @@ def main():
         out.append({
             'title': title[:300],
             'projectRef': number,
+            'endClient': end_client[:300] if end_client else None,
             'masterSheetPath': ts[0]['path'],
             'needsReview': bool(review),
             'reviewNote': ' · '.join(review)[:2000] or None,

@@ -47,6 +47,9 @@ CREATE TABLE tender_bids (
   bid_date             date,
   source_path          text,
   option_label         text,
+  -- 'budgetary': a budget price given to the end client before it goes to a
+  -- contractor or integrator. Kept on the inquiry, outside value and win/loss.
+  kind                 text NOT NULL DEFAULT 'bid' CHECK (kind IN ('bid', 'budgetary')),
   is_likely            boolean NOT NULL DEFAULT false,
   -- Terms as quoted (payment, validity, delivery, warranty, incoterms, ...).
   details              jsonb NOT NULL DEFAULT '{}',

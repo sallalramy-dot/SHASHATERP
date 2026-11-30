@@ -2663,6 +2663,7 @@ export interface TenderBidsTable {
   bid_date: string | null;
   source_path: string | null;
   option_label: string | null;
+  kind: Generated<'bid' | 'budgetary'>;
   is_likely: Generated<boolean>;
   details: Json<Record<string, unknown>>;
   outcome: Generated<'open' | 'won' | 'lost' | 'not_chosen'>;

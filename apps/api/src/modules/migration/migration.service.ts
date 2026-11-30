@@ -1203,6 +1203,7 @@ export class MigrationService {
         sql<string | null>`to_char(b.bid_date, 'YYYY-MM-DD')`.as('bid_date'),
         'b.outcome',
         'b.is_likely',
+        'b.kind',
       ])
       .where('t.company_id', '=', ctx.companyId!)
       .execute();
@@ -1210,9 +1211,16 @@ export class MigrationService {
     const byTender = new Map<string, typeof bids>();
     for (const b of bids) byTender.set(b.tender_id, [...(byTender.get(b.tender_id) ?? []), b]);
     const member = new Map<string, string>(); // lead key -> tender id
+    const budgetary = new Set<string>(); // budget prices to the end client: no win or loss
     for (const b of bids) {
-      if (b.legacy_quote_number) member.set(`legacy:${b.legacy_quote_number}`, b.tender_id);
-      if (b.opportunity_id) member.set(`crm:${b.opportunity_id}`, b.tender_id);
+      const keys = [
+        b.legacy_quote_number && `legacy:${b.legacy_quote_number}`,
+        b.opportunity_id && `crm:${b.opportunity_id}`,
+      ].filter((k): k is string => !!k);
+      for (const k of keys) {
+        member.set(k, b.tender_id);
+        if (b.kind === 'budgetary') budgetary.add(k);
+      }
     }
     const keyOf = (l: L) => (l.source === 'legacy' ? `legacy:${l.number}` : `crm:${l.id}`);
     const members = new Map<string, L[]>();
@@ -1224,7 +1232,8 @@ export class MigrationService {
     }
     for (const [tid, tb] of byTender) {
       const t = tb[0]!;
-      const ms = members.get(tid) ?? [];
+      const all = members.get(tid) ?? [];
+      const ms = all.filter((m) => !budgetary.has(keyOf(m)));
       const winner = tb.find((b) => b.outcome === 'won');
       const memberWon = ms.find((m) => m.outcome === 'won');
       const outcome: L['outcome'] =
@@ -1235,13 +1244,17 @@ export class MigrationService {
             : ms.length &&
                 ms.every((m) => m.outcome === 'lost') &&
                 tb.every(
-                  (b) => b.outcome !== 'open' || !!b.legacy_quote_number || !!b.opportunity_id,
+                  (b) =>
+                    b.kind === 'budgetary' ||
+                    b.outcome !== 'open' ||
+                    !!b.legacy_quote_number ||
+                    !!b.opportunity_id,
                 )
               ? 'lost'
               : 'active';
       // Options and integrators count once: the winning value, else likely, else highest.
       const top = inquiryValue(tb);
-      const dates = [...tb.map((b) => b.bid_date), ...ms.map((m) => m.date)].filter(
+      const dates = [...tb.map((b) => b.bid_date), ...all.map((m) => m.date)].filter(
         (d): d is string => !!d,
       );
       rest.push({

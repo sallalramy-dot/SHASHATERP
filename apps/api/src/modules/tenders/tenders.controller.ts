@@ -35,6 +35,7 @@ const bid = z.object({
   sourcePath: text(1000),
   optionLabel: text(40),
   isLikely: z.boolean().optional(),
+  kind: z.enum(['bid', 'budgetary']).optional(),
   details: z.record(z.string(), z.unknown()).optional(),
 });
 const tender = z.object({
@@ -143,6 +144,16 @@ export class TendersController {
     @Param('bidId', ParseUUIDPipe) bidId: string,
   ) {
     return this.tenders.setLikely(ctx, id, bidId);
+  }
+
+  @Post('tenders/:id/bids/:bidId/kind')
+  setKind(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('bidId', ParseUUIDPipe) bidId: string,
+    @Body(zbody(z.object({ kind: z.enum(['bid', 'budgetary']) }))) b: { kind: 'bid' | 'budgetary' },
+  ) {
+    return this.tenders.setKind(ctx, id, bidId, b.kind);
   }
 
   @Post('tenders/:id/reopen')

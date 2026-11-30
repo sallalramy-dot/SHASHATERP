@@ -17,6 +17,7 @@ interface TenderRow {
   bids: number;
   integrators: string;
   integrator_count: number;
+  budgetary?: number;
   first_bid: string | null;
   value: number;
   currency: string;
@@ -38,6 +39,7 @@ interface Bid {
   bid_date: string | null;
   source_path: string | null;
   option_label: string | null;
+  kind: 'bid' | 'budgetary';
   is_likely: boolean;
   details: Record<string, string | number | null>;
   outcome: 'open' | 'won' | 'lost' | 'not_chosen';
@@ -158,6 +160,9 @@ export function Tenders() {
                 {r.integrator_count} · <span className="muted">{r.integrators}</span>
                 {r.bids > r.integrator_count && (
                   <div className="muted">{r.bids} quotes incl. options</div>
+                )}
+                {!!r.budgetary && (
+                  <div className="muted">{r.budgetary} budgetary to the end client</div>
                 )}
               </td>
               <td>
@@ -281,6 +286,7 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
       setRev((r) => r + 1);
     });
   const groups = new Map<string, Bid[]>();
+  const budgetary = t.bids.filter((b) => b.kind === 'budgetary').length;
   for (const b of t.bids)
     groups.set(integratorKey(b), [...(groups.get(integratorKey(b)) ?? []), b]);
   const terms = ['payment', 'validity', 'delivery', 'warranty', 'incoterms'].filter((k) =>
@@ -370,6 +376,13 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
         Bids · {groups.size} integrator{groups.size === 1 ? '' : 's'} · {t.bids.length} quote
         {t.bids.length === 1 ? '' : 's'}
       </h3>
+      {budgetary > 0 && (
+        <p className="muted">
+          Budgetary quotes went to the end client before the job went to a contractor or integrator.
+          They stay on the inquiry for reference and don&apos;t count in the pipeline value or in
+          win and loss.
+        </p>
+      )}
       <div
         className="bid-grid"
         style={{
@@ -394,6 +407,7 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
                   <tr key={b.id}>
                     <td>
                       <strong>{b.option_label ? `Option ${b.option_label}` : 'Quote'}</strong>
+                      {b.kind === 'budgetary' && <span className="tag">Budgetary</span>}
                       {b.is_likely && <span className="tag">Likely</span>}
                       <div className="muted">
                         {b.legacy_id ? (
@@ -424,29 +438,50 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
                     </td>
                     <td className="num">
                       {money(b.value, b.currency)}
-                      <div>
-                        <Status value={OUTCOME_LABEL[b.outcome]} />
-                      </div>
+                      {b.kind === 'budgetary' ? (
+                        <div className="muted">Not in pipeline</div>
+                      ) : (
+                        <div>
+                          <Status value={OUTCOME_LABEL[b.outcome]} />
+                        </div>
+                      )}
                       {canEdit && t.status === 'open' && (
                         <div>
-                          <button
-                            className="link"
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `Award to ${b.integrator_name}${b.option_label ? `, option ${b.option_label}` : ''}? Their other options close as not chosen and other integrators as lost.`,
+                          {b.kind !== 'budgetary' && (
+                            <button
+                              className="link"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Award to ${b.integrator_name}${b.option_label ? `, option ${b.option_label}` : ''}? Their other options close as not chosen and other integrators as lost.`,
+                                  )
                                 )
-                              )
-                                call('/award', { bidId: b.id });
-                            }}
-                          >
-                            Won
-                          </button>{' '}
-                          {!b.is_likely && (
+                                  call('/award', { bidId: b.id });
+                              }}
+                            >
+                              Won
+                            </button>
+                          )}{' '}
+                          {!b.is_likely && b.kind !== 'budgetary' && (
                             <button className="link" onClick={() => call(`/bids/${b.id}/likely`)}>
                               Likely
                             </button>
                           )}{' '}
+                          <button
+                            className="link"
+                            title={
+                              b.kind === 'budgetary'
+                                ? 'Count this quote as a real bid'
+                                : 'A budget price to the end client: keep it out of the pipeline'
+                            }
+                            onClick={() =>
+                              call(`/bids/${b.id}/kind`, {
+                                kind: b.kind === 'budgetary' ? 'bid' : 'budgetary',
+                              })
+                            }
+                          >
+                            {b.kind === 'budgetary' ? 'Bid' : 'Budgetary'}
+                          </button>{' '}
                           <button
                             className="link"
                             title="Remove this quote from the inquiry"
@@ -509,6 +544,7 @@ function AddBid({ onAdd }: { onAdd: (b: Record<string, unknown>) => void }) {
     option: '',
     value: '',
     currency: 'AED',
+    kind: 'bid',
   });
   const customers = useApi<{ id: string; code: string; name: string }[]>('/customers');
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) =>
@@ -551,6 +587,14 @@ function AddBid({ onAdd }: { onAdd: (b: Record<string, unknown>) => void }) {
           <option key={c}>{c}</option>
         ))}
       </select>
+      <select
+        value={f.kind}
+        onChange={set('kind')}
+        title="Budgetary: a budget price to the end client"
+      >
+        <option value="bid">Bid</option>
+        <option value="budgetary">Budgetary</option>
+      </select>
       <button
         disabled={!f.customerId && !f.integratorName.trim()}
         onClick={() => {
@@ -561,6 +605,7 @@ function AddBid({ onAdd }: { onAdd: (b: Record<string, unknown>) => void }) {
             optionLabel: f.option || null,
             value: f.value ? Number(f.value).toFixed(2) : null,
             currency: f.currency,
+            kind: f.kind,
           });
           setF({ ...f, option: '', value: '' });
         }}
