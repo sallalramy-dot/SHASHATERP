@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Res,
+  StreamableFile,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
 import { zbody } from '../../common/zod-validation.pipe';
@@ -114,6 +125,25 @@ export class MigrationController {
     return this.migration.history(ctx, { type, search, customerId, supplierId });
   }
 
+  @Get('history/:id/file')
+  async legacyFile(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return send(res, await this.migration.legacyFile(ctx, id));
+  }
+
+  @Get('records/:id/file')
+  @RequirePermissions('migration.read')
+  async recordFile(
+    @CompanyId() companyId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return send(res, await this.migration.recordFile(companyId, id));
+  }
+
   @Get('legacy-documents')
   @RequirePermissions('migration.read')
   legacy(
@@ -125,4 +155,17 @@ export class MigrationController {
   ) {
     return this.migration.listLegacy(companyId, { type, search, customerId, supplierId });
   }
+}
+
+/** Stream an original file inline, so PDFs open in the browser. */
+function send(
+  res: Response,
+  f: { stream: NodeJS.ReadableStream; type: string; size: number; name: string },
+) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return new StreamableFile(f.stream as never, {
+    type: f.type,
+    length: f.size,
+    disposition: `inline; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+  });
 }

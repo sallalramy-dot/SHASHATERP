@@ -40,6 +40,11 @@ const schema = z
     STORAGE_LOCAL_DIR: z.string().default('./storage'),
     AZURE_STORAGE_CONNECTION_STRING: z.string().optional(),
     AZURE_STORAGE_CONTAINER: z.string().default('documents'),
+    /**
+     * Folder holding the pre-ERP files (the synced OneDrive folder). Lets users
+     * open the original PDF or spreadsheet of a migrated record. Optional.
+     */
+    MIGRATION_SOURCE_ROOT: z.string().optional(),
     DOCUMENT_MAX_BYTES: z.coerce
       .number()
       .int()

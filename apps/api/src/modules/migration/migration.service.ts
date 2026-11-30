@@ -6,7 +6,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
 import { sql } from 'kysely';
+import { APP_CONFIG, type AppConfig } from '../../config/config';
 import { DATABASE, Database } from '../../database/database';
 import type {
   ImportRecordStatus,
@@ -54,6 +58,18 @@ const HISTORY_READ: Record<LegacyDocumentType, string> = {
   supplier_po: 'procurement.orders.read',
 };
 
+const CONTENT_TYPES: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xlsm': 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  '.xls': 'application/vnd.ms-excel',
+  '.csv': 'text/csv',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+};
+
 const TRN = /^[0-9]{15}$/;
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -87,6 +103,7 @@ const isoDate = (v: unknown) => {
 export class MigrationService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly audit: AuditService,
     private readonly crm: CrmService,
     private readonly suppliers: SuppliersService,
@@ -521,6 +538,60 @@ export class MigrationService {
   // -------------------------------------------------------------------------
   // Legacy archive
   // -------------------------------------------------------------------------
+
+  // -------------------------------------------------------------------------
+  // Original files
+  // -------------------------------------------------------------------------
+
+  /** The original PDF or spreadsheet of an archived legacy document. */
+  async legacyFile(ctx: RequestContext, id: string) {
+    const doc = await this.db
+      .selectFrom('legacy_documents')
+      .select(['document_type', 'source_path'])
+      .where('company_id', '=', ctx.companyId!)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!doc) throw new NotFoundException('Legacy document not found');
+    const perms = ctx.permissions ?? new Set<string>();
+    if (!perms.has('migration.read') && !perms.has(HISTORY_READ[doc.document_type]))
+      throw new ForbiddenException('You may not view this document');
+    return this.sourceFile(doc.source_path);
+  }
+
+  /** The original file of a staged import record (review screen). */
+  async recordFile(companyId: string, id: string) {
+    const rec = await this.db
+      .selectFrom('import_records as r')
+      .innerJoin('import_batches as b', 'b.id', 'r.batch_id')
+      .select('r.source_path')
+      .where('b.company_id', '=', companyId)
+      .where('r.id', '=', id)
+      .executeTakeFirst();
+    if (!rec) throw new NotFoundException('Record not found');
+    return this.sourceFile(rec.source_path);
+  }
+
+  private async sourceFile(sourcePath: string) {
+    const root = this.config.MIGRATION_SOURCE_ROOT;
+    if (!root)
+      throw new NotFoundException(
+        'Original files are not connected: set MIGRATION_SOURCE_ROOT to the OneDrive folder',
+      );
+    const base = resolve(root);
+    const full = resolve(base, sourcePath);
+    // Never serve anything outside the source folder.
+    if (!full.startsWith(base + sep)) throw new BadRequestException('Invalid file path');
+    const info = await stat(full).catch(() => null);
+    if (!info?.isFile())
+      throw new NotFoundException(`The file is no longer in the source folder: ${sourcePath}`);
+    const type = CONTENT_TYPES[extname(full).toLowerCase()] ?? 'application/octet-stream';
+    return {
+      stream: createReadStream(full),
+      type,
+      size: info.size,
+      name: sourcePath.split('/').pop()!,
+    };
+  }
 
   /** Legacy documents limited to the types the user may read in the ERP. */
   async history(

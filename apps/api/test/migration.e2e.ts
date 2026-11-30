@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { sql } from 'kysely';
 import { as, createUser, setup, teardown, TestContext } from './helpers';
 
@@ -96,6 +99,11 @@ describe('data migration (e2e)', () => {
   };
 
   beforeAll(async () => {
+    // The original files, as in the synced OneDrive folder.
+    const root = mkdtempSync(join(tmpdir(), 'shashat-source-'));
+    mkdirSync(join(root, 'P-IN/Invoices'), { recursive: true });
+    writeFileSync(join(root, 'P-IN/Invoices/SHA-INV-25-901.pdf'), '%PDF-1.4 original invoice');
+    process.env.MIGRATION_SOURCE_ROOT = root;
     t = await setup();
     await createUser(t, FINANCE, ['finance_manager']);
     await createUser(t, SALES, ['sales_engineer']);
@@ -221,6 +229,12 @@ describe('data migration (e2e)', () => {
     expect(seen.body.map((d: { document_type: string }) => d.document_type)).toEqual(['quotation']);
     await sales.get('/migration/history?type=customer_invoice').expect(403);
     const mine = await admin.get('/migration/history?search=SHA-25-901').expect(200);
+    // The original file opens from the source folder, for readers of that document type.
+    const invId = mine.body[0].id;
+    const file = await admin.get(`/migration/history/${invId}/file`).expect(200);
+    expect(file.headers['content-type']).toBe('application/pdf');
+    expect(file.body.toString()).toBe('%PDF-1.4 original invoice');
+    await sales.get(`/migration/history/${invId}/file`).expect(403);
     // A live project's code (SHA-25-901) finds the invoice that printed it.
     expect(mine.body.map((d: { number: string }) => d.number)).toEqual(['SHA-INV-25-901']);
     await admin.post(`/migration/batches/${batchId}/discard`).expect(409);

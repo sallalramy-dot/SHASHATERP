@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, date, labelOf, money, useApi } from './ui';
+import { Link, date, labelOf, money, openPdf, useApi } from './ui';
 
 interface LegacyDoc {
   id: string;
@@ -87,7 +87,9 @@ export function LegacyHistory({
                 <tr key={d.id}>
                   <td>
                     <strong>{d.number}</strong> <span className="tag">Legacy</span>
-                    <div className="muted">{d.source_path}</div>
+                    <div className="muted">
+                      <OpenFile path={`/migration/history/${d.id}/file`} /> {d.source_path}
+                    </div>
                     {text(d.data.review_flags) && (
                       <div className="flag">{text(d.data.review_flags)}</div>
                     )}
@@ -121,5 +123,28 @@ export function LegacyHistory({
         </>
       )}
     </section>
+  );
+}
+
+/** Opens the original PDF or spreadsheet from the source folder. */
+export function OpenFile({ path }: { path: string }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <button
+        className="link"
+        title={error ?? 'Open the original file'}
+        onClick={(e) => {
+          e.stopPropagation();
+          openPdf(path).then(
+            () => setError(null),
+            (err: Error) => setError(err.message),
+          );
+        }}
+      >
+        Open file
+      </button>
+      {error && <span className="error"> {error}</span>}
+    </>
   );
 }

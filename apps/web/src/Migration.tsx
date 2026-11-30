@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
+import { OpenFile } from './Legacy';
 import { Card, ErrorText, Link, Status, date, labelOf, money, post, useAction, useApi } from './ui';
 
 interface Batch {
@@ -366,7 +367,9 @@ function RecordRow({
           <button className="link" onClick={toggle}>
             <strong>{r.reference ?? '(no reference)'}</strong>
           </button>
-          <div className="muted">{r.source_path}</div>
+          <div className="muted">
+            <OpenFile path={`/migration/records/${r.id}/file`} /> {r.source_path}
+          </div>
           {typeof r.data.quotation === 'string' && (
             <div className="muted">
               Project: <strong>{r.data.quotation}</strong>
@@ -503,7 +506,9 @@ export function LegacyDocuments() {
                 )}
               </td>
               <td className="num">{money(d.total_amount, d.currency)}</td>
-              <td className="muted">{d.source_path}</td>
+              <td className="muted">
+                <OpenFile path={`/migration/history/${d.id}/file`} /> {d.source_path}
+              </td>
             </tr>
           ))}
         </tbody>
