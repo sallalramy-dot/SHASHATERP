@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { formatMoney } from '../sales/quotation-pdf';
+import { drawLogo } from '../../common/brand';
 
 export interface PoPdfData {
   watermark: string | null;
@@ -84,9 +85,11 @@ export function renderPoPdf(d: PoPdfData): Promise<Buffer> {
   const left = 40;
   const width = doc.page.width - 80;
 
-  doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(14).text(d.company.legal_name, left, 40);
+  const below = drawLogo(doc, left, 34);
+  doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(11).text(d.company.legal_name, left, below);
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(addr(d.company.address));
   if (d.company.vat_trn) doc.text(`TRN: ${d.company.vat_trn}`);
+  const headerEnd = doc.y;
   doc
     .font('Helvetica-Bold')
     .fontSize(18)
@@ -100,7 +103,7 @@ export function renderPoPdf(d: PoPdfData): Promise<Buffer> {
     .text(`Date ${day(d.po.order_date)}`, { width, align: 'right' });
 
   doc.moveDown(2);
-  const top = Math.max(doc.y, 110);
+  const top = Math.max(doc.y, headerEnd + 14, 110);
   const col = width / 2 - 10;
   doc.font('Helvetica-Bold').fontSize(9).fillColor(NAVY).text('SUPPLIER', left, top);
   doc

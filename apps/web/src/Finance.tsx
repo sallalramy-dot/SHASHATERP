@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -19,6 +20,10 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
+import { Icon } from './icons';
 import { LegacyHistory } from './Legacy';
 
 // ---------------------------------------------------------------------------
@@ -417,101 +422,125 @@ interface Invoice extends InvoiceRow {
 }
 
 export function InvoiceList({ canManage }: { canManage: boolean }) {
-  const [status, setStatus] = useState('');
-  const [kind, setKind] = useState('');
-  const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
-  const qs = new URLSearchParams({
-    ...(status && { status }),
-    ...(kind && { kind }),
-    ...(search && { search }),
-  });
-  const { data, error } = useApi<InvoiceRow[]>(`/finance/invoices?${qs}`);
+  const { data, error } = useApi<InvoiceRow[]>('/finance/invoices');
+  const today = new Date().toISOString().slice(0, 10);
+  const open = (i: InvoiceRow) =>
+    ['posted', 'partially_paid'].includes(i.status) ? Number(i.total) - Number(i.amount_paid) : 0;
+  const overdue = (i: InvoiceRow) => open(i) > 0 && !!i.due_date && i.due_date < today;
+  const columns: Column<InvoiceRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (i) => i.number ?? t('Draft'),
+      render: (i) => (
+        <>
+          <strong>{i.number ?? t('Draft')}</strong>
+          {i.kind === 'credit_note' && <div className="muted">{t('Credit note')}</div>}
+        </>
+      ),
+    },
+    {
+      key: 'kind',
+      label: t('Type'),
+      value: (i) => (i.kind === 'credit_note' ? t('Credit note') : t('Invoice')),
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'customer',
+      label: t('Customer'),
+      value: (i) => i.customer_name,
+      facet: true,
+      render: (i) => (
+        <>
+          {i.customer_name}
+          {i.project_code && <div className="muted">{i.project_code}</div>}
+        </>
+      ),
+    },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (i) => i.invoice_date,
+      kind: 'date',
+      render: (i) => date(i.invoice_date),
+    },
+    {
+      key: 'due',
+      label: t('Due'),
+      value: (i) => i.due_date,
+      kind: 'date',
+      render: (i) => <span className={overdue(i) ? 'bad-text' : ''}>{date(i.due_date)}</span>,
+    },
+    {
+      key: 'overdue',
+      label: t('Payment'),
+      value: (i) =>
+        overdue(i) ? t('Overdue') : open(i) > 0 ? t('Not yet due') : t('Settled or not posted'),
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (i) => i.status,
+      kind: 'status',
+      facet: true,
+      render: (i) => <Status value={i.status} />,
+    },
+    {
+      key: 'total',
+      label: t('Total'),
+      value: (i) => (i.kind === 'credit_note' ? -Number(i.total) : Number(i.total)),
+      kind: 'money',
+      render: (i) => (
+        <>
+          {i.kind === 'credit_note' && '– '}
+          {money(i.total, i.currency)}
+        </>
+      ),
+    },
+    {
+      key: 'open',
+      label: t('Open'),
+      value: (i) => open(i) || null,
+      kind: 'money',
+      total: true,
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Customer invoices</h2>
-        <input placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="">Invoices and credit notes</option>
-          <option value="invoice">Invoices</option>
-          <option value="credit_note">Credit notes</option>
-        </select>
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>
-          {[
-            'draft',
-            'pending_approval',
-            'approved',
-            'posted',
-            'partially_paid',
-            'paid',
-            'cancelled',
-          ].map((s) => (
-            <option key={s} value={s}>
-              {labelOf(s)}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canManage && (
-          <button className="primary" onClick={() => setAdding(true)}>
-            New invoice
-          </button>
-        )}
-      </div>
-      <ErrorText error={error} />
-      {adding && <NewInvoice onCancel={() => setAdding(false)} />}
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Customer</th>
-            <th>Date</th>
-            <th>Due</th>
-            <th>Status</th>
-            <th className="num">Total</th>
-            <th className="num">Open</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((i) => (
-            <tr key={i.id} className="click" onClick={() => go(`/invoices/${i.id}`)}>
-              <td>
-                <strong>{i.number ?? 'Draft'}</strong>
-                {i.kind === 'credit_note' && <div className="muted">Credit note</div>}
-              </td>
-              <td>
-                {i.customer_name}
-                {i.project_code && <div className="muted">{i.project_code}</div>}
-              </td>
-              <td>{date(i.invoice_date)}</td>
-              <td>{date(i.due_date)}</td>
-              <td>
-                <Status value={i.status} />
-              </td>
-              <td className="num">
-                {i.kind === 'credit_note' && '– '}
-                {money(i.total, i.currency)}
-              </td>
-              <td className="num">
-                {['posted', 'partially_paid'].includes(i.status)
-                  ? money(Number(i.total) - Number(i.amount_paid))
-                  : ''}
-              </td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={7} className="muted">
-                No invoices. Invoice a sales order or a project milestone, or create one here.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-      <LegacyHistory type="customer_invoice" title="Invoices before the ERP" search={search} />
-    </section>
+    <>
+      <DataTable
+        listKey="invoices"
+        title={t('Customer invoices')}
+        rows={data}
+        error={error}
+        columns={columns}
+        rowKey={(i) => i.id}
+        onOpen={(i) => go(`/invoices/${i.id}`)}
+        userId={currentUserId() ?? undefined}
+        presets={[
+          { name: 'Unpaid', state: { filters: { status: ['posted', 'partially_paid'] } } },
+          { name: 'Overdue', state: { filters: { overdue: [t('Overdue')] } } },
+          { name: 'Drafts', state: { filters: { status: ['draft', 'pending_approval'] } } },
+          {
+            name: 'By customer',
+            state: { group: 'customer', filters: { status: ['posted', 'partially_paid'] } },
+          },
+        ]}
+        empty={t('No invoices. Invoice a sales order or a project milestone, or create one here.')}
+        actions={
+          canManage && (
+            <button className="primary" onClick={() => setAdding(true)}>
+              <Icon name="plus" size={16} /> {t('New invoice')}
+            </button>
+          )
+        }
+        intro={adding && <NewInvoice onCancel={() => setAdding(false)} />}
+      />
+      <LegacyHistory type="customer_invoice" title="Invoices before the ERP" />
+    </>
   );
 }
 
@@ -837,6 +866,7 @@ export function InvoicePage({ id, canManage }: { id: string; canManage: boolean 
           </table>
         </Card>
       )}
+      <RecordTimeline entityType="customer_invoice" entityId={id} />
     </section>
   );
 }
@@ -964,74 +994,94 @@ interface Bill extends BillRow {
 }
 
 export function BillList({ canManage }: { canManage: boolean }) {
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
-  const qs = new URLSearchParams({ ...(status && { status }), ...(search && { search }) });
-  const { data, error } = useApi<BillRow[]>(`/finance/bills?${qs}`);
+  const { data, error } = useApi<BillRow[]>('/finance/bills');
+  const today = new Date().toISOString().slice(0, 10);
+  const open = (b: BillRow) =>
+    ['posted', 'partially_paid'].includes(b.status) ? Number(b.total) - Number(b.amount_paid) : 0;
+  const columns: Column<BillRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (b) => b.number,
+      render: (b) => <strong>{b.number}</strong>,
+    },
+    {
+      key: 'supplier',
+      label: t('Supplier / invoice no.'),
+      value: (b) => b.supplier_name,
+      facet: true,
+      render: (b) => (
+        <>
+          {b.supplier_name}
+          <div className="muted">{b.supplier_invoice_no}</div>
+        </>
+      ),
+    },
+    { key: 'po', label: t('PO'), value: (b) => b.po_number ?? '' },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (b) => b.bill_date,
+      kind: 'date',
+      render: (b) => date(b.bill_date),
+    },
+    {
+      key: 'due',
+      label: t('Due'),
+      value: (b) => b.due_date,
+      kind: 'date',
+      render: (b) => (
+        <span className={open(b) > 0 && !!b.due_date && b.due_date < today ? 'bad-text' : ''}>
+          {date(b.due_date)}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (b) => b.status,
+      kind: 'status',
+      facet: true,
+      render: (b) => <Status value={b.status} />,
+    },
+    {
+      key: 'total',
+      label: t('Total'),
+      value: (b) => b.total,
+      kind: 'money',
+      render: (b) => money(b.total, b.currency),
+    },
+    { key: 'open', label: t('Open'), value: (b) => open(b) || null, kind: 'money', total: true },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Supplier bills</h2>
-        <input placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>
-          {['draft', 'posted', 'partially_paid', 'paid', 'cancelled'].map((s) => (
-            <option key={s} value={s}>
-              {labelOf(s)}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canManage && (
+    <DataTable
+      listKey="bills"
+      title={t('Supplier bills')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(b) => b.id}
+      onOpen={(b) => go(`/bills/${b.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Unpaid', state: { filters: { status: ['posted', 'partially_paid'] } } },
+        { name: 'Drafts', state: { filters: { status: ['draft'] } } },
+        {
+          name: 'By supplier',
+          state: { group: 'supplier', filters: { status: ['posted', 'partially_paid'] } },
+        },
+      ]}
+      empty={t('No bills yet.')}
+      actions={
+        canManage && (
           <button className="primary" onClick={() => setAdding(true)}>
-            New bill
+            <Icon name="plus" size={16} /> {t('New bill')}
           </button>
-        )}
-      </div>
-      <ErrorText error={error} />
-      {adding && <NewBill onCancel={() => setAdding(false)} />}
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Supplier / invoice no.</th>
-            <th>PO</th>
-            <th>Date</th>
-            <th>Due</th>
-            <th>Status</th>
-            <th className="num">Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((b) => (
-            <tr key={b.id} className="click" onClick={() => go(`/bills/${b.id}`)}>
-              <td>
-                <strong>{b.number}</strong>
-              </td>
-              <td>
-                {b.supplier_name}
-                <div className="muted">{b.supplier_invoice_no}</div>
-              </td>
-              <td>{b.po_number ?? '–'}</td>
-              <td>{date(b.bill_date)}</td>
-              <td>{date(b.due_date)}</td>
-              <td>
-                <Status value={b.status} />
-              </td>
-              <td className="num">{money(b.total, b.currency)}</td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={7} className="muted">
-                No bills yet.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+        )
+      }
+      intro={adding && <NewBill onCancel={() => setAdding(false)} />}
+    />
   );
 }
 
@@ -1377,6 +1427,7 @@ export function BillPage({
           </table>
         </Card>
       )}
+      <RecordTimeline entityType="vendor_bill" entityId={id} />
     </section>
   );
 }

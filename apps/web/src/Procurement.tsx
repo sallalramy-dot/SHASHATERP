@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -22,6 +23,12 @@ import {
   useProducts,
   useWarehouses,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
+import { Icon } from './icons';
+import { ImportExcel, type ImportField } from './ImportExcel';
+import { saveField } from './sheet';
 import { LegacyHistory } from './Legacy';
 
 // ---------------------------------------------------------------------------
@@ -38,6 +45,7 @@ interface SupplierRow {
   currency: string;
   lead_time_days: number | null;
   rating: number | null;
+  payment_terms: string | null;
 }
 interface Supplier extends SupplierRow {
   name_ar: string | null;
@@ -395,79 +403,142 @@ function LineEditor({
 // ---------------------------------------------------------------------------
 
 export function SupplierList({ canEdit }: { canEdit: boolean }) {
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
   const [adding, setAdding] = useState(false);
-  const qs = new URLSearchParams({ ...(search && { search }), ...(status && { status }) });
-  const { data, error } = useApi<SupplierRow[]>(`/suppliers?${qs}`);
+  const { data, error, reload } = useApi<SupplierRow[]>('/suppliers');
+  const columns: Column<SupplierRow>[] = [
+    { key: 'code', label: t('Code'), value: (s) => s.code },
+    {
+      key: 'name',
+      label: t('Name'),
+      value: (s) => s.name,
+      render: (s) => <strong>{s.name}</strong>,
+    },
+    {
+      key: 'category',
+      label: t('Category'),
+      value: (s) => s.category ?? '',
+      facet: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'category')(v) },
+    },
+    {
+      key: 'country',
+      label: t('Country'),
+      value: (s) => s.country ?? '',
+      facet: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'country')(v) },
+    },
+    { key: 'currency', label: t('Currency'), value: (s) => s.currency, facet: true },
+    {
+      key: 'lead',
+      label: t('Lead time (days)'),
+      value: (s) => s.lead_time_days,
+      kind: 'number',
+      hidden: true,
+      edit: {
+        type: 'number',
+        save: (s, v) => saveField(`/suppliers/${s.id}`, 'leadTimeDays', 'int')(v),
+      },
+    },
+    {
+      key: 'terms',
+      label: t('Payment terms'),
+      value: (s) => s.payment_terms ?? '',
+      hidden: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'paymentTerms')(v) },
+    },
+    { key: 'rating', label: t('Rating'), value: (s) => s.rating, kind: 'number', hidden: true },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (s) => s.status,
+      kind: 'status',
+      facet: true,
+      render: (s) => <Status value={s.status} />,
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Suppliers</h2>
-        <input
-          placeholder="Search name, code, category"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All statuses</option>
-          {SUPPLIER_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {s.replace('_', ' ')}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canEdit && (
-          <button className="primary" onClick={() => setAdding(true)}>
-            New supplier
-          </button>
-        )}
-      </div>
-      <p className="muted small">
-        Only suppliers with status “approved” (the approved vendor list) can receive a purchase
-        order.
-      </p>
-      {adding && <SupplierForm onCancel={() => setAdding(false)} />}
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>Code</th>
-            <th>Name</th>
-            <th>Category</th>
-            <th>Country</th>
-            <th>Currency</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((s) => (
-            <tr key={s.id} className="click" onClick={() => go(`/suppliers/${s.id}`)}>
-              <td>{s.code}</td>
-              <td>
-                <strong>{s.name}</strong>
-              </td>
-              <td>{s.category ?? '–'}</td>
-              <td>{s.country ?? '–'}</td>
-              <td>{s.currency}</td>
-              <td>
-                <Status value={s.status} />
-              </td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No suppliers found.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+    <DataTable
+      listKey="suppliers"
+      title={t('Suppliers')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(s) => s.id}
+      onOpen={(s) => go(`/suppliers/${s.id}`)}
+      canEdit={canEdit}
+      onEdited={reload}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        { name: 'Approved vendor list', state: { filters: { status: ['approved'] } } },
+        { name: 'Prospective', state: { filters: { status: ['prospective'] } } },
+        { name: 'On hold or blocked', state: { filters: { status: ['on_hold', 'blocked'] } } },
+      ]}
+      empty={t('No suppliers found.')}
+      actions={
+        canEdit && (
+          <>
+            <ImportExcel
+              title={t('Import suppliers')}
+              templateName="suppliers-template"
+              fields={SUPPLIER_IMPORT}
+              create={(r) =>
+                post('/suppliers', {
+                  name: r.name,
+                  ...(r.code && { code: r.code }),
+                  category: r.category ?? null,
+                  country: r.country ?? null,
+                  vatTrn: r.vatTrn ?? null,
+                  email: r.email ?? null,
+                  phone: r.phone ?? null,
+                  contactName: r.contactName ?? null,
+                  contactEmail: r.contactEmail ?? null,
+                  ...(r.currency && { currency: r.currency.toUpperCase() }),
+                  paymentTerms: r.paymentTerms ?? null,
+                  ...(r.leadTimeDays && { leadTimeDays: Math.round(Number(r.leadTimeDays)) }),
+                })
+              }
+              onDone={reload}
+            />
+            <button className="primary" onClick={() => setAdding(true)}>
+              <Icon name="plus" size={16} /> {t('New supplier')}
+            </button>
+          </>
+        )
+      }
+      intro={
+        <>
+          <p className="muted small">
+            {t(
+              'Only suppliers with status “approved” (the approved vendor list) can receive a purchase order. Imported suppliers start as prospective until approved.',
+            )}
+          </p>
+          {adding && <SupplierForm onCancel={() => setAdding(false)} />}
+        </>
+      }
+    />
   );
 }
+
+const SUPPLIER_IMPORT: ImportField[] = [
+  {
+    key: 'name',
+    label: 'Name',
+    required: true,
+    aliases: ['Supplier', 'Supplier name'],
+    example: 'Gulf Components FZE',
+  },
+  { key: 'code', label: 'Code', example: 'GULFCOMP' },
+  { key: 'category', label: 'Category', example: 'Electronics' },
+  { key: 'country', label: 'Country', example: 'United Arab Emirates' },
+  { key: 'currency', label: 'Currency', example: 'AED' },
+  { key: 'vatTrn', label: 'VAT TRN', aliases: ['TRN'], example: '100000000000003' },
+  { key: 'email', label: 'Email', example: 'sales@example.ae' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'contactName', label: 'Contact name' },
+  { key: 'contactEmail', label: 'Contact email' },
+  { key: 'paymentTerms', label: 'Payment terms', example: '30 days' },
+  { key: 'leadTimeDays', label: 'Lead time (days)', kind: 'number', example: '21' },
+];
 
 function SupplierForm({ supplier, onCancel }: { supplier?: Supplier; onCancel: () => void }) {
   const s = supplier;
@@ -796,6 +867,7 @@ export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) 
         )}
         <ErrorText error={action.error} />
       </Card>
+      <RecordTimeline entityType="supplier" entityId={id} />
       <LegacyHistory supplierId={id} title="History before the ERP" />
     </section>
   );
@@ -1831,85 +1903,108 @@ interface PoRow {
 }
 
 export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
-  const qs = new URLSearchParams({ ...(status && { status }), ...(search && { search }) });
-  const { data, error } = useApi<PoRow[]>(`/purchase-orders?${qs}`);
+  const { data, error } = useApi<PoRow[]>('/purchase-orders');
+  const today = new Date().toISOString().slice(0, 10);
+  const late = (o: PoRow) =>
+    !!o.expected_delivery &&
+    o.expected_delivery < today &&
+    ['approved', 'issued', 'partially_received'].includes(o.status);
+  const columns: Column<PoRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (o) => o.number,
+      render: (o) => (
+        <strong>
+          {o.number}
+          {o.revision > 0 && ` Rev ${o.revision}`}
+        </strong>
+      ),
+    },
+    { key: 'supplier', label: t('Supplier'), value: (o) => o.supplier_name, facet: true },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (o) => o.order_date,
+      kind: 'date',
+      render: (o) => date(o.order_date),
+    },
+    {
+      key: 'delivery',
+      label: t('Delivery'),
+      value: (o) => o.expected_delivery,
+      kind: 'date',
+      render: (o) => (
+        <span className={late(o) ? 'bad-text' : ''}>
+          {date(o.expected_delivery)}
+          {late(o) && ` · ${t('late')}`}
+        </span>
+      ),
+    },
+    {
+      key: 'late',
+      label: t('Delivery status'),
+      value: (o) => (late(o) ? t('Late') : t('On time')),
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (o) => o.status,
+      kind: 'status',
+      facet: true,
+      render: (o) => <Status value={o.status} />,
+    },
+    { key: 'currency', label: t('Currency'), value: (o) => o.currency, facet: true, hidden: true },
+    {
+      key: 'total',
+      label: t('Total incl. VAT'),
+      value: (o) => o.total,
+      kind: 'money',
+      render: (o) => money(o.total, o.currency),
+    },
+    {
+      key: 'base',
+      label: t('AED excl. VAT'),
+      value: (o) => o.total_base,
+      kind: 'money',
+      total: true,
+      render: (o) => <span className="muted">{money(o.total_base)}</span>,
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Purchase orders</h2>
-        <input placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>
-          {[
-            'draft',
-            'pending_approval',
-            'approved',
-            'issued',
-            'partially_received',
-            'received',
-            'closed',
-            'rejected',
-            'cancelled',
-          ].map((s) => (
-            <option key={s} value={s}>
-              {s.replace('_', ' ')}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canCreate && (
-          <button className="primary" onClick={() => setAdding(true)}>
-            New purchase order
-          </button>
-        )}
-      </div>
-      {adding && <NewPurchaseOrder onCancel={() => setAdding(false)} />}
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Supplier</th>
-            <th>Date</th>
-            <th>Delivery</th>
-            <th>Status</th>
-            <th className="num">Total incl. VAT</th>
-            <th className="num">AED excl. VAT</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((o) => (
-            <tr key={o.id} className="click" onClick={() => go(`/purchase-orders/${o.id}`)}>
-              <td>
-                <strong>
-                  {o.number}
-                  {o.revision > 0 && ` Rev ${o.revision}`}
-                </strong>
-              </td>
-              <td>{o.supplier_name}</td>
-              <td>{date(o.order_date)}</td>
-              <td>{date(o.expected_delivery)}</td>
-              <td>
-                <Status value={o.status} />
-              </td>
-              <td className="num">{money(o.total, o.currency)}</td>
-              <td className="num muted">{money(o.total_base)}</td>
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={7} className="muted">
-                No purchase orders yet.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-      <LegacyHistory type="supplier_po" title="Purchase orders before the ERP" search={search} />
-    </section>
+    <>
+      <DataTable
+        listKey="purchase-orders"
+        title={t('Purchase orders')}
+        rows={data}
+        error={error}
+        columns={columns}
+        rowKey={(o) => o.id}
+        onOpen={(o) => go(`/purchase-orders/${o.id}`)}
+        userId={currentUserId() ?? undefined}
+        presets={[
+          { name: 'Awaiting approval', state: { filters: { status: ['pending_approval'] } } },
+          {
+            name: 'Open',
+            state: { filters: { status: ['approved', 'issued', 'partially_received'] } },
+          },
+          { name: 'Late deliveries', state: { filters: { late: [t('Late')] } } },
+        ]}
+        empty={t('No purchase orders yet.')}
+        actions={
+          canCreate && (
+            <button className="primary" onClick={() => setAdding(true)}>
+              <Icon name="plus" size={16} /> {t('New purchase order')}
+            </button>
+          )
+        }
+        intro={adding && <NewPurchaseOrder onCancel={() => setAdding(false)} />}
+      />
+      <LegacyHistory type="supplier_po" title="Purchase orders before the ERP" />
+    </>
   );
 }
 
@@ -2349,6 +2444,7 @@ export function PurchaseOrderPage({
           </ul>
         </Card>
       )}
+      <RecordTimeline entityType="purchase_order" entityId={id} />
     </section>
   );
 }

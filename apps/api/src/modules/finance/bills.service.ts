@@ -259,7 +259,10 @@ export class BillsService {
     if (input.projectId) await this.projects.assertOpenProject(trx, companyId, input.projectId);
     const currency = input.currency ?? supplier.currency;
     const fx =
-      input.fxRate ?? (await fxToBase(this.salesSettings, trx, companyId, currency)).toString();
+      input.fxRate ??
+      (
+        await fxToBase(this.salesSettings, trx, companyId, currency, input.billDate ?? undefined)
+      ).toString();
     const number = await this.sequences.next(trx, companyId, 'vendor_bill');
     const row = await trx
       .insertInto('vendor_bills')

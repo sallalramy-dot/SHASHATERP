@@ -1,5 +1,8 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
+import { RecordFiles } from './Presales';
+import { RecordWorkbooks } from './Workbook';
 import {
   ApprovalCard,
   type ApprovalSummary,
@@ -426,6 +429,8 @@ export function ProjectPage({
         approval={p.approval}
         note="The budget becomes the project's cost baseline once approved."
       />
+      <RecordFiles entityType="project" entityId={p.id} />
+      <RecordWorkbooks entityType="project" entityId={p.id} canCreate={canManage} />
       <div className="toolbar">
         <button className={tab === 'plan' ? 'primary' : ''} onClick={() => setTab('plan')}>
           WBS and milestones
@@ -455,6 +460,7 @@ export function ProjectPage({
       )}
       {tab === 'costs' && costs.data && <CostsCard c={costs.data} />}
       {tab === 'ledger' && <ProjectLedger id={id} />}
+      <RecordTimeline entityType="project" entityId={id} />
       <LegacyHistory search={p.code} title="Project documents before the ERP" />
     </section>
   );
