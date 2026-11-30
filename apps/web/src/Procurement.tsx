@@ -22,6 +22,7 @@ import {
   useProducts,
   useWarehouses,
 } from './ui';
+import { LegacyHistory } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -795,6 +796,7 @@ export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) 
         )}
         <ErrorText error={action.error} />
       </Card>
+      <LegacyHistory supplierId={id} title="History before the ERP" />
     </section>
   );
 }
@@ -1906,6 +1908,7 @@ export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
           )}
         </tbody>
       </table>
+      <LegacyHistory type="supplier_po" title="Purchase orders before the ERP" search={search} />
     </section>
   );
 }

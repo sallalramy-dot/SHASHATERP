@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from './api';
 import { Card, date, ErrorText, Field, go, Link, money, Status, useAction, useApi } from './ui';
+import { LegacyHistory } from './Legacy';
 
 interface Address {
   line1?: string;
@@ -392,6 +393,7 @@ export function CustomerPage({
         </Card>
       )}
       <Activities customerId={id} activities={c.activities} canEdit={canEdit} onChange={reload} />
+      <LegacyHistory customerId={id} title="History before the ERP" />
     </section>
   );
 }

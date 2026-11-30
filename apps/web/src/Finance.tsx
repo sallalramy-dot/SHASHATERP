@@ -19,6 +19,7 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { LegacyHistory } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Shared lookups
@@ -509,6 +510,7 @@ export function InvoiceList({ canManage }: { canManage: boolean }) {
           )}
         </tbody>
       </table>
+      <LegacyHistory type="customer_invoice" title="Invoices before the ERP" search={search} />
     </section>
   );
 }

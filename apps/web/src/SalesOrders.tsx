@@ -15,6 +15,7 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { LegacyHistory } from './Legacy';
 
 interface OrderRow {
   id: string;
@@ -135,6 +136,7 @@ export function SalesOrderList() {
           )}
         </tbody>
       </table>
+      <LegacyHistory type="customer_po" title="Customer POs before the ERP" />
     </section>
   );
 }

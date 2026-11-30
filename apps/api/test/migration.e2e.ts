@@ -215,6 +215,14 @@ describe('data migration (e2e)', () => {
       'SHA-QT-25-901',
     ]);
     expect(quotes.body[0].project_ref).toBe('SHA-QT-25-901');
+    // The main screens show legacy documents to whoever may read that kind of document.
+    const sales = await as(t, SALES);
+    const seen = await sales.get('/migration/history').expect(200);
+    expect(seen.body.map((d: { document_type: string }) => d.document_type)).toEqual(['quotation']);
+    await sales.get('/migration/history?type=customer_invoice').expect(403);
+    const mine = await admin.get('/migration/history?search=SHA-25-901').expect(200);
+    // A live project's code (SHA-25-901) finds the invoice that printed it.
+    expect(mine.body.map((d: { number: string }) => d.number)).toEqual(['SHA-INV-25-901']);
     await admin.post(`/migration/batches/${batchId}/discard`).expect(409);
     const loaded = byRef.get('SHA-INV-25-901')!.id;
     await (

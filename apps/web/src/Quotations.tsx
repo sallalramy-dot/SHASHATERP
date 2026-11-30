@@ -18,6 +18,7 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { LegacyHistory } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types (as returned by the API; cost fields are absent without permission)
@@ -234,6 +235,7 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
           )}
         </tbody>
       </table>
+      <LegacyHistory type="quotation" title="Quotations before the ERP" search={search} />
     </section>
   );
 }

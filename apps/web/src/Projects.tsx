@@ -18,6 +18,7 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { LegacyHistory } from './Legacy';
 
 interface ProjectRow {
   id: string;
@@ -454,6 +455,7 @@ export function ProjectPage({
       )}
       {tab === 'costs' && costs.data && <CostsCard c={costs.data} />}
       {tab === 'ledger' && <ProjectLedger id={id} />}
+      <LegacyHistory search={p.code} title="Project documents before the ERP" />
     </section>
   );
 }

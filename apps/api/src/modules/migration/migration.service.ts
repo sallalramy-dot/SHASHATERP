@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   BadRequestException,
   ConflictException,
   Inject,
@@ -45,6 +46,14 @@ const DOCUMENT_TYPES: LegacyDocumentType[] = [
   'customer_invoice',
   'supplier_po',
 ];
+// Who sees legacy documents in the main screens: the readers of that kind of document.
+const HISTORY_READ: Record<LegacyDocumentType, string> = {
+  quotation: 'sales.quotations.read',
+  customer_po: 'sales.orders.read',
+  customer_invoice: 'finance.read',
+  supplier_po: 'procurement.orders.read',
+};
+
 const TRN = /^[0-9]{15}$/;
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -513,9 +522,29 @@ export class MigrationService {
   // Legacy archive
   // -------------------------------------------------------------------------
 
+  /** Legacy documents limited to the types the user may read in the ERP. */
+  async history(
+    ctx: RequestContext,
+    f: { type?: string; search?: string; customerId?: string; supplierId?: string },
+  ) {
+    const perms = ctx.permissions ?? new Set<string>();
+    const allowed = (Object.keys(HISTORY_READ) as LegacyDocumentType[]).filter(
+      (t) => perms.has('migration.read') || perms.has(HISTORY_READ[t]),
+    );
+    const types = f.type ? allowed.filter((t) => t === f.type) : allowed;
+    if (!types.length) throw new ForbiddenException('You may not view these documents');
+    return this.listLegacy(ctx.companyId!, { ...f, type: undefined, types });
+  }
+
   listLegacy(
     companyId: string,
-    f: { type?: string; search?: string; customerId?: string; supplierId?: string },
+    f: {
+      type?: string;
+      types?: LegacyDocumentType[];
+      search?: string;
+      customerId?: string;
+      supplierId?: string;
+    },
   ) {
     let q = this.db
       .selectFrom('legacy_documents as l')
@@ -541,6 +570,7 @@ export class MigrationService {
       .orderBy('l.number', 'desc')
       .limit(500);
     if (f.type) q = q.where('l.document_type', '=', f.type as LegacyDocumentType);
+    if (f.types) q = q.where('l.document_type', 'in', f.types);
     if (f.customerId) q = q.where('l.customer_id', '=', f.customerId);
     if (f.supplierId) q = q.where('l.supplier_id', '=', f.supplierId);
     if (f.search) {
@@ -552,6 +582,7 @@ export class MigrationService {
           eb('l.project_ref', 'ilike', like),
           eb(sql<string>`l.data->>'quotation'`, 'ilike', like),
           eb(sql<string>`l.data->>'linked_project'`, 'ilike', like),
+          eb(sql<string>`l.data->>'project_id'`, 'ilike', like),
         ]),
       );
     }

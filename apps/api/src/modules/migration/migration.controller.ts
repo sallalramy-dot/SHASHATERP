@@ -98,6 +98,22 @@ export class MigrationController {
     return this.migration.review(ctx, id, b);
   }
 
+  /**
+   * Legacy documents for the main screens (quotations, sales orders, invoices,
+   * purchase orders, customer/supplier/project pages). Each document type is
+   * shown to whoever may read that kind of document in the ERP.
+   */
+  @Get('history')
+  history(
+    @Ctx() ctx: RequestContext,
+    @Query('type') type?: string,
+    @Query('search') search?: string,
+    @Query('customerId') customerId?: string,
+    @Query('supplierId') supplierId?: string,
+  ) {
+    return this.migration.history(ctx, { type, search, customerId, supplierId });
+  }
+
   @Get('legacy-documents')
   @RequirePermissions('migration.read')
   legacy(
