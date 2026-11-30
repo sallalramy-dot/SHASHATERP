@@ -126,6 +126,10 @@ export const PERMISSIONS = {
   'governance.read': 'Segregation-of-duties report, control report, access reviews and job runs',
   'governance.manage': 'Edit segregation-of-duties rules, start access reviews, run data retention',
   'governance.sod.override': 'Grant a role despite a blocking conflict, recording an exception',
+
+  // Platform (integrations, MES and future assistants)
+  'platform.integrations.read':
+    'Read the API catalogue and the business event feed, for integrations and MES links',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;

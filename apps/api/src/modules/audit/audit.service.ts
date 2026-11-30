@@ -40,6 +40,7 @@ export class AuditService {
       .insertInto('audit_log')
       .values({
         actor_id: ctx?.user?.id ?? null,
+        actor_type: ctx?.user ? (ctx.actorType ?? 'user') : 'system',
         company_id: entry.companyId !== undefined ? entry.companyId : (ctx?.companyId ?? null),
         action: entry.action,
         entity_type: entry.entityType,
@@ -61,6 +62,7 @@ export class AuditService {
         'audit_log.id',
         'audit_log.occurred_at',
         'audit_log.actor_id',
+        'audit_log.actor_type',
         'users.display_name as actor_name',
         'audit_log.company_id',
         'audit_log.action',

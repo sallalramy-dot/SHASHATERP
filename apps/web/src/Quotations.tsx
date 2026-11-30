@@ -3,6 +3,7 @@ import { api } from './api';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
+  ApprovalCard,
   Card,
   date,
   ErrorText,
@@ -695,29 +696,13 @@ export function QuotationPage({
         />
       )}
 
-      {q.approval && (
-        <Card title="Approval">
-          <ol className="steps">
-            {q.approval.steps.map((s, i) => (
-              <li key={i} className={`step-${s.status}`}>
-                <strong>{s.name}</strong> <Status value={s.status} />
-                <span className="muted">
-                  {' '}
-                  {s.acted_by_name
-                    ? `${s.acted_by_name}, ${date(s.acted_at)}`
-                    : (s.approver_user_name ?? s.approver_role_name ?? '')}
-                </span>
-                {s.comment && <div className="comment">“{s.comment}”</div>}
-              </li>
-            ))}
-          </ol>
-          {q.approval_amount && (
-            <p className="muted">
-              Approval amount (highest option before VAT): {money(q.approval_amount, q.currency)}
-            </p>
-          )}
-        </Card>
-      )}
+      <ApprovalCard
+        approval={q.approval}
+        note={
+          q.approval_amount &&
+          `Approval amount (highest option before VAT): ${money(q.approval_amount, q.currency)}`
+        }
+      />
 
       <Card title="Customer and terms">
         <div className="grid">

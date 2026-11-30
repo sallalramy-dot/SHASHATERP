@@ -111,3 +111,13 @@ Modelled on the QT-571 costing sheet. Where the sheet and the scope of work diff
 | 78  | Overdue approvals: the approvers get one reminder at the step's deadline; after a second deadline period the step is escalated to their managers (or governance managers). Escalation informs; it does not reassign or auto-approve.                         | `jobs.service.ts`                              |
 | 79  | Access reviews are started by a governance manager (suggested quarterly); each user's line manager reviews their roles, nobody reviews their own access, and revocations apply when the review is completed.                                                 | `governance.service.ts`                        |
 | 80  | Scheduled controls are off by default (`SCHEDULER_ENABLED=false`) so a laptop pilot does not send reminders; switch them on in the server configuration for the pilot and production.                                                                        | `config.ts`                                    |
+
+## Redesign and platform (Phase 5 add-on)
+
+| #   | Assumption                                                                                                                                                                     | Where                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| 81  | The home dashboard shows a figure only when the user can open the screen it comes from. Revenue is invoiced revenue excluding VAT in the base currency, credit notes deducted. | `home.service.ts`, `reporting.*` views |
+| 82  | Opportunity values are treated as base currency in the pipeline (the CRM has no FX yet), so the pipeline is indicative.                                                        | `0006_platform.sql`                    |
+| 83  | Arabic covers the menus, home page, command bar and approval trail first; other screens show English until their wording is added to `i18n.ts`. Numbers stay in Latin digits.  | `apps/web/src/i18n.ts`                 |
+| 84  | Theme (light or dark), language and the collapsed menu are remembered per browser, not per user.                                                                               | `apps/web/src/i18n.ts`                 |
+| 85  | The event dispatcher is off by default (`EVENT_DISPATCH_ENABLED=false`); the pull feed works either way. No AI service is called anywhere.                                     | `config.ts`, `docs/ai-readiness.md`    |

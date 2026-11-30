@@ -130,6 +130,16 @@ No Docker? Use your own PostgreSQL 16: create the databases `shashat_erp` and
 Data lives in the Docker volume `pgdata` and in `apps/api/storage/`. To start
 from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm setup:local` again.
 
+## Look and feel
+
+- **Home**: each person lands on a dashboard of the figures their role may see (revenue, pipeline, backlog, receivables, purchasing, stock, service, maintenance), the approvals waiting for them and the controls needing attention. Switch between Executive, Operations, Finance and Sales views.
+- **Navigation**: one sidebar entry per module; the pages of a module are tabs along the top. Collapse the sidebar to icons with the button at its foot. On a phone it opens from the menu button.
+- **Ctrl K**: search customers, quotations, orders, suppliers, products, projects, invoices and employees you have access to, or jump to any page.
+- **Dark theme and Arabic**: the moon and عربي buttons in the top bar. Arabic mirrors the layout right to left; see assumption 83 for what is translated so far.
+- **Approval trail**: documents under approval show each step, who acted and the controls that apply.
+
+AI is not part of this build. The foundations for adding it later safely are described in [docs/ai-readiness.md](docs/ai-readiness.md).
+
 ## Quotation flow
 
 1. Create the customer and an opportunity (**Pipeline**), then **New quotation**

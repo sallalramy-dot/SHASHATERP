@@ -10,6 +10,6 @@ import { JobsService } from './jobs.service';
   imports: [HrModule, MaintenanceModule, ServiceModule],
   controllers: [GovernanceController],
   providers: [GovernanceService, JobsService],
-  exports: [JobsService],
+  exports: [JobsService, GovernanceService],
 })
 export class GovernanceModule {}

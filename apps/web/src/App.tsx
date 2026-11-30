@@ -6,6 +6,10 @@ import {
   signOutOfMicrosoft,
   type SignInConfig,
 } from './auth';
+import { CommandBar } from './CommandBar';
+import { Home } from './Home';
+import { Icon, type IconName } from './icons';
+import { applyPrefs, currentLang, initialTheme, t, type Lang, type Theme } from './i18n';
 import { CompanySettings, SalesSettingsPage, Users } from './Admin';
 import { CustomerList, CustomerPage } from './Customers';
 import { Inbox } from './Inbox';
@@ -99,6 +103,14 @@ interface NavItem {
   label: string;
   show: boolean;
 }
+interface Module {
+  key: string;
+  zone: 'work' | 'modules' | 'control';
+  label: string;
+  icon: IconName;
+  badge?: number;
+  items: NavItem[];
+}
 
 /** The current hash route, e.g. "#/quotations/123" → ["quotations", "123"]. */
 function useRoute() {
@@ -120,6 +132,34 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const route = useRoute();
+  const [{ lang, theme }, setPrefsState] = useState(() => {
+    const p = { lang: currentLang(), theme: initialTheme() };
+    applyPrefs(p);
+    return p;
+  });
+  const setPrefs = (p: { lang: Lang; theme: Theme }) => {
+    applyPrefs(p);
+    setPrefsState(p);
+  };
+  const [rail, setRailState] = useState(() => localStorage.getItem('erp.rail') === '1');
+  const setRail = (v: boolean) => {
+    localStorage.setItem('erp.rail', v ? '1' : '0');
+    setRailState(v);
+  };
+  const [navOpen, setNavOpen] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [inboxCount, setInboxCount] = useState(0);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => setNavOpen(false), [route]);
 
   const load = useCallback(async () => {
     if (!(await hasToken())) return;
@@ -144,21 +184,55 @@ export function App() {
     );
   }, [load]);
 
-  if (!signIn) return <p className="signin">{error ?? 'Loading…'}</p>;
+  const canAct = !!me?.companies
+    .find((c) => c.id === currentCompany())
+    ?.permissions.includes('approvals.requests.act');
+  useEffect(() => {
+    if (!canAct) return setInboxCount(0);
+    api<unknown[]>('/approvals/inbox').then(
+      (r) => setInboxCount(r.length),
+      () => setInboxCount(0),
+    );
+  }, [canAct, route]);
+
+  if (!signIn)
+    return (
+      <div className="signin-page">
+        <p className="signin">{error ?? 'Loading…'}</p>
+      </div>
+    );
   if (!me) return <SignIn config={signIn} onSignedIn={load} error={error} />;
 
   const company = me.companies.find((c) => c.id === currentCompany()) ?? me.companies[0];
   const can = (p: string) => !!company?.permissions.includes(p);
-  const groups: { label: string; items: NavItem[] }[] = [
+  const modules: Module[] = [
     {
-      label: 'Work',
-      items: [
-        { path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') },
-        { path: 'my-hr', label: 'My HR', show: can('hr.self') },
-      ],
+      key: 'home',
+      zone: 'work',
+      label: 'Home',
+      icon: 'home',
+      items: [{ path: 'home', label: 'Home', show: true }],
     },
     {
-      label: 'Sales',
+      key: 'inbox',
+      zone: 'work',
+      label: 'My approvals',
+      icon: 'approvals',
+      badge: inboxCount,
+      items: [{ path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') }],
+    },
+    {
+      key: 'my-hr',
+      zone: 'work',
+      label: 'My HR',
+      icon: 'me',
+      items: [{ path: 'my-hr', label: 'My HR', show: can('hr.self') }],
+    },
+    {
+      key: 'sales',
+      zone: 'modules',
+      label: 'Sales & CRM',
+      icon: 'sales',
       items: [
         { path: 'pipeline', label: 'Pipeline', show: can('crm.opportunities.read') },
         { path: 'customers', label: 'Customers', show: can('crm.customers.read') },
@@ -167,13 +241,19 @@ export function App() {
       ],
     },
     {
+      key: 'engineering',
+      zone: 'modules',
       label: 'Engineering',
+      icon: 'engineering',
       items: [
         { path: 'products', label: 'Products & BoMs', show: can('engineering.products.read') },
       ],
     },
     {
+      key: 'purchasing',
+      zone: 'modules',
       label: 'Purchasing',
+      icon: 'purchasing',
       items: [
         {
           path: 'purchase-requisitions',
@@ -186,7 +266,10 @@ export function App() {
       ],
     },
     {
+      key: 'stores',
+      zone: 'modules',
       label: 'Stores',
+      icon: 'stores',
       items: [
         { path: 'stock', label: 'Stock', show: can('inventory.stock.read') },
         { path: 'goods-receipts', label: 'Receiving', show: can('inventory.stock.read') },
@@ -197,37 +280,17 @@ export function App() {
       ],
     },
     {
-      label: 'Service',
-      items: [
-        { path: 'service-tickets', label: 'Tickets', show: can('service.read') },
-        { path: 'installed-base', label: 'Installed base', show: can('service.read') },
-        { path: 'rmas', label: 'Returns (RMA)', show: can('service.read') },
-        { path: 'sla-report', label: 'SLA performance', show: can('service.read') },
-      ],
-    },
-    {
-      label: 'Maintenance',
-      items: [
-        { path: 'equipment', label: 'Equipment', show: can('maintenance.request') },
-        { path: 'work-orders', label: 'Work orders', show: can('maintenance.read') },
-        { path: 'reliability', label: 'Reliability', show: can('maintenance.read') },
-      ],
-    },
-    {
-      label: 'People',
-      items: [
-        { path: 'employees', label: 'Employees', show: can('hr.employees.read') },
-        { path: 'leave-desk', label: 'Leave & attendance', show: can('hr.leave.manage') },
-        { path: 'payroll', label: 'Payroll', show: can('hr.salary.read') },
-        { path: 'hr-settings', label: 'HR rules', show: can('hr.employees.read') },
-      ],
-    },
-    {
+      key: 'projects',
+      zone: 'modules',
       label: 'Projects',
+      icon: 'projects',
       items: [{ path: 'projects', label: 'Projects', show: can('projects.read') }],
     },
     {
+      key: 'finance',
+      zone: 'modules',
       label: 'Finance',
+      icon: 'finance',
       items: [
         { path: 'finance', label: 'Overview', show: can('finance.read') },
         { path: 'invoices', label: 'Customer invoices', show: can('finance.read') },
@@ -242,16 +305,45 @@ export function App() {
       ],
     },
     {
-      label: 'Admin',
+      key: 'people',
+      zone: 'modules',
+      label: 'People',
+      icon: 'people',
       items: [
-        { path: 'users', label: 'Users', show: can('iam.users.read') },
-        { path: 'company', label: 'Company', show: can('org.companies.read') },
-        { path: 'sales-settings', label: 'Quotation defaults', show: can('sales.settings.manage') },
-        { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
+        { path: 'employees', label: 'Employees', show: can('hr.employees.read') },
+        { path: 'leave-desk', label: 'Leave & attendance', show: can('hr.leave.manage') },
+        { path: 'payroll', label: 'Payroll', show: can('hr.salary.read') },
+        { path: 'hr-settings', label: 'HR rules', show: can('hr.employees.read') },
       ],
     },
     {
+      key: 'service',
+      zone: 'modules',
+      label: 'Service',
+      icon: 'service',
+      items: [
+        { path: 'service-tickets', label: 'Tickets', show: can('service.read') },
+        { path: 'installed-base', label: 'Installed base', show: can('service.read') },
+        { path: 'rmas', label: 'Returns (RMA)', show: can('service.read') },
+        { path: 'sla-report', label: 'SLA performance', show: can('service.read') },
+      ],
+    },
+    {
+      key: 'maintenance',
+      zone: 'modules',
+      label: 'Maintenance',
+      icon: 'maintenance',
+      items: [
+        { path: 'equipment', label: 'Equipment', show: can('maintenance.request') },
+        { path: 'work-orders', label: 'Work orders', show: can('maintenance.read') },
+        { path: 'reliability', label: 'Reliability', show: can('maintenance.read') },
+      ],
+    },
+    {
+      key: 'governance',
+      zone: 'control',
       label: 'Governance',
+      icon: 'governance',
       items: [
         { path: 'governance', label: 'Control report', show: can('governance.read') },
         { path: 'sod', label: 'Segregation of duties', show: can('governance.read') },
@@ -259,13 +351,24 @@ export function App() {
         { path: 'jobs', label: 'Scheduled controls', show: can('governance.read') },
       ],
     },
+    {
+      key: 'admin',
+      zone: 'control',
+      label: 'Administration',
+      icon: 'admin',
+      items: [
+        { path: 'users', label: 'Users', show: can('iam.users.read') },
+        { path: 'company', label: 'Company', show: can('org.companies.read') },
+        { path: 'sales-settings', label: 'Quotation defaults', show: can('sales.settings.manage') },
+        { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
+      ],
+    },
   ];
-  const visible = groups
-    .map((g) => ({ ...g, items: g.items.filter((i) => i.show) }))
-    .filter((g) => g.items.length);
-  const first = visible[0]?.items[0]?.path;
-  const [page = first, id] = route;
-  const allowed = visible.flatMap((g) => g.items.map((i) => i.path));
+  const visible = modules
+    .map((m) => ({ ...m, items: m.items.filter((i) => i.show) }))
+    .filter((m) => m.items.length);
+  const [page = 'home', id] = route;
+  const allowed = visible.flatMap((m) => m.items.map((i) => i.path));
   const section =
     (
       {
@@ -275,9 +378,16 @@ export function App() {
         'hr-claims': 'my-hr',
       } as Record<string, string>
     )[page ?? ''] ?? page;
+  const current = visible.find((m) => m.items.some((i) => i.path === section));
+  const commands = visible.flatMap((m) =>
+    m.items.map((i) => ({
+      path: i.path,
+      label: t(i.label),
+      where: m.items.length > 1 || i.label !== m.label ? t(m.label) : '',
+    })),
+  );
 
   const screen = () => {
-    if (!page) return <p>Welcome. You have no modules yet; ask an administrator for a role.</p>;
     // Reviewers reach an access review from their notification without governance access.
     if (page === 'governance' && id === 'access-reviews' && route[2] && can('hr.self'))
       return (
@@ -288,9 +398,11 @@ export function App() {
           canComplete={can('governance.manage') && can('iam.roles.manage')}
         />
       );
-    if (!allowed.includes(section))
-      return <p className="error">You do not have access to this page.</p>;
+    if (section !== 'home' && !allowed.includes(section))
+      return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
+      case 'home':
+        return <Home can={can} companyName={company?.legal_name ?? ''} />;
       case 'inbox':
         return <Inbox />;
       case 'policies':
@@ -567,54 +679,164 @@ export function App() {
       case 'jobs':
         return <JobsPage canManage={can('governance.manage')} />;
       default:
-        return <p className="error">Page not found.</p>;
+        return <p className="error">{t('Page not found.')}</p>;
     }
   };
 
+  const initials = me.user.displayName
+    .split(/\s+/)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+  const navLink = (m: (typeof visible)[number]) => (
+    <a
+      key={m.key}
+      href={`#/${m.items[0]!.path}`}
+      className={current?.key === m.key ? 'active' : ''}
+      aria-current={current?.key === m.key ? 'page' : undefined}
+      title={rail ? t(m.label) : undefined}
+      onClick={() => setNavOpen(false)}
+    >
+      <Icon name={m.icon} className={m.icon === 'sales' ? 'flip' : undefined} />
+      <span className="nav-label">{t(m.label)}</span>
+      {!!m.badge && <span className="badge">{m.badge}</span>}
+    </a>
+  );
+  const zone = (z: Module['zone']) => visible.filter((m) => m.zone === z);
+
   return (
-    <div className="shell">
-      <header>
-        <strong>SHASHAT ERP</strong>
-        <select
-          value={company?.id}
-          onChange={(e) => {
-            setCompany(e.target.value);
-            void load();
-          }}
-        >
-          {me.companies.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.code}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        <span>{me.user.displayName}</span>
+    <div className={`shell${rail ? ' rail' : ''}${navOpen ? ' open' : ''}`}>
+      <aside className="sidenav">
+        <a className="brandmark" href="#/home" aria-label={`SHASHAT ${t('Home')}`}>
+          <img
+            className="wordmark"
+            src="/brand/shashat-logo-white.png"
+            alt="SHASHAT, Illuminating the future"
+            width="190"
+            height="50"
+          />
+          <img
+            className="mark"
+            src="/brand/shashat-mark-white.png"
+            alt="SHASHAT"
+            width="40"
+            height="40"
+          />
+          <span className="product">{t('Enterprise platform')}</span>
+        </a>
+        {me.companies.length > 1 && (
+          <label className="company">
+            {t('Company')}
+            <select
+              value={company?.id}
+              onChange={(e) => {
+                setCompany(e.target.value);
+                void load();
+              }}
+            >
+              {me.companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.code} · {c.legal_name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <nav aria-label={t('Modules')}>
+          {zone('work').map(navLink)}
+          {zone('modules').length > 0 &&
+            (rail ? <div className="divider" /> : <div className="group">{t('Modules')}</div>)}
+          {zone('modules').map(navLink)}
+          {zone('control').length > 0 &&
+            (rail ? <div className="divider" /> : <div className="group">{t('Control')}</div>)}
+          {zone('control').map(navLink)}
+        </nav>
         <button
-          onClick={() => {
-            setDevToken(null);
-            setMe(null);
-            if (signIn.mode === 'entra') void signOutOfMicrosoft();
-          }}
+          type="button"
+          className="collapse"
+          onClick={() => setRail(!rail)}
+          aria-label={rail ? t('Expand menu') : t('Collapse menu')}
         >
-          Sign out
+          <Icon name={rail ? 'expand' : 'collapse'} className="flip" />
+          <span className="nav-label">{t('Collapse menu')}</span>
         </button>
-      </header>
-      <div className="layout">
-        <nav className="sidebar">
-          {visible.map((g) => (
-            <div key={g.label}>
-              <h4>{g.label}</h4>
-              {g.items.map((i) => (
-                <a key={i.path} href={`#/${i.path}`} className={section === i.path ? 'active' : ''}>
-                  {i.label}
+      </aside>
+      <div className="scrim" onClick={() => setNavOpen(false)} />
+      <div className="workspace">
+        <header className="topbar">
+          <button
+            type="button"
+            className="icon ghost menu"
+            aria-label={t('Open menu')}
+            onClick={() => setNavOpen(true)}
+          >
+            <Icon name="menu" />
+          </button>
+          <button type="button" className="searchbox" onClick={() => setPalette(true)}>
+            <Icon name="search" />
+            <span>{t('Search customers, quotes, orders, or jump to a page')}</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <span className="grow" />
+          <button
+            type="button"
+            className="icon"
+            aria-label={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+            title={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+            onClick={() => setPrefs({ lang, theme: theme === 'dark' ? 'light' : 'dark' })}
+          >
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+          </button>
+          <button
+            type="button"
+            lang={lang === 'ar' ? 'en' : 'ar'}
+            onClick={() => setPrefs({ theme, lang: lang === 'ar' ? 'en' : 'ar' })}
+          >
+            {lang === 'ar' ? 'English' : 'عربي'}
+          </button>
+          <div className="me">
+            <span className="avatar" aria-hidden="true">
+              {initials}
+            </span>
+            <span className="who">
+              <b>{me.user.displayName}</b>
+              <small>{company?.code}</small>
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon ghost"
+            aria-label={t('Sign out')}
+            title={t('Sign out')}
+            onClick={() => {
+              setDevToken(null);
+              setMe(null);
+              if (signIn.mode === 'entra') void signOutOfMicrosoft();
+            }}
+          >
+            <Icon name="logout" className="flip" />
+          </button>
+        </header>
+        {current && current.items.length > 1 && (
+          <div className="module-head">
+            <nav className="module-tabs" aria-label={t(current.label)}>
+              {current.items.map((i) => (
+                <a
+                  key={i.path}
+                  href={`#/${i.path}`}
+                  className={section === i.path ? 'active' : ''}
+                  aria-current={section === i.path ? 'page' : undefined}
+                >
+                  {t(i.label)}
                 </a>
               ))}
-            </div>
-          ))}
-        </nav>
-        <main key={company?.id}>{screen()}</main>
+            </nav>
+          </div>
+        )}
+        <main key={`${company?.id}-${lang}`}>{screen()}</main>
       </div>
+      {palette && <CommandBar commands={commands} can={can} onClose={() => setPalette(false)} />}
     </div>
   );
 }
@@ -633,35 +855,70 @@ function SignIn({
 
   if (config.mode === 'entra') {
     return (
-      <div className="signin">
-        <h1>SHASHAT ERP</h1>
-        <button onClick={() => void signInWithMicrosoft()}>Sign in with Microsoft 365</button>
-        {message && <p className="error">{message}</p>}
+      <div className="signin-page">
+        <div className="signin">
+          <Brand />
+          <h1>Sign in</h1>
+          <p>Use your SHASHAT Microsoft 365 account.</p>
+          <button className="primary" onClick={() => void signInWithMicrosoft()}>
+            Sign in with Microsoft 365
+          </button>
+          {message && <p className="error">{message}</p>}
+        </div>
       </div>
     );
   }
   return (
-    <form
-      className="signin"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        try {
-          const { accessToken } = await api<{ accessToken: string }>('/auth/dev-login', {
-            method: 'POST',
-            body: JSON.stringify({ email }),
-          });
-          setDevToken(accessToken);
-          onSignedIn();
-        } catch (err) {
-          setMessage((err as Error).message);
-        }
-      }}
-    >
-      <h1>SHASHAT ERP</h1>
-      <p>Development sign-in. Set AUTH_MODE=entra on the server to use Microsoft 365.</p>
-      <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required />
-      <button type="submit">Sign in</button>
-      {message && <p className="error">{message}</p>}
-    </form>
+    <div className="signin-page">
+      <form
+        className="signin"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            const { accessToken } = await api<{ accessToken: string }>('/auth/dev-login', {
+              method: 'POST',
+              body: JSON.stringify({ email }),
+            });
+            setDevToken(accessToken);
+            onSignedIn();
+          } catch (err) {
+            setMessage((err as Error).message);
+          }
+        }}
+      >
+        <Brand />
+        <h1>Sign in</h1>
+        <p>Development sign-in. Set AUTH_MODE=entra on the server to use Microsoft 365.</p>
+        <label className="field">
+          <span>Email</span>
+          <input value={email} onChange={(e) => setEmail(e.target.value)} type="email" required />
+        </label>
+        <button type="submit" className="primary">
+          Sign in
+        </button>
+        {message && <p className="error">{message}</p>}
+      </form>
+    </div>
+  );
+}
+
+function Brand() {
+  return (
+    <div className="brandmark">
+      <img
+        className="on-light"
+        src="/brand/shashat-logo-dark.png"
+        alt="SHASHAT, Illuminating the future"
+        width="220"
+        height="57"
+      />
+      <img
+        className="on-dark"
+        src="/brand/shashat-logo-white.png"
+        alt="SHASHAT, Illuminating the future"
+        width="220"
+        height="57"
+      />
+    </div>
   );
 }

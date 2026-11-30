@@ -18,6 +18,7 @@ WORKDIR /app
 COPY --from=build /out ./
 COPY --from=build /repo/apps/api/dist ./dist
 COPY --from=build /repo/apps/api/migrations ./migrations
+COPY --from=build /repo/apps/api/assets ./assets
 USER node
 EXPOSE 3000
 # Migrations run as a separate release step: node dist/database/migrate.cli.js

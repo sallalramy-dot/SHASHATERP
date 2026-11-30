@@ -77,6 +77,15 @@ const schema = z
       .transform((v) => v === 'true'),
     /** Minutes between scheduler passes. */
     SCHEDULER_INTERVAL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+    /**
+     * Deliver business events from the outbox to in-process subscribers
+     * (integrations, MES, alerts). The pull feed at /platform/events works
+     * either way.
+     */
+    EVENT_DISPATCH_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
     WEB_BASE_URL: z.string().url().default('http://localhost:5173'),
     CORS_ORIGINS: z.string().default('http://localhost:5173'),
   })
