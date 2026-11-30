@@ -1,0 +1,115 @@
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Kysely, sql } from 'kysely';
+import { DATABASE, Database } from '../../database/database';
+import type { DB } from '../../database/schema';
+import type { RequestContext } from '../../common/auth-context';
+import { AuditService } from '../audit/audit.service';
+
+export function yearIn(timezone: string, at = new Date()): number {
+  return Number(
+    new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric' }).format(at),
+  );
+}
+
+export function formatNumber(
+  prefix: string,
+  value: number,
+  padding: number,
+  year: number | null,
+): string {
+  const n = String(value).padStart(padding, '0');
+  return year ? `${prefix}-${year}-${n}` : `${prefix}-${n}`;
+}
+
+/**
+ * Document numbering per company and document type, e.g. QT-2026-000001.
+ * The year follows the company's time zone (Asia/Dubai by default).
+ */
+@Injectable()
+export class SequencesService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly audit: AuditService,
+  ) {}
+
+  /**
+   * Allocate the next number. Call inside the transaction that creates the
+   * document: the row lock serializes concurrent callers, and a rollback
+   * returns the number.
+   */
+  async next(
+    executor: Kysely<DB>,
+    companyId: string,
+    documentType: string,
+    at = new Date(),
+  ): Promise<string> {
+    const company = await executor
+      .selectFrom('companies')
+      .select('timezone')
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const year = yearIn(company.timezone, at);
+    const row = await executor
+      .updateTable('document_sequences')
+      .set({
+        next_value: sql`CASE WHEN reset_yearly AND current_year IS DISTINCT FROM ${year} THEN 2 ELSE next_value + 1 END`,
+        current_year: year,
+        updated_at: new Date(),
+      })
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', documentType)
+      .returning(['prefix', 'padding', 'reset_yearly', sql<string>`next_value - 1`.as('allocated')])
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException(`No numbering configured for '${documentType}'`);
+    return formatNumber(
+      row.prefix,
+      Number(row.allocated),
+      row.padding,
+      row.reset_yearly ? year : null,
+    );
+  }
+
+  list(companyId: string) {
+    return this.db
+      .selectFrom('document_sequences')
+      .selectAll()
+      .where('company_id', '=', companyId)
+      .orderBy('document_type')
+      .execute();
+  }
+
+  /** Create or change a sequence. The counter itself is never reset through the API. */
+  async upsert(
+    ctx: RequestContext,
+    input: { documentType: string; prefix: string; padding: number; resetYearly: boolean },
+  ) {
+    return this.db.transaction().execute(async (trx) => {
+      const row = await trx
+        .insertInto('document_sequences')
+        .values({
+          company_id: ctx.companyId!,
+          document_type: input.documentType,
+          prefix: input.prefix,
+          padding: input.padding,
+          reset_yearly: input.resetYearly,
+        })
+        .onConflict((oc) =>
+          oc.columns(['company_id', 'document_type']).doUpdateSet({
+            prefix: input.prefix,
+            padding: input.padding,
+            reset_yearly: input.resetYearly,
+            updated_at: new Date(),
+          }),
+        )
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'sequence.configured',
+        entityType: 'document_sequence',
+        entityId: row.id,
+        after: input,
+      });
+      return row;
+    });
+  }
+}

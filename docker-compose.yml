@@ -1,0 +1,26 @@
+# Everything SHASHAT ERP needs to run on one machine, offline.
+# Later, production moves to Azure (UAE North): Azure Database for
+# PostgreSQL, Azure Blob Storage and Microsoft 365 email, by configuration only.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shashat
+      POSTGRES_PASSWORD: shashat
+      POSTGRES_DB: shashat_erp
+    ports: ['5432:5432']
+    volumes: [pgdata:/var/lib/postgresql/data]
+  mailpit:
+    # Catches every email the ERP sends and shows it at http://localhost:8025.
+    # Nothing is delivered to real mailboxes.
+    image: axllent/mailpit
+    ports: ['1025:1025', '8025:8025']
+  azurite:
+    # Optional: only needed to test the Azure storage driver locally.
+    profiles: [azure]
+    # Azure Blob Storage emulator, used when STORAGE_DRIVER=azure locally.
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite-blob --blobHost 0.0.0.0
+    ports: ['10000:10000']
+volumes:
+  pgdata: {}

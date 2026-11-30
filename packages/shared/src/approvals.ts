@@ -1,0 +1,37 @@
+/**
+ * Document types that can go through the approval engine. Later phases add
+ * their own (e.g. 'sales_order', 'purchase_order', 'payment_voucher').
+ * The engine itself is generic: any string is accepted at the database level,
+ * this list is what the UI offers when configuring policies.
+ */
+export const APPROVABLE_DOCUMENT_TYPES = [
+  'quotation',
+  'sales_order',
+  'purchase_requisition',
+  'purchase_order',
+  'payment_voucher',
+  'journal_entry',
+  'leave_request',
+  'expense_claim',
+] as const;
+
+export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[number], string> = {
+  quotation: 'Quotation',
+  sales_order: 'Sales order',
+  purchase_requisition: 'Purchase requisition',
+  purchase_order: 'Purchase order',
+  payment_voucher: 'Payment voucher',
+  journal_entry: 'Journal entry',
+  leave_request: 'Leave request',
+  expense_claim: 'Expense claim',
+};
+
+export type ApprovalRequestStatus =
+  'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled' | 'superseded';
+
+export type ApprovalStepStatus =
+  'waiting' | 'pending' | 'approved' | 'rejected' | 'returned' | 'skipped';
+
+export type ApproverKind = 'role' | 'user' | 'line_manager';
+
+export type ApprovalAction = 'approve' | 'reject' | 'return';

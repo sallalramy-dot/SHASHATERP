@@ -1,0 +1,38 @@
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { requestIdMiddleware } from './common/request-id.middleware';
+import { ConfigModule } from './config/config.module';
+import { DatabaseModule } from './database/database.module';
+import { ApprovalsModule } from './modules/approvals/approvals.module';
+import { AuditModule } from './modules/audit/audit.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { DocumentsModule } from './modules/documents/documents.module';
+import { HealthController } from './modules/health/health.controller';
+import { IamModule } from './modules/iam/iam.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { OrganizationModule } from './modules/organization/organization.module';
+
+/**
+ * Modular monolith: each business area is a Nest module with its own
+ * controller, services and tables. Modules talk to each other through
+ * exported services, never through each other's tables, so an area can be
+ * split out later if it ever needs to be.
+ */
+@Module({
+  imports: [
+    ConfigModule,
+    DatabaseModule,
+    AuditModule,
+    IamModule,
+    AuthModule,
+    OrganizationModule,
+    NotificationsModule,
+    ApprovalsModule,
+    DocumentsModule,
+  ],
+  controllers: [HealthController],
+})
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(requestIdMiddleware).forRoutes('*');
+  }
+}

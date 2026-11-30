@@ -1,0 +1,167 @@
+:root {
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  color: #1c2430;
+  background: #f5f6f8;
+}
+body {
+  margin: 0;
+}
+header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 16px;
+  background: #13294b;
+  color: #fff;
+}
+header .grow {
+  flex: 1;
+}
+main {
+  padding: 16px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+td {
+  padding: 10px;
+  border-bottom: 1px solid #e3e6ea;
+  vertical-align: top;
+}
+td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+td.actions {
+  white-space: nowrap;
+  text-align: right;
+}
+td.actions button {
+  margin-left: 6px;
+}
+.muted {
+  color: #667085;
+  font-size: 0.9em;
+}
+.error {
+  color: #b42318;
+}
+.signin {
+  max-width: 360px;
+  margin: 15vh auto;
+  display: grid;
+  gap: 10px;
+  background: #fff;
+  padding: 24px;
+  border-radius: 8px;
+}
+input,
+select,
+button {
+  font: inherit;
+  padding: 6px 10px;
+}
+header nav {
+  display: flex;
+  gap: 4px;
+  margin-left: 12px;
+}
+header nav button {
+  background: transparent;
+  color: #cdd6e4;
+  border: 0;
+  cursor: pointer;
+}
+header nav button.active {
+  color: #fff;
+  border-bottom: 2px solid #fff;
+}
+th {
+  text-align: left;
+  padding: 8px 10px;
+  font-weight: 600;
+  font-size: 0.9em;
+  color: #475467;
+  border-bottom: 1px solid #d0d5dd;
+}
+.policies {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  gap: 16px;
+}
+.policies aside {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+.policies aside button {
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e3e6ea;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.policies aside button.active {
+  border-color: #13294b;
+  box-shadow: inset 3px 0 0 #13294b;
+}
+.policies .detail {
+  min-width: 0;
+  overflow-x: auto;
+  background: #fff;
+  padding: 16px;
+  border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.policies .detail h2 {
+  margin: 0;
+}
+.policies .detail > button,
+.editor > button {
+  justify-self: start;
+}
+.editor {
+  display: grid;
+  gap: 12px;
+}
+.editor td select,
+.editor td input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+.editor td select + select {
+  margin-top: 6px;
+}
+.editor td.actions {
+  width: 1%;
+}
+.editor label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.editor .buttons {
+  display: flex;
+  gap: 8px;
+}
+@media (max-width: 720px) {
+  .policies {
+    grid-template-columns: 1fr;
+  }
+}
+.editor td:nth-child(3) {
+  min-width: 220px;
+}
