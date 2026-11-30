@@ -88,6 +88,9 @@ export function LegacyHistory({
                   <td>
                     <strong>{d.number}</strong> <span className="tag">Legacy</span>
                     <div className="muted">{d.source_path}</div>
+                    {text(d.data.review_flags) && (
+                      <div className="flag">{text(d.data.review_flags)}</div>
+                    )}
                   </td>
                   {!type && <td>{labelOf(d.document_type)}</td>}
                   <td>{date(d.document_date)}</td>
