@@ -347,6 +347,13 @@ function RecordRow({
             <strong>{r.reference ?? '(no reference)'}</strong>
           </button>
           <div className="muted">{r.source_path}</div>
+          {typeof r.data.quotation === 'string' && (
+            <div className="muted">
+              Project: <strong>{r.data.quotation}</strong>
+              {typeof r.data.linked_project === 'string' && ` · ${r.data.linked_project}`}
+              {typeof r.data.link_basis === 'string' && ` (${r.data.link_basis})`}
+            </div>
+          )}
           {r.flags.map((f) => (
             <div key={f} className="flag">
               {f}
@@ -454,7 +461,15 @@ export function LegacyDocuments() {
             <tr key={d.id}>
               <td>
                 <strong>{d.number}</strong>
-                {d.project_ref && <div className="muted">{d.project_ref}</div>}
+                {d.project_ref && (
+                  <div className="muted">
+                    <button className="link" onClick={() => setSearch(d.project_ref!)}>
+                      {d.project_ref === d.number
+                        ? 'All project documents'
+                        : `Project ${d.project_ref}`}
+                    </button>
+                  </div>
+                )}
               </td>
               <td>{labelOf(d.document_type)}</td>
               <td>{date(d.document_date)}</td>

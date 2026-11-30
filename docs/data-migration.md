@@ -20,6 +20,16 @@ its controls.
    Old quotation templates that print the total without the word "Total" are
    read from the last bare amount line and cross-checked against the line
    prices (or against the VAT line), with a flag either way.
+   Then `tools/migration/link.py` links each customer PO, invoice and
+   supplier PO to its project, which before the ERP was the quotation
+   (`SHA-QT-YY-NNN`, project ID `SHA-YY-NNN-…`). It trusts links printed on
+   the document (the project ID on an invoice, the quote number on a PO, the
+   customer PO number on an invoice), suggests a link from the folder name,
+   customer and amount with a flag to confirm, and flags what it cannot link.
+   Supplier POs for SHASHAT's own premises, factory, stock or marketing are
+   marked internal. The reviewer can correct `quotation` on the review screen;
+   the archive stores it as the project reference, so searching a quote
+   number lists the quote with its POs and invoices.
 2. **Stage.** Upload the batch on _Administration › Data migration_
    (`POST /api/v1/migration/batches`, permission `migration.load`).
    Nothing reaches customers, suppliers or the archive yet.

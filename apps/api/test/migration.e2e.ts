@@ -50,6 +50,7 @@ describe('data migration (e2e)', () => {
           customer: 'Gulf Signs LLC',
           customer_trn: '100000000000011',
           project_id: 'SHA-25-901',
+          quotation: 'SHA-QT-25-901',
           net: '80000.00',
           vat: '4000.00',
           total: '84000.00',
@@ -207,6 +208,13 @@ describe('data migration (e2e)', () => {
     // No TRN on the quote: matched by name, ignoring the LLC suffix.
     const quotes = await admin.get('/migration/legacy-documents?type=quotation').expect(200);
     expect(quotes.body[0].customer_name).toBe('Gulf Signs LLC');
+    // The invoice is linked to its quote, so the project search finds both.
+    const project = await admin.get('/migration/legacy-documents?search=SHA-QT-25-901').expect(200);
+    expect(project.body.map((d: { number: string }) => d.number).sort()).toEqual([
+      'SHA-INV-25-901',
+      'SHA-QT-25-901',
+    ]);
+    expect(quotes.body[0].project_ref).toBe('SHA-QT-25-901');
     await admin.post(`/migration/batches/${batchId}/discard`).expect(409);
     const loaded = byRef.get('SHA-INV-25-901')!.id;
     await (

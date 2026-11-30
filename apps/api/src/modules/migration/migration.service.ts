@@ -459,7 +459,10 @@ export class MigrationService {
             customer_id: supplierSide ? null : (party?.id ?? null),
             supplier_id: supplierSide ? (party?.id ?? null) : null,
             party_name: partyName,
-            project_ref: str(d.project_id),
+            // The project key is the quotation number: a quote is its own project, and its
+            // POs and invoices carry the quote they were linked to on review.
+            project_ref:
+              rec.record_type === 'quotation' ? number : (str(d.quotation) ?? str(d.project_id)),
             currency: str(d.currency) ?? 'AED',
             net_amount: amount(d.net),
             vat_amount: amount(d.vat),
@@ -547,6 +550,8 @@ export class MigrationService {
           eb('l.number', 'ilike', like),
           eb('l.party_name', 'ilike', like),
           eb('l.project_ref', 'ilike', like),
+          eb(sql<string>`l.data->>'quotation'`, 'ilike', like),
+          eb(sql<string>`l.data->>'linked_project'`, 'ilike', like),
         ]),
       );
     }
