@@ -307,10 +307,14 @@ def quotation(b, t, src):
     cur = 'USD' if re.search(r'Total[^\n]*\b(?:USD|US\$)', t) else 'AED'
     def qa(inc, exc=None):
         return line_amount(t, inc, exc) or line_amount(t, inc, exc, CUR_AMOUNT)
-    net = (qa(r'Total Amount\s*\(?After Discount\)?') or qa(r'Total Project Value') or
+    net = (qa(r'Total Amount\s*\(?After Discount\)?') or qa(r'Discounted Total') or qa(r'Total Project Value') or
+           qa(r'^\s*Sub\s*-?\s*Total\b', r'includ|with vat') or
            qa(r'^\s*(?:Grand )?Total(?: Amount| Price)?\s*(?:\((?:USD|AED)\))?\s*(?::|(?:AED|USD|US\$|\$)?\s*[\d,]+(?:\.\d+)?\s*$)', r'includ|in total|discount'))
     vat = qa(r'^\s*VAT\b', r'exclu')
-    total = qa(r'total[^\n]*includ\w* vat') or (net + vat if net is not None and vat is not None else net)
+    total = qa(r'total[^\n]*(?:includ\w*|with|incl\.?)\s*vat') or (net + vat if net is not None and vat is not None else net)
+    if net is None and total is not None and vat is not None:
+        net = total - vat
+        flags.append(f'Subtotal not printed; derived as {fmt(net)} from the total less VAT')
     if net is None:
         flags.append('Quote total not found')
     if not date:
