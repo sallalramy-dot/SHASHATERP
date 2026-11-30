@@ -801,6 +801,18 @@ function RecordActions({ d }: { d: LegacyDoc }) {
         </button>
       )}
       {d.document_type !== 'supplier_po' && <SetCustomer d={d} />}
+      <button
+        onClick={() => {
+          const v = window.prompt(
+            'Correct date (YYYY-MM-DD), as printed on the document:',
+            d.document_date ?? '',
+          );
+          if (v && /^\d{4}-\d\d-\d\d$/.test(v) && v !== d.document_date)
+            void action.run(() => revise(d.id, { date: v, note: 'Date corrected by hand' }));
+        }}
+      >
+        Correct date
+      </button>
       <ErrorText error={action.error} />
     </div>
   );

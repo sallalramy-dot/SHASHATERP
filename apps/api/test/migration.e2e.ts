@@ -473,6 +473,14 @@ describe('data migration (e2e)', () => {
       .expect(201);
     const page = (await admin.get(`/migration/history/${set.body.id}`).expect(200)).body;
     expect(page).toMatchObject({ customer_id: other.body.id, party_name: 'Harbour Displays LLC' });
+    // The date can be corrected too; the date as read is kept.
+    const dated = await admin
+      .post(`/migration/history/${set.body.id}/revise`)
+      .send({ date: '2025-02-18' })
+      .expect(201);
+    const after = (await admin.get(`/migration/history/${dated.body.id}`).expect(200)).body;
+    expect(after.document_date).toBe('2025-02-18');
+    expect(after.data.date_as_read).toBeDefined();
     const old = await admin.get(`/customers/${quote.customer_id}`).expect(200);
     expect(old.body.status).toBe('inactive');
     // The archive is still read-only outside a merge.

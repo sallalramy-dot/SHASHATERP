@@ -60,6 +60,7 @@ const reviseBody = z.object({
   cancelled: z.boolean().optional(),
   customerId: z.string().uuid().nullable().optional(),
   voided: z.boolean().optional(),
+  date: z.string().date().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),
   options: z

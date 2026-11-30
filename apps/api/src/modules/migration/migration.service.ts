@@ -929,6 +929,8 @@ export class MigrationService {
       /** Link the document to an existing customer (customer-side documents). */
       customerId?: string | null;
       voided?: boolean;
+      /** Correct the document date (e.g. a file date read instead of the printed one). */
+      date?: string;
       outcomeNote?: string | null;
       title?: string | null;
       options?: CostingOptionInput[];
@@ -1000,6 +1002,13 @@ export class MigrationService {
         data.voided = b.voided;
         changed.push('voided');
       }
+      let documentDate = doc.document_date;
+      if (b.date !== undefined) {
+        data.date_as_read = data.date_as_read ?? data.date ?? doc.document_date ?? null;
+        data.date = b.date;
+        documentDate = b.date;
+        changed.push('date');
+      }
       if (b.title !== undefined) {
         data.title = b.title;
         changed.push('title');
@@ -1038,7 +1047,7 @@ export class MigrationService {
           company_id: doc.company_id,
           document_type: doc.document_type,
           number: doc.number,
-          document_date: doc.document_date,
+          document_date: documentDate,
           customer_id: customerId,
           supplier_id: doc.supplier_id,
           party_name: partyName,
