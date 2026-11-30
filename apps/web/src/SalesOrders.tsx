@@ -144,11 +144,15 @@ export function SalesOrderPage({
   canManage,
   canRequisition,
   canReserve,
+  canProject,
+  canInvoice,
 }: {
   id: string;
   canManage: boolean;
   canRequisition: boolean;
   canReserve: boolean;
+  canProject: boolean;
+  canInvoice: boolean;
 }) {
   const { data: o, error, setData } = useApi<Order>(`/sales-orders/${id}`);
   const [message, setMessage] = useState<string | null>(null);
@@ -234,6 +238,39 @@ export function SalesOrderPage({
             }
           >
             Requisition materials
+          </button>
+        )}
+        {canProject && o.status !== 'cancelled' && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const p = await post<{ id: string }>(`/projects/from-sales-order/${id}`, {});
+                go(`/projects/${p.id}`);
+              })
+            }
+          >
+            Create project
+          </button>
+        )}
+        {canInvoice && o.status !== 'cancelled' && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const basis = window.confirm(
+                  'Invoice what has been delivered? Choose Cancel to invoice everything ordered and not yet invoiced.',
+                )
+                  ? 'delivered'
+                  : 'ordered';
+                const inv = await post<{ id: string }>(`/finance/invoices/from-sales-order/${id}`, {
+                  basis,
+                });
+                go(`/invoices/${inv.id}`);
+              })
+            }
+          >
+            Draft invoice
           </button>
         )}
       </div>

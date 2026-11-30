@@ -21,6 +21,10 @@ const DOCUMENT_LINK: Record<string, string> = {
   purchase_requisition: '/purchase-requisitions',
   purchase_order: '/purchase-orders',
   stock_adjustment: '/stock-adjustments',
+  project_budget: '/projects',
+  journal_entry: '/journals',
+  payment_voucher: '/payments',
+  credit_note: '/invoices',
 };
 
 export function Inbox() {

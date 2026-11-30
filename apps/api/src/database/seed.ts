@@ -4,6 +4,7 @@ import type { Database } from './database';
 import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
 import { seedDemoCommercial } from './demo-commercial';
+import { seedDemoFinance } from './demo-finance';
 import { ensureMainWarehouse, seedDemoSupplyChain } from './demo-supply-chain';
 
 /**
@@ -55,6 +56,10 @@ export const SYSTEM_ROLES: {
       'procurement.orders.read',
       'inventory.stock.read',
       'inventory.valuation.read',
+      'projects.read',
+      'projects.costs.read',
+      'finance.read',
+      'finance.reports.read',
     ],
   },
   {
@@ -91,6 +96,11 @@ export const SYSTEM_ROLES: {
       'inventory.valuation.read',
       'procurement.suppliers.manage',
       'inventory.warehouses.manage',
+      'projects.read',
+      'projects.manage',
+      'projects.costs.read',
+      'finance.read',
+      'finance.reports.read',
     ],
   },
   {
@@ -298,6 +308,101 @@ export const SYSTEM_ROLES: {
       'inventory.adjustments.manage',
     ],
   },
+  {
+    code: 'finance_manager',
+    name: 'Finance manager',
+    description:
+      'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'documents.read',
+      'documents.upload',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'approvals.delegations.manage',
+      'audit.read',
+      'crm.customers.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+      'projects.read',
+      'projects.costs.read',
+      'finance.read',
+      'finance.reports.read',
+      'finance.invoices.manage',
+      'finance.bills.manage',
+      'finance.payments.manage',
+      'finance.journals.manage',
+      'finance.banking.manage',
+      'finance.assets.manage',
+      'finance.vat.manage',
+      'finance.settings.manage',
+    ],
+  },
+  {
+    code: 'accountant',
+    name: 'Accountant',
+    description:
+      'Invoices, supplier bills, payments, journals, bank reconciliation and fixed assets',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'documents.read',
+      'documents.upload',
+      'approvals.requests.submit',
+      'crm.customers.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'inventory.valuation.read',
+      'projects.read',
+      'projects.costs.read',
+      'finance.read',
+      'finance.reports.read',
+      'finance.invoices.manage',
+      'finance.bills.manage',
+      'finance.payments.manage',
+      'finance.journals.manage',
+      'finance.banking.manage',
+      'finance.assets.manage',
+    ],
+  },
+  {
+    code: 'project_manager',
+    name: 'Project manager',
+    description: 'Runs projects: WBS, budgets, milestones and project costs; raises requisitions',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'documents.read',
+      'documents.upload',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'crm.customers.read',
+      'engineering.products.read',
+      'engineering.boms.read',
+      'sales.orders.read',
+      'procurement.requisitions.read',
+      'procurement.requisitions.manage',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'projects.read',
+      'projects.manage',
+      'projects.costs.read',
+    ],
+  },
+  {
+    code: 'read_only_auditor',
+    name: 'Auditor (read only)',
+    description:
+      'Reads every record, ledger and report, including the audit trail; changes nothing',
+    permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.read')),
+  },
 ];
 
 // ASSUMPTION: quotations follow SHASHAT's existing numbering (SHA-QT-25-571:
@@ -404,6 +509,33 @@ export const DEMO_USERS = [
     title: 'Storekeeper',
     role: 'storekeeper',
     reportsTo: 'warehouse@shashat.local',
+  },
+  {
+    email: 'finance@shashat.local',
+    name: 'Demo Finance Manager',
+    title: 'Finance Manager',
+    role: 'finance_manager',
+    reportsTo: 'ceo@shashat.local',
+  },
+  {
+    email: 'accountant@shashat.local',
+    name: 'Demo Accountant',
+    title: 'Accountant',
+    role: 'accountant',
+    reportsTo: 'finance@shashat.local',
+  },
+  {
+    email: 'pm@shashat.local',
+    name: 'Demo Project Manager',
+    title: 'Project Manager',
+    role: 'project_manager',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
+    email: 'auditor@shashat.local',
+    name: 'Demo Auditor',
+    title: 'Internal Auditor',
+    role: 'read_only_auditor',
   },
 ] as const;
 
@@ -614,7 +746,24 @@ export async function seed(db: Database, opts: SeedOptions) {
         min_amount: ceo,
       },
     ];
-    const starterPolicies = [
+    const role = (sequence: number, name: string, code: string, min: string | null) => ({
+      sequence,
+      name,
+      approver_kind: 'role' as const,
+      approver_role_id: roleIds[code],
+      min_amount: min,
+    });
+    const starterPolicies: {
+      type: string;
+      name: string;
+      steps: {
+        sequence: number;
+        name: string;
+        approver_kind: 'line_manager' | 'role';
+        approver_role_id?: string;
+        min_amount: string | null;
+      }[];
+    }[] = [
       {
         type: 'purchase_requisition',
         name: 'Purchase requisition approval (starter DoA)',
@@ -629,6 +778,37 @@ export async function seed(db: Database, opts: SeedOptions) {
         type: 'stock_adjustment',
         name: 'Stock adjustment / write-off approval (starter DoA)',
         steps: chain('5000.00', '25000.00'),
+      },
+      // Finance DoA (starter figures, AED, editable under Approval rules).
+      {
+        type: 'journal_entry',
+        name: 'Manual journal approval (starter)',
+        steps: [role(10, 'Finance Manager', 'finance_manager', null)],
+      },
+      {
+        type: 'payment_voucher',
+        name: 'Supplier payment approval (starter DoA)',
+        steps: [
+          role(10, 'Finance Manager', 'finance_manager', null),
+          role(20, 'Operations Director', 'ops_director', '50000.00'),
+          role(30, 'CEO', 'ceo', '250000.00'),
+        ],
+      },
+      {
+        type: 'credit_note',
+        name: 'Credit note approval (starter DoA)',
+        steps: [
+          role(10, 'Finance Manager', 'finance_manager', null),
+          role(20, 'Operations Director', 'ops_director', '50000.00'),
+        ],
+      },
+      {
+        type: 'project_budget',
+        name: 'Project budget approval (starter DoA)',
+        steps: [
+          role(10, 'Operations Director', 'ops_director', null),
+          role(20, 'CEO', 'ceo', '1000000.00'),
+        ],
       },
     ];
     for (const sp of starterPolicies) {
@@ -700,6 +880,7 @@ export async function seed(db: Database, opts: SeedOptions) {
 
     if (opts.demoUsers) await seedDemoCommercial(trx, company.id, admin.id);
     if (opts.demoUsers) await seedDemoSupplyChain(trx, company.id, admin.id);
+    if (opts.demoUsers) await seedDemoFinance(trx, company.id, admin.id);
 
     return { companyId: company.id, adminId: admin.id, roleIds };
   });

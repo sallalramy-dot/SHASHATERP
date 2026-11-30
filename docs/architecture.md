@@ -1,4 +1,4 @@
-# Architecture (Phases 1 to 3)
+# Architecture (Phases 1 to 4)
 
 ## Shape
 
@@ -190,6 +190,110 @@ product barcode), `LOT:<sku>:<lot>` and `SN:<sku>:<serial>`. The web app
 renders QR labels for browser printing; `?format=zpl` returns ZPL for Zebra
 printers. `GET /stock/scan` resolves any of these codes.
 
+## Projects and finance (Phase 4)
+
+Two modules: `projects` (projects, WBS, milestones, budgets and cost
+reports) and `finance` (chart of accounts, journals, receivables, payables,
+payments, banking, fixed assets, VAT and statements). A global
+`FinanceCoreModule` provides `PostingService`, the only writer of the general
+ledger, so that inventory, procurement and finance can all post without
+circular imports.
+
+**General ledger.** A posted journal is a header in `journals` and its lines
+in `gl_entries` (account, debit or credit in AED, original currency amount
+and rate, party, project, WBS, department, tax code, VAT flag, cost
+category). A trigger makes `gl_entries` append-only; a deferred constraint
+trigger checks at commit that every journal balances. Corrections are
+reversing journals. `PostingService.post()` resolves accounts (by id or by a
+mapping key such as `receivable`), rounds to 2 decimals, refuses headers and
+inactive accounts, and refuses dates on or before the lock date, in a closed
+period, or (for VAT lines) inside a filed VAT return. Postings for the same
+source document in the same database transaction are appended to one journal,
+so a receipt with five lines is one journal, not five.
+
+**Set-up on first use.** The first finance call for a company installs the
+starter UAE chart (1000 to 6900), the posting account mappings, the VAT codes
+(SR, ZR, EX, OS for sales; SR-P, RC-P, IM-P, ZR-P, OS-P for purchases),
+finance settings and numbering (SHA-INV, SHA-CN, BILL, PV, RV, JV, FA, PRJ).
+Fiscal periods are created per year as postings arrive. Everything is editable
+under **Finance settings**.
+
+**Automatic postings.**
+
+| Event                                 | Debit                                                | Credit                                      |
+| ------------------------------------- | ---------------------------------------------------- | ------------------------------------------- |
+| Goods receipt (stock item)            | Inventory                                            | Goods received not invoiced; landed accrual |
+| Goods receipt (service line)          | Project services or default expense                  | Goods received not invoiced                 |
+| Issue to a sales order or project     | Project materials (tagged to the project)            | Inventory                                   |
+| Issue without a project               | Cost of goods sold                                   | Inventory                                   |
+| Adjustment loss / gain                | Stock write-offs / Inventory                         | Inventory / Stock write-offs                |
+| Return to supplier                    | Goods received not invoiced                          | Inventory                                   |
+| Supplier bill (against a PO)          | GRNI (price difference to price variance); input VAT | Payables                                    |
+| Supplier bill (reverse charge/import) | Expense or GRNI; input VAT                           | Payables; output VAT (self-assessed)        |
+| Customer invoice                      | Receivables                                          | Revenue (tagged to the project); output VAT |
+| Credit note                           | Revenue; output VAT                                  | Receivables                                 |
+| Receipt / supplier payment            | Bank / Payables                                      | Receivables / Bank; FX gain or loss         |
+| Depreciation run                      | Depreciation expense                                 | Accumulated depreciation                    |
+| VAT return filed                      | Output VAT                                           | Input VAT; VAT payable (or refundable)      |
+
+Transfers and inspections move stock between locations and post nothing.
+
+**Projects.** A project's code is the `project_reference` that requisitions,
+POs, receipts and issues already carry, so Phase 3 documents find their
+project by code (or by sales order). Creating a project from a sales order
+adds a starter WBS (materials budget = the order's cost) and two billing
+milestones. The budget goes through approval (`project_budget`) and becomes
+the baseline; changing it later needs a new approval. The cost report reads
+actual cost from the ledger (expense lines tagged to the project), committed
+cost from open PO lines, and computes forecast = max(baseline, actual +
+committed), cost-to-cost progress, earned revenue and unbilled revenue
+(contract asset or liability, IFRS 15). Budget and cost fields need
+`projects.costs.read`.
+
+**Receivables.** Invoices are drafts until posted; posting gives the number,
+posts, stores the tax invoice PDF (both TRNs, VAT per line, AED totals for
+foreign currency) and updates the sales order's invoiced quantity. Invoices
+come from a sales order (delivered or ordered, minus what is already
+invoiced, with the order discount pro rata), from an achieved milestone, or
+by hand. Credit notes need approval (`credit_note`) and are applied to their
+invoice automatically.
+
+**Payables.** Bills from a PO take the received but not yet billed quantity
+at the PO price. Posting checks the three-way match (quantity not above
+received minus billed, price within the tolerance in settings, same supplier
+and currency); a finance manager can accept a price variance. The supplier
+invoice number must be unique per supplier. A posted bill without payments
+can be voided, which reverses its journal and un-bills the PO quantities.
+
+**Payments.** Customer receipts post directly; supplier payments need
+approval (`payment_voucher`) first. A payment can be allocated to several
+invoices or bills; any rest stays as an advance that can be allocated later.
+Exchange differences between the document rate and the payment rate post to
+FX gain or loss. Voiding reverses the journal and the allocations.
+
+**Banking.** Statements are imported from CSV (date, description, reference,
+amount, or separate debit and credit columns). Auto-match pairs a line with
+one unmatched bank entry of the same amount within 7 days, preferring a
+matching reference. Lines can also be matched to several entries, booked
+directly to an account (fees, interest) or ignored.
+
+**Fixed assets.** Straight line, monthly, on cost less residual value from the
+in-service month. Activation posts the cost against a chosen account (or
+nothing if it came in through a bill). A depreciation run per month end posts
+one journal. Disposal removes cost and accumulated depreciation and posts the
+gain or loss.
+
+**VAT 201.** Computed from the ledger: net amounts by tax code and emirate
+(box 1 uses the invoice's place of supply), reverse charge and imports in
+both outputs and inputs, standard rated expenses from recoverable VAT. Filing
+freezes the boxes, posts the settlement to VAT payable or refundable and
+stops further VAT postings dated in the period.
+
+**Statements.** Trial balance, profit and loss (any range, optionally for one
+project), balance sheet (with the current year's result as a line, since
+there are no year-end closing journals), receivables and payables ageing by
+due date, and an account ledger with running balance.
+
 ## MES readiness
 
 - Every record has a UUID primary key that can be shared with other systems without collisions.
@@ -207,6 +311,8 @@ printers. `GET /stock/scan` resolves any of these codes.
   so that requisitions, reservations and issues can point at it later.
 - `serial_genealogy` records which serials went into which assembled serial.
 - Requisition and PO lines carry `sales_order_line_id`, `bom_id` and `project_reference` for traceability.
+- Every ledger line can carry a project, WBS element and cost category, so labour and machine time booked by an
+  MES later post to the same project cost report.
 
 ## Conventions
 

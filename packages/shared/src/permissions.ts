@@ -75,6 +75,24 @@ export const PERMISSIONS = {
   'inventory.inspections.manage': 'Record incoming inspection results',
   'inventory.movements.manage': 'Transfer stock, reserve it and issue it to sales orders',
   'inventory.adjustments.manage': 'Run stock counts, prepare and post stock adjustments',
+  // Projects
+  'projects.read': 'View projects, WBS, milestones and progress',
+  'projects.manage':
+    'Create and edit projects, budgets and milestones; submit budgets for approval',
+  'projects.costs.read': 'See project budgets, actual and committed costs and margins',
+
+  // Finance
+  'finance.read': 'View invoices, bills, payments, journals and the chart of accounts',
+  'finance.reports.read': 'Financial statements, trial balance, ageing and the VAT return',
+  'finance.invoices.manage': 'Prepare and post customer invoices and credit notes',
+  'finance.bills.manage': 'Enter and post supplier bills',
+  'finance.payments.manage': 'Record customer receipts and prepare supplier payments',
+  'finance.journals.manage': 'Prepare manual journals and reverse posted journals',
+  'finance.banking.manage': 'Bank accounts, statement import and bank reconciliation',
+  'finance.assets.manage': 'Fixed asset register, depreciation runs and disposals',
+  'finance.vat.manage': 'Prepare and file VAT returns',
+  'finance.settings.manage':
+    'Chart of accounts, account mappings, tax codes, fiscal periods and finance settings',
 } as const;
 
 export type Permission = keyof typeof PERMISSIONS;
