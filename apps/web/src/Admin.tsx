@@ -340,6 +340,7 @@ interface Sequence {
   prefix: string;
   padding: number;
   reset_yearly: boolean;
+  show_year: boolean;
   year_digits: number;
   next_value: string;
   current_year: number | null;
@@ -644,12 +645,12 @@ function Departments({ canManage }: { canManage: boolean }) {
 }
 
 function formatPreview(
-  s: { prefix: string; padding: number; reset_yearly: boolean; year_digits: number },
+  s: { prefix: string; padding: number; show_year: boolean; year_digits: number },
   n: number,
 ) {
   const year = new Date().getFullYear();
   const y = s.year_digits === 2 ? String(year % 100).padStart(2, '0') : String(year);
-  return [s.prefix, s.reset_yearly ? y : null, String(n).padStart(s.padding, '0')]
+  return [s.prefix, s.show_year ? y : null, String(n).padStart(s.padding, '0')]
     .filter(Boolean)
     .join('-');
 }
@@ -667,6 +668,7 @@ function Sequences() {
             <th>Prefix</th>
             <th>Digits</th>
             <th>Year in number</th>
+            <th>Restart each year</th>
             <th>Next number</th>
             <th />
           </tr>
@@ -697,17 +699,26 @@ function Sequences() {
                 </td>
                 <td>
                   <select
-                    value={s.reset_yearly ? String(s.year_digits) : 'none'}
+                    value={s.show_year ? String(s.year_digits) : 'none'}
                     onChange={(e) =>
                       e.target.value === 'none'
-                        ? set({ reset_yearly: false })
-                        : set({ reset_yearly: true, year_digits: Number(e.target.value) })
+                        ? set({ show_year: false, reset_yearly: false })
+                        : set({ show_year: true, year_digits: Number(e.target.value) })
                     }
                   >
-                    <option value="4">2026, restart yearly</option>
-                    <option value="2">26, restart yearly</option>
-                    <option value="none">No year, never restart</option>
+                    <option value="4">2026</option>
+                    <option value="2">26</option>
+                    <option value="none">No year</option>
                   </select>
+                </td>
+                <td>
+                  <input
+                    type="checkbox"
+                    aria-label={`Restart ${orig.document_type.replace(/_/g, ' ')} numbers each year`}
+                    checked={s.reset_yearly}
+                    disabled={!s.show_year}
+                    onChange={(e) => set({ reset_yearly: e.target.checked })}
+                  />
                 </td>
                 <td className="muted">{formatPreview(s, Number(orig.next_value))}</td>
                 <td>
@@ -722,6 +733,7 @@ function Sequences() {
                               prefix: s.prefix,
                               padding: s.padding,
                               resetYearly: s.reset_yearly,
+                              showYear: s.show_year,
                               yearDigits: s.year_digits,
                             }),
                           });

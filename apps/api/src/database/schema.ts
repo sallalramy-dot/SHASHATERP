@@ -71,6 +71,7 @@ export interface DocumentSequencesTable {
   prefix: string;
   padding: Generated<number>;
   reset_yearly: Generated<boolean>;
+  show_year: Generated<boolean>;
   current_year: number | null;
   year_digits: Generated<number>;
   next_value: ColumnType<string, string | number | undefined, string | number>;

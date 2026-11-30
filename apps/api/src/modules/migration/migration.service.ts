@@ -19,6 +19,7 @@ import type {
 } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { likePattern } from '../../common/columns';
+import { SequencesService } from '../organization/sequences.service';
 import { AuditService } from '../audit/audit.service';
 import { CrmService } from '../crm/crm.service';
 import { SuppliersService } from '../procurement/suppliers.service';
@@ -201,6 +202,7 @@ export class MigrationService {
     private readonly audit: AuditService,
     private readonly crm: CrmService,
     private readonly suppliers: SuppliersService,
+    private readonly sequences: SequencesService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -599,6 +601,10 @@ export class MigrationService {
               throw new ConflictException(`${number} is already in the legacy archive`);
             throw e;
           });
+        // SHASHAT's quote counter never restarts, so new quotes continue after
+        // the highest pre-ERP number instead of repeating one.
+        if (rec.record_type === 'quotation')
+          await this.sequences.advancePast(trx, companyId, 'quotation', number);
         await this.audit.record(trx, ctx, {
           action:
             revision > 0 ? 'migration.legacy_document_revised' : 'migration.legacy_document_loaded',
