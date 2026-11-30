@@ -31,6 +31,7 @@ import { ImportExcel, type ImportField } from './ImportExcel';
 import { saveField } from './sheet';
 import {
   LEGACY_PREFIX,
+  legacyStatus,
   LegacyHistory,
   legacyNet,
   openRow,
@@ -1917,7 +1918,7 @@ export function PurchaseOrderList({ canCreate }: { canCreate: boolean }) {
     id: LEGACY_PREFIX + d.id,
     number: d.number,
     revision: 0,
-    status: 'legacy',
+    status: legacyStatus(d),
     supplier_name: partyOf(d),
     order_date: d.document_date ?? '',
     expected_delivery: null,

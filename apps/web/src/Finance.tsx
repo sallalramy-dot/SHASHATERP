@@ -24,7 +24,7 @@ import { currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
-import { LEGACY_PREFIX, openRow, partyOf, useLegacyRows, withLegacy } from './Legacy';
+import { LEGACY_PREFIX, legacyStatus, openRow, partyOf, useLegacyRows, withLegacy } from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Shared lookups
@@ -429,7 +429,7 @@ export function InvoiceList({ canManage }: { canManage: boolean }) {
     id: LEGACY_PREFIX + d.id,
     number: d.number,
     kind: 'invoice',
-    status: 'legacy',
+    status: legacyStatus(d),
     customer_name: partyOf(d),
     project_code: d.project_ref,
     invoice_date: d.document_date ?? '',

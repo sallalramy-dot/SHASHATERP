@@ -54,6 +54,9 @@ export function useLegacyRows<T>(type: string, toRow: (d: LegacyDoc) => T): T[] 
 export const withLegacy = <T,>(live: T[] | null, legacy: T[]) =>
   live ? [...live, ...legacy] : null;
 
+/** Status of a legacy row in a live list. */
+export const legacyStatus = (d: LegacyDoc) => (d.data.cancelled === true ? 'cancelled' : 'legacy');
+
 export const legacyNet = (d: LegacyDoc) => text(d.data.net) ?? d.total_amount ?? '0';
 export const partyOf = (d: LegacyDoc) =>
   d.customer_name ?? d.supplier_name ?? d.party_name ?? text(d.data.customer) ?? '';
@@ -376,7 +379,12 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         or stock.
       </p>
       {flags && <p className="flag">{flags}</p>}
+      {d.data.cancelled === true && <p className="flag">Marked as cancelled: not counted.</p>}
+      {d.data.voided === true && (
+        <p className="flag">Removed from the lists and totals (kept on record).</p>
+      )}
       {d.outcome && <OutcomeEditor d={d} />}
+      <RecordActions d={d} />
       {text(d.data.edited_at) && (
         <p className="muted">
           Edited in the ERP on {date(text(d.data.edited_at))}
@@ -746,6 +754,43 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
         </button>
         <button onClick={() => setDraft(null)}>Cancel</button>
       </div>
+      <ErrorText error={action.error} />
+    </div>
+  );
+}
+
+/** Mark a legacy document cancelled, or remove a wrong or duplicate one from the lists. */
+function RecordActions({ d }: { d: LegacyDoc }) {
+  const action = useAction();
+  const run = (body: Record<string, unknown>, ask: string) => {
+    const note = window.prompt(ask);
+    if (note === null) return;
+    void action.run(() => revise(d.id, { ...body, note: note || null }));
+  };
+  const cancellable = d.document_type !== 'costing_sheet';
+  return (
+    <div className="toolbar">
+      {cancellable &&
+        (d.data.cancelled === true ? (
+          <button onClick={() => run({ cancelled: false }, 'Why is it no longer cancelled?')}>
+            Not cancelled
+          </button>
+        ) : (
+          <button onClick={() => run({ cancelled: true }, 'Why was it cancelled? (optional)')}>
+            Mark cancelled
+          </button>
+        ))}
+      {d.data.voided === true ? (
+        <button onClick={() => run({ voided: false }, 'Why restore it?')}>Restore to lists</button>
+      ) : (
+        <button
+          onClick={() =>
+            run({ voided: true }, 'Remove this wrong or duplicate record from the lists? Reason:')
+          }
+        >
+          Remove from lists
+        </button>
+      )}
       <ErrorText error={action.error} />
     </div>
   );

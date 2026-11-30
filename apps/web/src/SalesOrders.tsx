@@ -19,7 +19,15 @@ import {
 import { currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
-import { LEGACY_PREFIX, openRow, partyOf, projectOf, useLegacyRows, withLegacy } from './Legacy';
+import {
+  LEGACY_PREFIX,
+  legacyStatus,
+  openRow,
+  partyOf,
+  projectOf,
+  useLegacyRows,
+  withLegacy,
+} from './Legacy';
 
 interface OrderRow {
   id: string;
@@ -87,7 +95,7 @@ export function SalesOrderList() {
   const legacy = useLegacyRows<OrderRow>('customer_po', (d) => ({
     id: LEGACY_PREFIX + d.id,
     number: d.number,
-    status: 'legacy',
+    status: legacyStatus(d),
     customer_name: partyOf(d),
     project_name: projectOf(d),
     quotation_number: d.project_ref ?? '',

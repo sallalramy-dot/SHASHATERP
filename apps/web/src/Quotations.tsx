@@ -27,7 +27,15 @@ import {
   useAction,
   useApi,
 } from './ui';
-import { LEGACY_PREFIX, openRow, partyOf, projectOf, useLegacyRows, withLegacy } from './Legacy';
+import {
+  LEGACY_PREFIX,
+  legacyStatus,
+  openRow,
+  partyOf,
+  projectOf,
+  useLegacyRows,
+  withLegacy,
+} from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types (as returned by the API; cost fields are absent without permission)
@@ -164,7 +172,7 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
     id: LEGACY_PREFIX + d.id,
     number: d.number,
     revision: 0,
-    status: 'legacy',
+    status: legacyStatus(d),
     customer_name: partyOf(d),
     project_name: projectOf(d),
     quote_date: d.document_date ?? '',

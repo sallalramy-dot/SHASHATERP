@@ -57,6 +57,8 @@ const costingLine = z
   .passthrough();
 const reviseBody = z.object({
   outcome: z.enum(['won', 'active', 'lost']).nullable().optional(),
+  cancelled: z.boolean().optional(),
+  voided: z.boolean().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),
   options: z
@@ -211,7 +213,13 @@ export class MigrationController {
     @Query('customerId') customerId?: string,
     @Query('supplierId') supplierId?: string,
   ) {
-    return this.migration.listLegacy(companyId, { type, search, customerId, supplierId });
+    return this.migration.listLegacy(companyId, {
+      type,
+      search,
+      customerId,
+      supplierId,
+      includeVoided: true,
+    });
   }
 }
 

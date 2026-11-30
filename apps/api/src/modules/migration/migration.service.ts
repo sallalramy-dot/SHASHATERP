@@ -729,6 +729,8 @@ export class MigrationService {
       .where('company_id', '=', doc.company_id)
       .where('project_ref', '=', doc.number)
       .where('document_type', 'in', ['customer_po', 'customer_invoice'])
+      .where(sql<boolean>`COALESCE(data->>'voided', '') <> 'true'`)
+      .where(sql<boolean>`COALESCE(data->>'cancelled', '') <> 'true'`)
       .executeTakeFirst();
     const stale =
       !!doc.document_date &&
@@ -781,6 +783,8 @@ export class MigrationService {
           ),
         ),
       )
+      .where(sql<boolean>`COALESCE(l.data->>'voided', '') <> 'true'`)
+      .where(sql<boolean>`COALESCE(l.data->>'cancelled', '') <> 'true'`)
       .groupBy(['l.document_type', sql`to_char(l.document_date, 'YYYY')`])
       .orderBy(sql`to_char(l.document_date, 'YYYY')`)
       .execute();
@@ -829,11 +833,19 @@ export class MigrationService {
           sql<boolean>`EXISTS (
             SELECT 1 FROM legacy_documents w
              WHERE w.company_id = l.company_id AND w.project_ref = l.number
-               AND w.document_type IN ('customer_po', 'customer_invoice'))`.as('has_order'),
+               AND w.document_type IN ('customer_po', 'customer_invoice')
+               AND COALESCE(w.data->>'voided', '') <> 'true'
+               AND COALESCE(w.data->>'cancelled', '') <> 'true'
+               AND NOT EXISTS (SELECT 1 FROM legacy_documents x
+                                WHERE x.company_id = w.company_id AND x.document_type = w.document_type
+                                  AND x.number = w.number AND x.revision > w.revision))`.as(
+            'has_order',
+          ),
           sql<boolean>`l.document_date < current_date - interval '6 months'`.as('stale'),
         ])
         .where('l.company_id', '=', ctx.companyId!)
         .where('l.document_type', '=', 'quotation')
+        .where(sql<boolean>`COALESCE(l.data->>'voided', '') <> 'true'`)
         .where(({ not, exists, selectFrom }) =>
           not(
             exists(
@@ -916,6 +928,8 @@ export class MigrationService {
     id: string,
     b: {
       outcome?: 'won' | 'active' | 'lost' | null;
+      cancelled?: boolean;
+      voided?: boolean;
       outcomeNote?: string | null;
       title?: string | null;
       options?: CostingOptionInput[];
@@ -957,6 +971,15 @@ export class MigrationService {
         else data.outcome = b.outcome;
         data.outcome_note = b.outcomeNote ?? null;
         changed.push('outcome');
+      }
+      if (b.cancelled !== undefined) {
+        data.cancelled = b.cancelled;
+        changed.push('cancelled');
+      }
+      if (b.voided !== undefined) {
+        // A wrong or duplicate record: hidden from the main screens and totals, kept on record.
+        data.voided = b.voided;
+        changed.push('voided');
       }
       if (b.title !== undefined) {
         data.title = b.title;
@@ -1045,6 +1068,8 @@ export class MigrationService {
       customerId?: string;
       supplierId?: string;
       projectRef?: string;
+      /** The archive screen shows removed documents too; the main screens do not. */
+      includeVoided?: boolean;
     },
   ) {
     let q = this.db
@@ -1070,6 +1095,7 @@ export class MigrationService {
       .orderBy('l.document_date', 'desc')
       .orderBy('l.number', 'desc')
       .limit(5000);
+    if (!f.includeVoided) q = q.where(sql<boolean>`COALESCE(l.data->>'voided', '') <> 'true'`);
     if (f.projectRef) q = q.where('l.project_ref', '=', f.projectRef);
     if (f.type) q = q.where('l.document_type', '=', f.type as LegacyDocumentType);
     if (f.types) q = q.where('l.document_type', 'in', f.types);

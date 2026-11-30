@@ -87,6 +87,21 @@ export class HomeService {
         .where('company_id', '=', companyId)
         .where('document_type', '=', 'customer_invoice')
         .where('currency', '=', company.base_currency)
+        // Latest revision only; cancelled or removed invoices are not revenue.
+        .where(sql<boolean>`COALESCE(data->>'voided', '') <> 'true'`)
+        .where(sql<boolean>`COALESCE(data->>'cancelled', '') <> 'true'`)
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('legacy_documents as n')
+                .select('n.id')
+                .whereRef('n.company_id', '=', 'legacy_documents.company_id')
+                .whereRef('n.document_type', '=', 'legacy_documents.document_type')
+                .whereRef('n.number', '=', 'legacy_documents.number')
+                .whereRef('n.revision', '>', 'legacy_documents.revision'),
+            ),
+          ),
+        )
         .where(sql<boolean>`data->>'net' ~ '^-?[0-9.]+$'`)
         .where(
           'document_date',

@@ -417,4 +417,30 @@ describe('data migration (e2e)', () => {
     const sales = await as(t, SALES);
     await sales.post(`/migration/history/${rev.body.id}/revise`).send({ options }).expect(403);
   });
+
+  it('marks a legacy document cancelled or removes it from the lists, keeping it on record', async () => {
+    const admin = await as(t, ADMIN);
+    const [inv] = (
+      await admin.get('/migration/history?type=customer_invoice&search=SHA-INV-25-901').expect(200)
+    ).body;
+    const count = async () =>
+      (await admin.get('/migration/history/summary').expect(200)).body
+        .filter((r: { type: string }) => r.type === 'customer_invoice')
+        .reduce((n: number, r: { count: number }) => n + r.count, 0);
+    const before = await count();
+    const c = await admin
+      .post(`/migration/history/${inv.id}/revise`)
+      .send({ cancelled: true, note: 'cancelled by customer' })
+      .expect(201);
+    expect(await count()).toBe(before - 1);
+    await admin.post(`/migration/history/${c.body.id}/revise`).send({ voided: true }).expect(201);
+    const listed = (
+      await admin.get('/migration/history?type=customer_invoice&search=SHA-INV-25-901').expect(200)
+    ).body;
+    expect(listed).toHaveLength(0);
+    const archive = (
+      await admin.get('/migration/legacy-documents?search=SHA-INV-25-901').expect(200)
+    ).body;
+    expect(archive.length).toBeGreaterThan(0);
+  });
 });
