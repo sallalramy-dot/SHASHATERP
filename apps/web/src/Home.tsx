@@ -271,14 +271,20 @@ export function Home({ can, companyName }: { can: (p: string) => boolean; compan
       </div>
       <ErrorText error={error} />
 
+      {data && <Brief data={data} currency={cur} />}
+
       {shown.length > 0 && (
         <div className="kpis">
           {shown.map((key) => {
             const tile = tiles[key]();
             return (
-              <a key={key} className="kpi" href={`#${tile.to}`}>
+              <a
+                key={key}
+                className={`kpi${/^(\w{3} )?0$/.test(tile.value) ? ' zero' : ''}`}
+                href={`#${tile.to}`}
+              >
                 <div className="kpi-label">{tile.label}</div>
-                <div className="kpi-value">{tile.value}</div>
+                <KpiValue value={tile.value} currency={cur} />
                 <div className="kpi-sub">{tile.sub}</div>
               </a>
             );
@@ -350,6 +356,160 @@ export function Home({ can, companyName }: { can: (p: string) => boolean; compan
               </div>
             )}
           </section>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** "AED 121.09K" with the currency set smaller, so the amount leads. */
+function KpiValue({ value, currency }: { value: string; currency: string }) {
+  const amount = value.startsWith(`${currency} `) ? value.slice(currency.length + 1) : null;
+  return (
+    <div className="kpi-value">
+      {amount === null ? (
+        value
+      ) : (
+        <>
+          <span className="cur">{currency}</span> {amount}
+        </>
+      )}
+    </div>
+  );
+}
+
+type BriefItem = {
+  level: 'bad' | 'warn' | 'info' | 'ok';
+  text: string;
+  to: string;
+  action: string;
+};
+
+/**
+ * Today's brief: the few things that need someone today, in plain sentences,
+ * each with the page that deals with it. Built from the same summary as the
+ * tiles. An AI-written brief can later replace the sentences without changing
+ * the layout (see docs/ai-readiness.md).
+ */
+function Brief({ data, currency }: { data: Summary; currency: string }) {
+  const k = data.kpis;
+  const money = (v?: number) => `${currency} ${compact(v ?? 0)}`;
+  // English text for one and for many; the Arabic entries cover both.
+  const say = (n: number, one: string, many: string, vars: Record<string, string> = {}) =>
+    t(n === 1 ? one : many, { n, ...vars });
+  const items: BriefItem[] = [];
+  if (data.approvalsTotal)
+    items.push({
+      level: 'warn',
+      text: say(
+        data.approvalsTotal,
+        '1 approval is waiting for you.',
+        '{n} approvals are waiting for you.',
+      ),
+      to: '/inbox',
+      action: t('Review'),
+    });
+  for (const a of data.alerts)
+    items.push({ level: a.level, text: alertText(a).title, to: a.path, action: t('Open') });
+  if (k.overdueReceivables?.count)
+    items.push({
+      level: 'bad',
+      text: say(
+        k.overdueReceivables.count,
+        '1 invoice is past due, {value}.',
+        '{n} invoices are past due, {value} in total.',
+        { value: money(k.overdueReceivables.value) },
+      ),
+      to: '/invoices',
+      action: t('Chase'),
+    });
+  if (k.quotesPending?.count)
+    items.push({
+      level: 'warn',
+      text: say(
+        k.quotesPending.count,
+        '1 quotation worth {value} is awaiting approval.',
+        '{n} quotations worth {value} are awaiting approval.',
+        { value: money(k.quotesPending.value) },
+      ),
+      to: '/quotations',
+      action: t('Open'),
+    });
+  if (k.openPurchaseOrders?.late)
+    items.push({
+      level: 'warn',
+      text: say(
+        k.openPurchaseOrders.late,
+        '1 purchase order is past its delivery date.',
+        '{n} purchase orders are past their delivery date.',
+      ),
+      to: '/purchase-orders',
+      action: t('Open'),
+    });
+  if (k.openTickets?.breached)
+    items.push({
+      level: 'bad',
+      text: say(
+        k.openTickets.breached,
+        '1 service ticket is past its SLA.',
+        '{n} service tickets are past their SLA.',
+      ),
+      to: '/service-tickets',
+      action: t('Open'),
+    });
+  if (k.belowReorder?.count)
+    items.push({
+      level: 'info',
+      text: say(
+        k.belowReorder.count,
+        '1 stock item is below its reorder level.',
+        '{n} stock items are below their reorder level.',
+      ),
+      to: '/stock',
+      action: t('Reorder'),
+    });
+  const pipeline = k.pipeline?.count
+    ? say(
+        k.pipeline.count,
+        'Open pipeline: 1 opportunity worth {value}, {weighted} weighted.',
+        'Open pipeline: {n} opportunities worth {value}, {weighted} weighted.',
+        { value: money(k.pipeline.value), weighted: money(k.pipeline.weighted) },
+      )
+    : null;
+  const shown = items.slice(0, 4);
+  return (
+    <section className="brief" aria-labelledby="brief-title">
+      <div className="brief-mark" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+        <i />
+      </div>
+      <div className="brief-body">
+        <h2 id="brief-title">
+          {shown.length === 0
+            ? t('Nothing needs you right now.')
+            : say(
+                items.length,
+                '1 thing needs attention today.',
+                '{n} things need attention today.',
+              )}
+        </h2>
+        {pipeline && <p className="brief-sub">{pipeline}</p>}
+        {shown.length > 0 && (
+          <ul>
+            {shown.map((i) => (
+              <li key={i.text} className={i.level}>
+                <span>{i.text}</span>
+                <a href={`#${i.to}`}>{i.action}</a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {items.length > shown.length && (
+          <a className="brief-more" href="#/attention">
+            {t('See all {n} in Needs attention', { n: items.length })}
+          </a>
         )}
       </div>
     </section>
