@@ -32,11 +32,8 @@ const customerBody = z.object({
   kind: z.enum(['company', 'government', 'individual']).optional(),
   status: z.enum(['prospect', 'active', 'on_hold', 'inactive']).optional(),
   industry: text(100),
-  vatTrn: z
-    .string()
-    .regex(/^[0-9]{15}$/, 'UAE TRN is 15 digits')
-    .nullable()
-    .optional(),
+  // Any TRN is accepted: one that is not 15 digits is kept as printed, with the reason.
+  vatTrn: z.string().trim().max(40).nullable().optional(),
   tradeLicenseNo: text(50),
   email: z.string().email().nullable().optional(),
   phone: text(50),
@@ -184,6 +181,17 @@ export class CrmController {
     @Body(zbody(customerBody.partial())) b: Partial<z.infer<typeof customerBody>>,
   ) {
     return this.crm.updateCustomer(ctx, id, toColumns(b, customerMap));
+  }
+
+  /** Merge this (duplicate) customer into another one. */
+  @Post('customers/:id/merge')
+  @RequirePermissions('crm.customers.manage')
+  mergeCustomer(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ intoId: z.string().uuid() }))) b: { intoId: string },
+  ) {
+    return this.crm.mergeCustomer(ctx, id, b.intoId);
   }
 
   @Post('customers/:id/contacts')

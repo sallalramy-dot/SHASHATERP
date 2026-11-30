@@ -137,6 +137,18 @@ from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm set
 - **Ctrl K**: search customers, quotations, orders, suppliers, products, projects, invoices and employees you have access to, or jump to any page.
 - **Dark theme and Arabic**: the moon and عربي buttons in the top bar. Arabic mirrors the layout right to left; see assumption 83 for what is translated so far.
 - **Approval trail**: documents under approval show each step, who acted and the controls that apply.
+- **Smart lists**: customers, quotations, sales orders, purchase orders, suppliers, products, invoices, bills, employees, service tickets and My approvals share one list. Search (press `/`), filter chips, sort by any column, group with subtotals, choose columns, compact rows, and export what you see to Excel. Ready-made views (for example _Overdue_ invoices or _Late deliveries_) sit above each list; **Save view** keeps your own, and you can share it with the company or copy its link.
+- **Excel import**: customers, suppliers and products import from an Excel sheet with a template, a preview, and a file of rows to fix. Quotation sections take lines pasted straight from Excel.
+- **Sheet mode**: the **Sheet** button on the products, customers and suppliers lists turns plain fields into cells you edit like Excel: Enter moves down, Ctrl+D copies the cell above, and a block pasted from Excel fills across and down. Each cell saves on its own through the same checks as the record page. Quotation lines work the same way, and rows pasted past the last line become new lines.
+- **Workbooks**: quotations, opportunities, projects and customers carry their own spreadsheets with formulas (=SUM, =IF, =VLOOKUP, $ references, fill down and right, copy and paste with Excel, undo). **Costing workbook** starts one laid out like SHASHAT's costing sheet, with exchange rates taken from Finance. Open and save .xlsx files, formulas included.
+- **Timeline**: the main records (quotations, orders, customers, suppliers, purchase orders, projects, invoices, bills, products, tickets) show comments next to their history. Type @ to mention a colleague; they are notified with a link.
+- **Needs attention**: one list of what went wrong or is about to (mentions, overdue invoices and bills, late deliveries, expiring quotations, low stock, missed SLAs, calibrations, failed jobs), filtered to what you may see.
+- **Requirements, files and proposals**: an opportunity holds the customer's requirements (scope, site, sizes, pixel pitch, deadline, budget), confirmed by a person, plus its drawings and RFQs with revisions. On a quotation, **Proposal** fills a technical or commercial template (Administration › Proposal templates) and prints it or saves it as PDF.
+- **Bulk actions**: select several approvals and approve, return or reject them together.
+- **Phones**: on a narrow screen each list row becomes a card.
+- **Exchange rates** (Finance › Exchange rates): one rate per currency per day; documents take the latest rate on or before their date.
+- **Credit control**: the customer page shows the credit limit, open receivables, overdue amount and what is available. An order that fails the check is blocked until finance releases credit for it.
+- **Away?** (My approvals): hand your approvals to a colleague for your leave dates; it ends by itself and the trail shows who acted for whom.
 
 AI is not part of this build. The foundations for adding it later safely are described in [docs/ai-readiness.md](docs/ai-readiness.md).
 
@@ -239,6 +251,15 @@ named person) and the amount from which a step applies. Saving creates a new
 version; requests already waiting keep the rule they started with. Only users
 with the `approvals.policies.manage` permission can change rules, and every
 change is in the audit log.
+
+## Bringing in records from before the ERP
+
+Run `tools/migration/extract.py` on a copy of the old OneDrive folders to get
+a batch file, upload it under **Administration › Data migration**, review the
+records (flagged ones need a note) and load the approved ones. Customers and
+suppliers are matched or created; old quotations, POs and invoices go into a
+read-only **Legacy archive** linked to each file. See
+[docs/data-migration.md](docs/data-migration.md).
 
 ## Tests
 

@@ -1,3 +1,4 @@
+import { rateOn } from '../fx/fx.service';
 import {
   Inject,
   Injectable,
@@ -9,10 +10,11 @@ import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { DB } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
-import { likePattern, loose } from '../../common/columns';
+import { likePattern, loose, normalizedName } from '../../common/columns';
 import { rethrowUnique } from '../../common/db-errors';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { commentTrnForReview, placeTrn } from '../../common/trn';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 
 type Row = Record<string, unknown>;
@@ -26,6 +28,7 @@ export async function fxToBase(
   executor: Kysely<DB>,
   companyId: string,
   currency: string,
+  onDate?: string,
 ): Promise<Decimal> {
   const company = await executor
     .selectFrom('companies')
@@ -33,10 +36,12 @@ export async function fxToBase(
     .where('id', '=', companyId)
     .executeTakeFirstOrThrow();
   if (currency === company.base_currency) return new Decimal(1);
+  const dated = await rateOn(executor, companyId, currency, onDate);
+  if (dated) return dated;
   const rate = (await settings.get(companyId, executor)).fx_rates[currency];
   if (!rate)
     throw new UnprocessableEntityException(
-      `No exchange rate for ${currency}. Add it under Quotation defaults, or give the rate.`,
+      `No exchange rate for ${currency}. Add it under Finance › Exchange rates, or give the rate.`,
     );
   return new Decimal(rate);
 }
@@ -147,7 +152,40 @@ export class SuppliersService {
     };
   }
 
-  async create(ctx: RequestContext, values: Row) {
+  /**
+   * Find a supplier by UAE TRN, else by name (ignoring case, punctuation and legal
+   * suffixes such as LLC). Used by data migration.
+   */
+  async findByTrnOrName(companyId: string, trn: string | null | undefined, name: string) {
+    if (trn) {
+      const byTrn = await this.db
+        .selectFrom('suppliers')
+        .select(['id', 'code', 'name'])
+        .where('company_id', '=', companyId)
+        .where((eb) => eb.or([eb('vat_trn', '=', trn), eb('vat_trn_as_printed', '=', trn.trim())]))
+        .executeTakeFirst();
+      if (byTrn) return byTrn;
+    }
+    const exact = await this.db
+      .selectFrom('suppliers')
+      .select(['id', 'code', 'name'])
+      .where('company_id', '=', companyId)
+      .where(sql<string>`lower(name)`, '=', name.trim().toLowerCase())
+      .executeTakeFirst();
+    if (exact) return exact;
+    // Same name without legal suffixes and punctuation; only when it is unambiguous.
+    const similar = await this.db
+      .selectFrom('suppliers')
+      .select(['id', 'code', 'name'])
+      .where('company_id', '=', companyId)
+      .where(normalizedName(sql.ref('name')), '=', normalizedName(sql.val(name)))
+      .limit(2)
+      .execute();
+    return similar.length === 1 ? similar[0] : undefined;
+  }
+
+  async create(ctx: RequestContext, input: Row) {
+    const { trnIssue: issue, ...values } = placeTrn(input);
     const companyId = ctx.companyId!;
     try {
       const id = await this.db.transaction().execute(async (trx) => {
@@ -174,6 +212,15 @@ export class SuppliersService {
           entityId: row.id,
           after: row,
         });
+        if (issue)
+          await commentTrnForReview(
+            trx,
+            ctx,
+            'supplier',
+            row.id,
+            values.vat_trn_as_printed as string,
+            issue,
+          );
         return row.id;
       });
       return this.get(companyId, id);
@@ -182,7 +229,8 @@ export class SuppliersService {
     }
   }
 
-  async update(ctx: RequestContext, id: string, patch: Row) {
+  async update(ctx: RequestContext, id: string, input: Row) {
+    const { trnIssue: issue, ...patch } = placeTrn(input);
     await this.db.transaction().execute(async (trx) => {
       const before = await trx
         .selectFrom('suppliers')
@@ -199,6 +247,15 @@ export class SuppliersService {
       if (patch.bank_details !== undefined)
         values.bank_details = JSON.stringify(patch.bank_details);
       await trx.updateTable('suppliers').set(loose(values)).where('id', '=', id).execute();
+      if (issue && patch.vat_trn_as_printed !== before.vat_trn_as_printed)
+        await commentTrnForReview(
+          trx,
+          ctx,
+          'supplier',
+          id,
+          patch.vat_trn_as_printed as string,
+          issue,
+        );
       await this.audit.record(trx, ctx, {
         // Status changes are the approved vendor list: audit them by name.
         action:

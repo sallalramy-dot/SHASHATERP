@@ -16,6 +16,10 @@ import {
   useAction,
   useApi,
 } from './ui';
+import { currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { t } from './i18n';
+import { Icon } from './icons';
 
 interface EmployeeRow {
   id: string;
@@ -611,11 +615,8 @@ export function ClaimPage({ id, canPost }: { id: string; canPost: boolean }) {
 // ---------------------------------------------------------------------------
 
 export function EmployeeList({ canCreate }: { canCreate: boolean }) {
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
   const [adding, setAdding] = useState(false);
-  const qs = new URLSearchParams({ ...(search && { search }), ...(status && { status }) });
-  const { data, error } = useApi<EmployeeRow[]>(`/hr/employees?${qs}`);
+  const { data, error } = useApi<EmployeeRow[]>('/hr/employees');
   const expiring = useApi<{
     documents: {
       id: string;
@@ -627,71 +628,92 @@ export function EmployeeList({ canCreate }: { canCreate: boolean }) {
       expired: boolean;
     }[];
   }>('/hr/employees/expiring-documents').data;
+  const columns: Column<EmployeeRow>[] = [
+    { key: 'no', label: t('No.'), value: (e) => e.employee_no },
+    {
+      key: 'name',
+      label: t('Name'),
+      value: (e) => name(e),
+      render: (e) => <strong>{name(e)}</strong>,
+    },
+    { key: 'title', label: t('Job title'), value: (e) => e.job_title ?? '' },
+    {
+      key: 'department',
+      label: t('Department'),
+      value: (e) => e.department_name ?? '',
+      facet: true,
+    },
+    { key: 'manager', label: t('Manager'), value: (e) => e.manager_name ?? '', facet: true },
+    {
+      key: 'grade',
+      label: t('Grade'),
+      value: (e) => e.grade_code ?? '',
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'joined',
+      label: t('Joined'),
+      value: (e) => e.join_date,
+      kind: 'date',
+      render: (e) => date(e.join_date),
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (e) => e.status,
+      kind: 'status',
+      facet: true,
+      render: (e) => <Status value={e.status} />,
+    },
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Employees</h2>
-        <input placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All</option>
-          {['probation', 'active', 'notice', 'terminated'].map((s) => (
-            <option key={s} value={s}>
-              {labelOf(s)}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canCreate && (
+    <DataTable
+      listKey="employees"
+      title={t('Employees')}
+      rows={data}
+      error={error}
+      columns={columns}
+      rowKey={(e) => e.id}
+      onOpen={(e) => go(`/employees/${e.id}`)}
+      userId={currentUserId() ?? undefined}
+      presets={[
+        {
+          name: 'Current staff',
+          state: { filters: { status: ['probation', 'active', 'notice'] } },
+        },
+        { name: 'On probation', state: { filters: { status: ['probation'] } } },
+        { name: 'By department', state: { group: 'department' } },
+      ]}
+      empty={t('No employees yet.')}
+      actions={
+        canCreate && (
           <button className="primary" onClick={() => setAdding(true)}>
-            New employee
+            <Icon name="plus" size={16} /> {t('New employee')}
           </button>
-        )}
-      </div>
-      <ErrorText error={error} />
-      {adding && <NewEmployee onCancel={() => setAdding(false)} />}
-      {!!expiring?.documents.length && (
-        <Card title="Documents expiring soon">
-          <ul>
-            {expiring.documents.map((d) => (
-              <li key={d.id}>
-                <Link to={`/employees/${d.employee_id}`}>
-                  {d.employee_no} {d.employee_name}
-                </Link>
-                : {labelOf(d.doc_type)} {d.expired ? 'expired' : 'expires'} {date(d.expiry_date)}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-      <table>
-        <thead>
-          <tr>
-            <th>No.</th>
-            <th>Name</th>
-            <th>Job title</th>
-            <th>Manager</th>
-            <th>Grade</th>
-            <th>Joined</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((e) => (
-            <tr key={e.id} className="click" onClick={() => go(`/employees/${e.id}`)}>
-              <td>{e.employee_no}</td>
-              <td>{name(e)}</td>
-              <td>{e.job_title}</td>
-              <td>{e.manager_name ?? '–'}</td>
-              <td>{e.grade_code ?? '–'}</td>
-              <td>{date(e.join_date)}</td>
-              <td>
-                <Status value={e.status} />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
+        )
+      }
+      intro={
+        <>
+          {adding && <NewEmployee onCancel={() => setAdding(false)} />}
+          {!!expiring?.documents.length && (
+            <Card title={t('Documents expiring soon')}>
+              <ul>
+                {expiring.documents.map((d) => (
+                  <li key={d.id}>
+                    <Link to={`/employees/${d.employee_id}`}>
+                      {d.employee_no} {d.employee_name}
+                    </Link>
+                    : {labelOf(d.doc_type)} {d.expired ? 'expired' : 'expires'}{' '}
+                    {date(d.expiry_date)}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </>
+      }
+    />
   );
 }
 

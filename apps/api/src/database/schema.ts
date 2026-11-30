@@ -282,6 +282,8 @@ export interface CustomersTable {
   status: Generated<'prospect' | 'active' | 'on_hold' | 'inactive'>;
   industry: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed: string | null;
+  vat_trn_issue: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;
@@ -289,6 +291,7 @@ export interface CustomersTable {
   billing_address: Json<Record<string, unknown>>;
   shipping_address: Json<Record<string, unknown>>;
   payment_terms: string | null;
+  credit_overdue_days: number | null;
   credit_limit: NumericNullable;
   currency: Generated<string>;
   account_manager_id: string | null;
@@ -565,6 +568,7 @@ export interface SalesOrdersTable {
   grand_total: Numeric;
   cost_total: Numeric;
   notes: string | null;
+  credit_release_id: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -606,6 +610,8 @@ export interface SuppliersTable {
   category: string | null;
   country: string | null;
   vat_trn: string | null;
+  vat_trn_as_printed: string | null;
+  vat_trn_issue: string | null;
   trade_license_no: string | null;
   email: string | null;
   phone: string | null;
@@ -2450,6 +2456,177 @@ export interface ScheduledJobRunsTable {
   triggered_by: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// Data migration (0007)
+// ---------------------------------------------------------------------------
+export type ImportRecordType =
+  | 'customer'
+  | 'supplier'
+  | 'quotation'
+  | 'customer_po'
+  | 'customer_invoice'
+  | 'supplier_po'
+  | 'costing_sheet';
+export type ImportRecordStatus = 'pending' | 'approved' | 'rejected' | 'loaded' | 'failed';
+export type LegacyDocumentType =
+  'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po' | 'costing_sheet';
+
+export interface FxRatesTable {
+  id: Generated<string>;
+  company_id: string;
+  currency: string;
+  rate_date: ColumnType<string, string, string>;
+  rate: ColumnType<string, string, string>;
+  source: Generated<string>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface CreditReleasesTable {
+  id: Generated<string>;
+  company_id: string;
+  customer_id: string;
+  max_amount: ColumnType<string, string, string>;
+  reason: string;
+  expires_at: Timestamp;
+  released_by: string;
+  released_at: Generated<Timestamp>;
+  used_by_order: string | null;
+  used_at: TimestampNullable;
+  revoked_at: TimestampNullable;
+}
+
+export interface SavedViewsTable {
+  id: Generated<string>;
+  company_id: string;
+  list_key: string;
+  name: string;
+  state: Json<Record<string, unknown>>;
+  shared: Generated<boolean>;
+  owner_id: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface WorkbooksTable {
+  id: Generated<string>;
+  company_id: string;
+  entity_type: 'quotation' | 'opportunity' | 'project' | 'customer';
+  entity_id: string;
+  title: string;
+  data: Json<WorkbookData>;
+  version: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  deleted_at: TimestampNullable;
+}
+export interface WorkbookData {
+  cells: Record<string, string>;
+  cols?: number;
+  rows?: number;
+  widths?: Record<string, number>;
+  /** Cells shown in bold (headers, totals). */
+  bold?: string[];
+}
+
+export interface RecordCommentsTable {
+  id: Generated<string>;
+  company_id: string;
+  entity_type: string;
+  entity_id: string;
+  author_id: string;
+  body: string;
+  mentions: ColumnType<string[], string[] | undefined, string[]>;
+  created_at: Timestamp;
+  deleted_at: TimestampNullable;
+}
+
+export interface RequirementsTable {
+  id: Generated<string>;
+  company_id: string;
+  opportunity_id: string;
+  data: Json<Record<string, unknown>>;
+  status: Generated<'draft' | 'confirmed'>;
+  source: Generated<'person' | 'assistant'>;
+  version: Generated<number>;
+  confirmed_by: string | null;
+  confirmed_at: TimestampNullable;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ProposalTemplatesTable {
+  id: Generated<string>;
+  company_id: string;
+  kind: 'technical' | 'commercial';
+  name: string;
+  body: string;
+  is_active: Generated<boolean>;
+  updated_by: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ImportBatchesTable {
+  id: Generated<string>;
+  company_id: string;
+  name: string;
+  source: string;
+  extractor: string | null;
+  status: Generated<'staged' | 'loaded' | 'discarded'>;
+  created_by: string | null;
+  created_at: Timestamp;
+  loaded_by: string | null;
+  loaded_at: TimestampNullable;
+}
+
+export interface ImportRecordsTable {
+  id: Generated<string>;
+  batch_id: string;
+  company_id: string;
+  record_type: ImportRecordType;
+  reference: string | null;
+  data: Json<Record<string, unknown>>;
+  source_path: string;
+  source_locator: string | null;
+  confidence: NumericNullable;
+  flags: Json<string[]>;
+  status: Generated<ImportRecordStatus>;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: TimestampNullable;
+  target_type: string | null;
+  target_id: string | null;
+  load_error: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface LegacyDocumentsTable {
+  id: Generated<string>;
+  company_id: string;
+  document_type: LegacyDocumentType;
+  number: string;
+  document_date: DateNullable;
+  customer_id: string | null;
+  supplier_id: string | null;
+  party_name: string | null;
+  project_ref: string | null;
+  currency: Generated<string>;
+  net_amount: NumericNullable;
+  vat_amount: NumericNullable;
+  total_amount: NumericNullable;
+  data: Json<Record<string, unknown>>;
+  source_path: string;
+  import_record_id: string | null;
+  created_by: string | null;
+  revision: Generated<number>;
+  created_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -2580,6 +2757,16 @@ export interface DB {
   access_reviews: AccessReviewsTable;
   access_review_items: AccessReviewItemsTable;
   scheduled_job_runs: ScheduledJobRunsTable;
+  import_batches: ImportBatchesTable;
+  import_records: ImportRecordsTable;
+  legacy_documents: LegacyDocumentsTable;
+  saved_views: SavedViewsTable;
+  fx_rates: FxRatesTable;
+  credit_releases: CreditReleasesTable;
+  workbooks: WorkbooksTable;
+  record_comments: RecordCommentsTable;
+  requirements: RequirementsTable;
+  proposal_templates: ProposalTemplatesTable;
 }
 
 export type User = Selectable<UsersTable>;

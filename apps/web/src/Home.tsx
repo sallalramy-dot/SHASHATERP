@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { t } from './i18n';
 import { ErrorText, useApi } from './ui';
+import { SalesHistoryCard } from './Legacy';
 
 interface Kpi {
   value?: number;
@@ -324,6 +325,7 @@ export function Home({ can, companyName }: { can: (p: string) => boolean; compan
       </div>
 
       <div className="dash">
+        <SalesHistoryCard />
         {data?.pipelineByStage && <PipelineCard stages={data.pipelineByStage} currency={cur} />}
         {data?.receivablesAgeing && <AgeingCard ageing={data.receivablesAgeing} currency={cur} />}
         {(can('governance.read') || (data?.alerts.length ?? 0) > 0) && (
@@ -358,7 +360,7 @@ function RevenueChart({
   data,
   currency,
 }: {
-  data: { month: string; revenue: number }[];
+  data: { month: string; revenue: number; legacy?: number }[];
   currency: string;
 }) {
   const max = Math.max(1, ...data.map((d) => d.revenue));
@@ -415,7 +417,10 @@ function RevenueChart({
                   fill="var(--chart-1)"
                   opacity={i === data.length - 1 ? 1 : 0.72}
                 >
-                  <title>{`${label(d.month)}: ${currency} ${full(d.revenue)}`}</title>
+                  <title>
+                    {`${label(d.month)}: ${currency} ${full(d.revenue)}`}
+                    {d.legacy ? ` (${full(d.legacy)} ${t('from invoices before the ERP')})` : ''}
+                  </title>
                 </rect>
                 <text
                   x={x + 26}

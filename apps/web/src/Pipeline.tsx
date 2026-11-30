@@ -1,6 +1,10 @@
 import { useState } from 'react';
+import { RecordTimeline } from './Timeline';
 import { api } from './api';
 import { Activities, type Customer } from './Customers';
+import { RecordFiles, RequirementsCard } from './Presales';
+import { RecordWorkbooks } from './Workbook';
+import { LeadsByYear } from './Leads';
 import { Card, date, ErrorText, Field, go, Link, money, Status, useAction, useApi } from './ui';
 
 const STAGES = ['lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost'] as const;
@@ -71,6 +75,7 @@ export function Pipeline({
         <span className="grow" />
         {canEdit && <button onClick={() => setCreating(true)}>New opportunity</button>}
       </div>
+      {!customerFilter && <LeadsByYear />}
       {creating && (
         <Card title="New opportunity">
           <OpportunityForm
@@ -388,6 +393,10 @@ export function OpportunityPage({
         canEdit={canEdit}
         onChange={reload}
       />
+      <RequirementsCard opportunityId={o.id} canEdit={canEdit} />
+      <RecordFiles entityType="opportunity" entityId={o.id} />
+      <RecordWorkbooks entityType="opportunity" entityId={o.id} canCreate={canEdit} />
+      <RecordTimeline entityType="opportunity" entityId={id} />
     </section>
   );
 }

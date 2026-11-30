@@ -54,6 +54,8 @@ export const PERMISSIONS = {
   'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
   'sales.orders.read': 'View sales orders',
   'sales.orders.manage': 'Convert quotations to sales orders and update orders',
+  'sales.credit.override':
+    'Release a sales order that fails the credit check (credit limit, credit hold or overdue invoices), with a reason',
 
   // Procurement
   'procurement.suppliers.read': 'View suppliers and their price lists',
@@ -126,6 +128,11 @@ export const PERMISSIONS = {
   'governance.read': 'Segregation-of-duties report, control report, access reviews and job runs',
   'governance.manage': 'Edit segregation-of-duties rules, start access reviews, run data retention',
   'governance.sod.override': 'Grant a role despite a blocking conflict, recording an exception',
+
+  // Data migration from pre-ERP files
+  'migration.read': 'View import batches, staged records and the legacy document archive',
+  'migration.review': 'Approve, correct or reject staged import records',
+  'migration.load': 'Upload import batches and load approved records into the ERP',
 
   // Platform (integrations, MES and future assistants)
   'platform.integrations.read':

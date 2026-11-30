@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, currentCompany, hasToken, setCompany, setDevToken } from './api';
+import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react';
+import {
+  api,
+  currentCompany,
+  hasToken,
+  setCompany,
+  setCurrentUserId,
+  setDevToken,
+  setPermissions,
+} from './api';
+import { FeedbackHost } from './feedback';
 import {
   loadSignInConfig,
   signInWithMicrosoft,
@@ -7,85 +16,108 @@ import {
   type SignInConfig,
 } from './auth';
 import { CommandBar } from './CommandBar';
-import { Home } from './Home';
 import { Icon, type IconName } from './icons';
 import { applyPrefs, currentLang, initialTheme, t, type Lang, type Theme } from './i18n';
-import { CompanySettings, SalesSettingsPage, Users } from './Admin';
-import { CustomerList, CustomerPage } from './Customers';
-import { Inbox } from './Inbox';
-import { OpportunityPage, Pipeline } from './Pipeline';
-import { Policies } from './Policies';
-import { BomPage, ProductList, ProductPage } from './Products';
-import { QuotationList, QuotationPage } from './Quotations';
-import {
-  PurchaseOrderList,
-  PurchaseOrderPage,
-  RequisitionList,
-  RequisitionPage,
-  RfqList,
-  RfqPage,
-  SupplierList,
-  SupplierPage,
-} from './Procurement';
-import {
-  AssetPage,
-  AssetsPage,
-  BankingPage,
-  BillList,
-  BillPage,
-  FinanceHome,
-  FinanceSettings,
-  InvoiceList,
-  InvoicePage,
-  JournalList,
-  JournalPage,
-  PaymentList,
-  PaymentPage,
-  ReportsPage,
-  VatPage,
-} from './Finance';
-import { AccessReviewPage, AccessReviews, ControlReport, JobsPage, SodPage } from './Governance';
-import {
-  ClaimPage,
-  EmployeeList,
-  EmployeePage,
-  HrSettingsPage,
-  LeaveDesk,
-  MyHr,
-  PayrollList,
-  PayrollPage,
-} from './HR';
-import {
-  EquipmentList,
-  EquipmentPage,
-  ReliabilityPage,
-  WorkOrderList,
-  WorkOrderPage,
-} from './Maintenance';
-import { ProjectList, ProjectPage } from './Projects';
-import {
-  AssetPage as InstalledAssetPage,
-  InstalledBase,
-  RmaList,
-  RmaPage,
-  SlaReportPage,
-  TicketList,
-  TicketPage,
-} from './Service';
-import { SalesOrderList, SalesOrderPage } from './SalesOrders';
-import {
-  AdjustmentList,
-  AdjustmentPage,
-  CountList,
-  CountPage,
-  LabelsPage,
-  MovementsPage,
-  NewReceipt,
-  ReceiptList,
-  ReceiptPage,
-  StockPage,
-  WarehousesPage,
-} from './Stores';
+
+/**
+ * Screens load on first use, one file per module, so the first page opens
+ * fast and each module downloads only when someone opens it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyScreen = ComponentType<any>;
+function lazyScreen<M extends Record<K, AnyScreen>, K extends keyof M>(
+  load: () => Promise<M>,
+  name: K,
+) {
+  return lazy(() => load().then((m) => ({ default: m[name] as M[K] })));
+}
+const FxRatesPage = lazyScreen(() => import('./Controls'), 'FxRatesPage');
+const WorkbookPage = lazyScreen(() => import('./Workbook'), 'WorkbookPage');
+const ExceptionsPage = lazyScreen(() => import('./Timeline'), 'ExceptionsPage');
+const ProposalPage = lazyScreen(() => import('./Presales'), 'ProposalPage');
+const ProposalTemplatesPage = lazyScreen(() => import('./Presales'), 'ProposalTemplatesPage');
+const Home = lazyScreen(() => import('./Home'), 'Home');
+const CompanySettings = lazyScreen(() => import('./Admin'), 'CompanySettings');
+const SalesSettingsPage = lazyScreen(() => import('./Admin'), 'SalesSettingsPage');
+const Users = lazyScreen(() => import('./Admin'), 'Users');
+const CustomerList = lazyScreen(() => import('./Customers'), 'CustomerList');
+const CustomerPage = lazyScreen(() => import('./Customers'), 'CustomerPage');
+const Inbox = lazyScreen(() => import('./Inbox'), 'Inbox');
+const OpportunityPage = lazyScreen(() => import('./Pipeline'), 'OpportunityPage');
+const Pipeline = lazyScreen(() => import('./Pipeline'), 'Pipeline');
+const Policies = lazyScreen(() => import('./Policies'), 'Policies');
+const LegacyDocumentPage = lazyScreen(() => import('./Legacy'), 'LegacyDocumentPage');
+const LegacyDocuments = lazyScreen(() => import('./Migration'), 'LegacyDocuments');
+const MigrationBatchPage = lazyScreen(() => import('./Migration'), 'MigrationBatchPage');
+const MigrationBatches = lazyScreen(() => import('./Migration'), 'MigrationBatches');
+const BomPage = lazyScreen(() => import('./Products'), 'BomPage');
+const ProductList = lazyScreen(() => import('./Products'), 'ProductList');
+const ProductPage = lazyScreen(() => import('./Products'), 'ProductPage');
+const QuotationList = lazyScreen(() => import('./Quotations'), 'QuotationList');
+const QuotationPage = lazyScreen(() => import('./Quotations'), 'QuotationPage');
+const PurchaseOrderList = lazyScreen(() => import('./Procurement'), 'PurchaseOrderList');
+const PurchaseOrderPage = lazyScreen(() => import('./Procurement'), 'PurchaseOrderPage');
+const RequisitionList = lazyScreen(() => import('./Procurement'), 'RequisitionList');
+const RequisitionPage = lazyScreen(() => import('./Procurement'), 'RequisitionPage');
+const RfqList = lazyScreen(() => import('./Procurement'), 'RfqList');
+const RfqPage = lazyScreen(() => import('./Procurement'), 'RfqPage');
+const SupplierList = lazyScreen(() => import('./Procurement'), 'SupplierList');
+const SupplierPage = lazyScreen(() => import('./Procurement'), 'SupplierPage');
+const AssetPage = lazyScreen(() => import('./Finance'), 'AssetPage');
+const AssetsPage = lazyScreen(() => import('./Finance'), 'AssetsPage');
+const BankingPage = lazyScreen(() => import('./Finance'), 'BankingPage');
+const BillList = lazyScreen(() => import('./Finance'), 'BillList');
+const BillPage = lazyScreen(() => import('./Finance'), 'BillPage');
+const FinanceHome = lazyScreen(() => import('./Finance'), 'FinanceHome');
+const FinanceSettings = lazyScreen(() => import('./Finance'), 'FinanceSettings');
+const InvoiceList = lazyScreen(() => import('./Finance'), 'InvoiceList');
+const InvoicePage = lazyScreen(() => import('./Finance'), 'InvoicePage');
+const JournalList = lazyScreen(() => import('./Finance'), 'JournalList');
+const JournalPage = lazyScreen(() => import('./Finance'), 'JournalPage');
+const PaymentList = lazyScreen(() => import('./Finance'), 'PaymentList');
+const PaymentPage = lazyScreen(() => import('./Finance'), 'PaymentPage');
+const ReportsPage = lazyScreen(() => import('./Finance'), 'ReportsPage');
+const VatPage = lazyScreen(() => import('./Finance'), 'VatPage');
+const AccessReviewPage = lazyScreen(() => import('./Governance'), 'AccessReviewPage');
+const AccessReviews = lazyScreen(() => import('./Governance'), 'AccessReviews');
+const ControlReport = lazyScreen(() => import('./Governance'), 'ControlReport');
+const JobsPage = lazyScreen(() => import('./Governance'), 'JobsPage');
+const SodPage = lazyScreen(() => import('./Governance'), 'SodPage');
+const ClaimPage = lazyScreen(() => import('./HR'), 'ClaimPage');
+const EmployeeList = lazyScreen(() => import('./HR'), 'EmployeeList');
+const EmployeePage = lazyScreen(() => import('./HR'), 'EmployeePage');
+const HrSettingsPage = lazyScreen(() => import('./HR'), 'HrSettingsPage');
+const LeaveDesk = lazyScreen(() => import('./HR'), 'LeaveDesk');
+const MyHr = lazyScreen(() => import('./HR'), 'MyHr');
+const PayrollList = lazyScreen(() => import('./HR'), 'PayrollList');
+const PayrollPage = lazyScreen(() => import('./HR'), 'PayrollPage');
+const EquipmentList = lazyScreen(() => import('./Maintenance'), 'EquipmentList');
+const EquipmentPage = lazyScreen(() => import('./Maintenance'), 'EquipmentPage');
+const ReliabilityPage = lazyScreen(() => import('./Maintenance'), 'ReliabilityPage');
+const WorkOrderList = lazyScreen(() => import('./Maintenance'), 'WorkOrderList');
+const WorkOrderPage = lazyScreen(() => import('./Maintenance'), 'WorkOrderPage');
+const ProjectList = lazyScreen(() => import('./Projects'), 'ProjectList');
+const ProjectPage = lazyScreen(() => import('./Projects'), 'ProjectPage');
+const InstalledAssetPage = lazyScreen(() => import('./Service'), 'AssetPage');
+const InstalledBase = lazyScreen(() => import('./Service'), 'InstalledBase');
+const RmaList = lazyScreen(() => import('./Service'), 'RmaList');
+const RmaPage = lazyScreen(() => import('./Service'), 'RmaPage');
+const SlaReportPage = lazyScreen(() => import('./Service'), 'SlaReportPage');
+const TicketList = lazyScreen(() => import('./Service'), 'TicketList');
+const TicketPage = lazyScreen(() => import('./Service'), 'TicketPage');
+const SalesOrderList = lazyScreen(() => import('./SalesOrders'), 'SalesOrderList');
+const SalesOrderPage = lazyScreen(() => import('./SalesOrders'), 'SalesOrderPage');
+const AdjustmentList = lazyScreen(() => import('./Stores'), 'AdjustmentList');
+const AdjustmentPage = lazyScreen(() => import('./Stores'), 'AdjustmentPage');
+const CountList = lazyScreen(() => import('./Stores'), 'CountList');
+const CountPage = lazyScreen(() => import('./Stores'), 'CountPage');
+const LabelsPage = lazyScreen(() => import('./Stores'), 'LabelsPage');
+const MovementsPage = lazyScreen(() => import('./Stores'), 'MovementsPage');
+const NewReceipt = lazyScreen(() => import('./Stores'), 'NewReceipt');
+const ReceiptList = lazyScreen(() => import('./Stores'), 'ReceiptList');
+const ReceiptPage = lazyScreen(() => import('./Stores'), 'ReceiptPage');
+const StockPage = lazyScreen(() => import('./Stores'), 'StockPage');
+const WarehousesPage = lazyScreen(() => import('./Stores'), 'WarehousesPage');
 
 interface Company {
   id: string;
@@ -114,7 +146,8 @@ interface Module {
 
 /** The current hash route, e.g. "#/quotations/123" → ["quotations", "123"]. */
 function useRoute() {
-  const read = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const read = () =>
+    window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
   const [route, setRoute] = useState(read);
   useEffect(() => {
     const on = () => {
@@ -167,6 +200,7 @@ export function App() {
       const m = await api<Me>('/auth/me');
       if (!m.companies.some((c) => c.id === currentCompany()))
         setCompany(m.companies[0]?.id ?? null);
+      setCurrentUserId(m.user.id);
       setMe(m);
     } catch (e) {
       setDevToken(null);
@@ -204,6 +238,7 @@ export function App() {
   if (!me) return <SignIn config={signIn} onSignedIn={load} error={error} />;
 
   const company = me.companies.find((c) => c.id === currentCompany()) ?? me.companies[0];
+  setPermissions(company?.permissions ?? []);
   const can = (p: string) => !!company?.permissions.includes(p);
   const modules: Module[] = [
     {
@@ -220,6 +255,13 @@ export function App() {
       icon: 'approvals',
       badge: inboxCount,
       items: [{ path: 'inbox', label: 'My approvals', show: can('approvals.requests.act') }],
+    },
+    {
+      key: 'attention',
+      zone: 'work',
+      label: 'Needs attention',
+      icon: 'bell',
+      items: [{ path: 'attention', label: 'Needs attention', show: true }],
     },
     {
       key: 'my-hr',
@@ -300,6 +342,7 @@ export function App() {
         { path: 'banking', label: 'Bank reconciliation', show: can('finance.read') },
         { path: 'assets', label: 'Fixed assets', show: can('finance.read') },
         { path: 'vat', label: 'VAT returns', show: can('finance.read') },
+        { path: 'fx-rates', label: 'Exchange rates', show: can('finance.read') },
         { path: 'finance-reports', label: 'Reports', show: can('finance.reports.read') },
         { path: 'finance-settings', label: 'Settings', show: can('finance.read') },
       ],
@@ -360,7 +403,13 @@ export function App() {
         { path: 'users', label: 'Users', show: can('iam.users.read') },
         { path: 'company', label: 'Company', show: can('org.companies.read') },
         { path: 'sales-settings', label: 'Quotation defaults', show: can('sales.settings.manage') },
+        {
+          path: 'proposal-templates',
+          label: 'Proposal templates',
+          show: can('sales.settings.manage'),
+        },
         { path: 'policies', label: 'Approval rules', show: can('approvals.policies.read') },
+        { path: 'migration', label: 'Data migration', show: can('migration.read') },
       ],
     },
   ];
@@ -376,6 +425,7 @@ export function App() {
         boms: 'products',
         labels: 'warehouses',
         'hr-claims': 'my-hr',
+        'legacy-documents': 'migration',
       } as Record<string, string>
     )[page ?? ''] ?? page;
   const current = visible.find((m) => m.items.some((i) => i.path === section));
@@ -398,13 +448,34 @@ export function App() {
           canComplete={can('governance.manage') && can('iam.roles.manage')}
         />
       );
-    if (section !== 'home' && !allowed.includes(section))
+    // Workbooks check access against the record they belong to (on the server).
+    // A legacy document checks its own type's permission on the server.
+    if (
+      !['home', 'workbooks', 'proposals', 'legacy'].includes(section) &&
+      !allowed.includes(section)
+    )
       return <p className="error">{t('You do not have access to this page.')}</p>;
     switch (page) {
       case 'home':
         return <Home can={can} companyName={company?.legal_name ?? ''} />;
       case 'inbox':
         return <Inbox />;
+      case 'attention':
+        return <ExceptionsPage />;
+      case 'migration':
+        return id ? (
+          <MigrationBatchPage
+            id={id}
+            canReview={can('migration.review')}
+            canLoad={can('migration.load')}
+          />
+        ) : (
+          <MigrationBatches canLoad={can('migration.load')} />
+        );
+      case 'legacy':
+        return id ? <LegacyDocumentPage id={id} /> : null;
+      case 'legacy-documents':
+        return <LegacyDocuments />;
       case 'policies':
         return <Policies canEdit={can('approvals.policies.manage')} />;
       case 'pipeline':
@@ -555,6 +626,14 @@ export function App() {
         );
       case 'vat':
         return <VatPage canManage={can('finance.vat.manage')} />;
+      case 'fx-rates':
+        return <FxRatesPage />;
+      case 'workbooks':
+        return id ? <WorkbookPage id={id} /> : null;
+      case 'proposals':
+        return id && route[2] ? <ProposalPage quotationId={id} templateId={route[2]} /> : null;
+      case 'proposal-templates':
+        return <ProposalTemplatesPage canManage={can('sales.settings.manage')} />;
       case 'finance-reports':
         return <ReportsPage />;
       case 'finance-settings':
@@ -834,9 +913,12 @@ export function App() {
             </nav>
           </div>
         )}
-        <main key={`${company?.id}-${lang}`}>{screen()}</main>
+        <main key={`${company?.id}-${lang}`}>
+          <Suspense fallback={<PageLoading />}>{screen()}</Suspense>
+        </main>
       </div>
       {palette && <CommandBar commands={commands} can={can} onClose={() => setPalette(false)} />}
+      <FeedbackHost />
     </div>
   );
 }
@@ -919,6 +1001,16 @@ function Brand() {
         width="220"
         height="57"
       />
+    </div>
+  );
+}
+
+function PageLoading() {
+  return (
+    <div className="page-loading" aria-busy="true" aria-label={t('Loading…')}>
+      <span className="sk sk-title" />
+      <span className="sk sk-bar" />
+      <span className="sk sk-block" />
     </div>
   );
 }

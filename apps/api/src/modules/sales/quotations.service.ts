@@ -1,3 +1,4 @@
+import { ratesOn } from '../fx/fx.service';
 import {
   BadRequestException,
   ConflictException,
@@ -359,7 +360,10 @@ export class QuotationsService implements OnModuleInit {
           ...(input.quoteDate && { quote_date: input.quoteDate }),
           validity_days: input.validityDays ?? settings.validity_days,
           currency: company.base_currency,
-          fx_rates: JSON.stringify(input.fxRates ?? settings.fx_rates),
+          fx_rates: JSON.stringify(
+            input.fxRates ??
+              (await ratesOn(trx, companyId, settings.fx_rates, input.quoteDate ?? undefined)),
+          ),
           vat_rate: company.default_vat_rate,
           incoterms: input.incoterms ?? settings.incoterms,
           payment_terms: input.paymentTerms ?? settings.payment_terms,

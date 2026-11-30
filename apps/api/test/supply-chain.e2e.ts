@@ -193,7 +193,10 @@ describe('supply chain (e2e)', () => {
         })
         .expect(201);
       localSupplier = b.body.id;
-      await buyer.post('/suppliers').send({ name: 'Bad', vatTrn: '12' }).expect(400);
+      await buyer
+        .post('/suppliers')
+        .send({ name: 'Bad', vatTrn: '1'.repeat(41) })
+        .expect(400);
 
       await buyer
         .put(`/suppliers/${ledSupplier}/items`)

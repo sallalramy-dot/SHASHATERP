@@ -56,11 +56,8 @@ const supplierBody = z.object({
   status: z.enum(['prospective', 'approved', 'on_hold', 'blocked']).optional(),
   category: text(100),
   country: text(100),
-  vatTrn: z
-    .string()
-    .regex(/^\d{15}$/, 'UAE TRN has 15 digits')
-    .nullable()
-    .optional(),
+  // Any TRN is accepted: one that is not 15 digits is kept as printed, with the reason.
+  vatTrn: z.string().trim().max(40).nullable().optional(),
   tradeLicenseNo: text(50),
   email: z.string().email().nullable().optional(),
   phone: text(50),

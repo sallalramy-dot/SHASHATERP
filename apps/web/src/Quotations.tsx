@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { api } from './api';
+import { useEffect, useRef, useState } from 'react';
+import { RecordTimeline } from './Timeline';
+import { api, currentUserId } from './api';
+import { DataTable, type Column } from './DataTable';
+import { parsePasted } from './excel';
+import { ask, toast } from './feedback';
+import { t } from './i18n';
+import { Icon } from './icons';
+import { useSheetKeys } from './sheet';
+import { ProposalButton, RecordFiles } from './Presales';
+import { RecordWorkbooks } from './Workbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -18,6 +27,15 @@ import {
   useAction,
   useApi,
 } from './ui';
+import {
+  LEGACY_PREFIX,
+  legacyStatus,
+  openRow,
+  partyOf,
+  projectOf,
+  useLegacyRows,
+  withLegacy,
+} from './Legacy';
 
 // ---------------------------------------------------------------------------
 // Types (as returned by the API; cost fields are absent without permission)
@@ -149,92 +167,132 @@ interface QuoteRow {
 }
 
 export function QuotationList({ canCreate }: { canCreate: boolean }) {
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
-  const qs = new URLSearchParams({
-    ...(search && { search }),
-    ...(status && { status }),
-  }).toString();
-  const { data, error } = useApi<QuoteRow[]>(`/quotations${qs ? `?${qs}` : ''}`);
+  const live = useApi<QuoteRow[]>('/quotations');
+  const legacy = useLegacyRows<QuoteRow>('quotation', (d) => ({
+    id: LEGACY_PREFIX + d.id,
+    number: d.number,
+    revision: 0,
+    status: legacyStatus(d),
+    customer_name: partyOf(d),
+    project_name: projectOf(d),
+    quote_date: d.document_date ?? '',
+    max_grand_total: d.total_amount,
+    salesperson_name: null,
+    option_count: '1',
+  }));
+  const data = withLegacy(live.data, legacy);
+  const error = live.error;
   const [creating, setCreating] = useState(false);
   const showMargin = data?.some((q) => 'min_margin_pct' in q);
+  const columns: Column<QuoteRow>[] = [
+    {
+      key: 'number',
+      label: t('Number'),
+      value: (q) => q.number,
+      render: (q) => (
+        <>
+          <strong>{q.number}</strong>
+          {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
+        </>
+      ),
+    },
+    {
+      key: 'customer',
+      label: t('Customer / project'),
+      value: (q) => `${q.customer_name} ${q.project_name ?? ''}`,
+      render: (q) => (
+        <>
+          {q.customer_name}
+          <div className="muted">
+            {q.project_name}
+            {Number(q.option_count) > 1 && ` · ${q.option_count} options`}
+          </div>
+        </>
+      ),
+    },
+    {
+      key: 'customer_name',
+      label: t('Customer'),
+      value: (q) => q.customer_name,
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'date',
+      label: t('Date'),
+      value: (q) => q.quote_date,
+      kind: 'date',
+      render: (q) => date(q.quote_date),
+    },
+    {
+      key: 'salesperson',
+      label: t('Salesperson'),
+      value: (q) => q.salesperson_name ?? '',
+      facet: true,
+      hidden: true,
+    },
+    {
+      key: 'status',
+      label: t('Status'),
+      value: (q) => q.status,
+      kind: 'status',
+      facet: true,
+      render: (q) => <Status value={q.status} />,
+    },
+    {
+      key: 'total',
+      label: t('Total incl. VAT'),
+      value: (q) => q.max_grand_total,
+      kind: 'money',
+      total: true,
+      render: (q) => (
+        <>
+          {Number(q.option_count) > 1 && <span className="muted">up to </span>}
+          {money(q.max_grand_total)}
+        </>
+      ),
+    },
+    ...(showMargin
+      ? [
+          {
+            key: 'margin',
+            label: t('Margin'),
+            value: (q: QuoteRow) => (q.min_margin_pct == null ? null : Number(q.min_margin_pct)),
+            kind: 'number' as const,
+            render: (q: QuoteRow) => pct(q.min_margin_pct),
+          },
+        ]
+      : []),
+  ];
   return (
-    <section>
-      <div className="toolbar">
-        <h2>Quotations</h2>
-        <input
-          placeholder="Search number, project, customer"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All open and closed</option>
-          {[
-            'draft',
-            'pending_approval',
-            'approved',
-            'sent',
-            'accepted',
-            'declined',
-            'rejected',
-            'cancelled',
-          ].map((s) => (
-            <option key={s} value={s}>
-              {s.replace('_', ' ')}
-            </option>
-          ))}
-        </select>
-        <span className="grow" />
-        {canCreate && <button onClick={() => setCreating(true)}>New quotation</button>}
-      </div>
-      {creating && <NewQuotation onCancel={() => setCreating(false)} />}
-      <ErrorText error={error} />
-      <table>
-        <thead>
-          <tr>
-            <th>Number</th>
-            <th>Customer / project</th>
-            <th>Date</th>
-            <th>Status</th>
-            <th className="num">Total incl. VAT</th>
-            {showMargin && <th className="num">Margin</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {data?.map((q) => (
-            <tr key={q.id} className="click" onClick={() => go(`/quotations/${q.id}`)}>
-              <td>
-                <strong>{q.number}</strong>
-                {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
-              </td>
-              <td>
-                {q.customer_name}
-                <div className="muted">
-                  {q.project_name}
-                  {Number(q.option_count) > 1 && ` · ${q.option_count} options`}
-                </div>
-              </td>
-              <td>{date(q.quote_date)}</td>
-              <td>
-                <Status value={q.status} />
-              </td>
-              <td className="num">
-                {Number(q.option_count) > 1 && <span className="muted">up to </span>}
-                {money(q.max_grand_total)}
-              </td>
-              {showMargin && <td className="num">{pct(q.min_margin_pct)}</td>}
-            </tr>
-          ))}
-          {data?.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">
-                No quotations.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </section>
+    <>
+      <DataTable
+        listKey="quotations"
+        title={t('Quotations')}
+        rows={data}
+        error={error}
+        columns={columns}
+        rowKey={(q) => q.id}
+        onOpen={(q) => openRow(q, (id) => `/quotations/${id}`)}
+        userId={currentUserId() ?? undefined}
+        presets={[
+          { name: 'Drafts', state: { filters: { status: ['draft'] } } },
+          { name: 'Awaiting approval', state: { filters: { status: ['pending_approval'] } } },
+          { name: 'Sent to customer', state: { filters: { status: ['approved', 'sent'] } } },
+          { name: 'Won', state: { filters: { status: ['accepted'] } } },
+          { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
+        ]}
+        empty={t('No quotations.')}
+        actions={
+          canCreate && (
+            <button className="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" size={16} /> {t('New quotation')}
+            </button>
+          )
+        }
+        intro={creating && <NewQuotation onCancel={() => setCreating(false)} />}
+      />
+    </>
   );
 }
 
@@ -428,6 +486,11 @@ export function QuotationPage({
   const [tab, setTab] = useState(0);
   const [converting, setConverting] = useState(false);
   const action = useAction();
+  // Spreadsheet keys on the line tables: Enter/arrows, Ctrl+D, and pasting
+  // blocks from Excel (rows past the end become new lines).
+  const linesRef = useRef<HTMLDivElement>(null);
+  const extraRows = useRef<(rows: string[][], col: number, cell: Element) => void>(undefined);
+  useSheetKeys(linesRef, { onExtraRows: (r, c, el) => extraRows.current?.(r, c, el) });
 
   useEffect(() => {
     if (q) {
@@ -445,42 +508,143 @@ export function QuotationPage({
     JSON.stringify(options) !== JSON.stringify(editableCopy(q.options));
   const option = options[tab] ?? options[0];
 
-  const setOption = (patch: Partial<Option>) =>
-    setOptions(options.map((o, i) => (i === tab ? { ...o, ...patch } : o)));
-  const setSection = (si: number, patch: Partial<Section>) =>
-    setOption({ sections: option.sections.map((s, i) => (i === si ? { ...s, ...patch } : s)) });
+  // Updates read the latest state, so several cells changed at once (a paste
+  // from Excel) all apply.
+  const at = Math.min(tab, options.length - 1);
+  const setOption = (patch: Partial<Option> | ((o: Option) => Partial<Option>)) =>
+    setOptions((prev) =>
+      (prev ?? []).map((o, i) =>
+        i === at ? { ...o, ...(typeof patch === 'function' ? patch(o) : patch) } : o,
+      ),
+    );
+  const setSection = (si: number, patch: Partial<Section> | ((s: Section) => Partial<Section>)) =>
+    setOption((o) => ({
+      sections: o.sections.map((s, i) =>
+        i === si ? { ...s, ...(typeof patch === 'function' ? patch(s) : patch) } : s,
+      ),
+    }));
   const setLine = (si: number, li: number, patch: Partial<Line>) =>
-    setSection(si, {
-      lines: option.sections[si].lines.map((l, i) => (i === li ? { ...l, ...patch } : l)),
-    });
-  const addLine = (si: number, line: Partial<Line>) =>
-    setSection(si, {
+    setSection(si, (s) => ({
+      lines: s.lines.map((l, i) => (i === li ? { ...l, ...patch } : l)),
+    }));
+  const addLine = (si: number, line: Partial<Line>) => addLines(si, [line]);
+  const addLines = (si: number, added: Partial<Line>[]) =>
+    setSection(si, (s) => ({
       lines: [
-        ...option.sections[si].lines,
-        {
-          id: newId(),
-          product_id: null,
-          model: '',
-          description: '',
-          client_reference: null,
-          quantity: '1',
-          uom: 'EA',
-          print_mode: 'show',
-          unit_price_override: null,
-          unit_price: '0',
-          line_total: '0',
-          ...(canCost && {
-            cost_method: 'manual' as const,
-            unit_cost: '0',
-            cost_currency: settings.data?.default_cost_currency ?? 'USD',
-            supplier_discount_pct: '0',
-            shipping_pct: settings.data?.default_shipping_pct ?? '20',
-            margin_pct: settings.data?.default_margin_pct ?? '52',
-          }),
-          ...line,
-        },
+        ...s.lines,
+        ...added.map(
+          (line) =>
+            ({
+              id: newId(),
+              product_id: null,
+              model: '',
+              description: '',
+              client_reference: null,
+              quantity: '1',
+              uom: 'EA',
+              print_mode: 'show',
+              unit_price_override: null,
+              unit_price: '0',
+              line_total: '0',
+              ...(canCost && {
+                cost_method: 'manual' as const,
+                unit_cost: '0',
+                cost_currency: settings.data?.default_cost_currency ?? 'USD',
+                supplier_discount_pct: '0',
+                shipping_pct: settings.data?.default_shipping_pct ?? '20',
+                margin_pct: settings.data?.default_margin_pct ?? '52',
+              }),
+              ...line,
+            }) as Line,
+        ),
       ],
+    }));
+  // The editable field in each column of the lines table (null = read-only).
+  const lineFields: (keyof Line | null)[] = [
+    'model',
+    'description',
+    'quantity',
+    'print_mode',
+    ...(canCost
+      ? ([
+          'unit_cost',
+          'cost_currency',
+          'supplier_discount_pct',
+          'shipping_pct',
+          'margin_pct',
+          null,
+        ] as const)
+      : []),
+    'unit_price_override',
+    null,
+    null,
+  ];
+  extraRows.current = (rows, startCol, cell) => {
+    const si = Number(cell.closest('[data-section]')?.getAttribute('data-section'));
+    if (!canEdit || !Number.isInteger(si)) return;
+    const n = (v: string) => v.replace(/[, ]/g, '');
+    const lines = rows.map((values) => {
+      const line: Record<string, string | null> = {};
+      let c = startCol;
+      for (const v of values) {
+        while (c < lineFields.length && !lineFields[c]) c++;
+        const f = lineFields[c++];
+        if (!f || v === '') continue;
+        if (f === 'print_mode') line[f] = /^h/i.test(v) ? 'hidden' : 'show';
+        else if (f === 'cost_currency') line[f] = v.toUpperCase();
+        else if (f === 'model' || f === 'description') line[f] = v;
+        else if (Number.isFinite(Number(n(v)))) line[f] = n(v);
+      }
+      const p = products.data?.find(
+        (x) => x.sku.toLowerCase() === (line.model ?? '').toLowerCase(),
+      );
+      return {
+        ...line,
+        product_id: p?.id ?? null,
+        description: line.description || p?.description || p?.name || line.model || '',
+        uom: p?.uom || 'EA',
+      } as Partial<Line>;
     });
+    addLines(si, lines);
+    toast(t('{n} lines added from the paste. Check them, then save.', { n: lines.length }));
+  };
+  /**
+   * Paste rows copied from Excel: Model, Description, Qty, UoM and, for
+   * people who see costs, Unit cost and Currency. A model that matches a
+   * product SKU links the line to that product.
+   */
+  const pasteLines = async (si: number) => {
+    const cols = canCost
+      ? 'Model · Description · Qty · UoM · Unit cost · Currency'
+      : 'Model · Description · Qty · UoM';
+    const text = await ask(t('Paste lines from Excel'), {
+      label: t('Copy the rows in Excel (without the header) and paste them here'),
+      multiline: true,
+      required: true,
+      confirm: t('Add lines'),
+      body: t('Columns in this order: {cols}', { cols }),
+    });
+    if (!text) return;
+    const rows = parsePasted(text);
+    const lines = rows.map((r) => {
+      const [model = '', description = '', qty = '1', uom = '', cost = '', currency = ''] = r;
+      const p = products.data?.find((x) => x.sku.toLowerCase() === model.toLowerCase());
+      const n = (v: string) => v.replace(/[, ]/g, '');
+      return {
+        product_id: p?.id ?? null,
+        model: model || null,
+        description: description || p?.description || p?.name || model,
+        quantity: Number.isFinite(Number(n(qty))) && n(qty) ? n(qty) : '1',
+        uom: uom || p?.uom || 'EA',
+        ...(canCost && cost && Number.isFinite(Number(n(cost))) && { unit_cost: n(cost) }),
+        ...(canCost &&
+          currency &&
+          /^[A-Za-z]{3}$/.test(currency) && { cost_currency: currency.toUpperCase() }),
+      } as Partial<Line>;
+    });
+    addLines(si, lines);
+    toast(t('{n} lines added. Check them, then save.', { n: lines.length }));
+  };
   const addProduct = async (si: number, productId: string) => {
     const p = products.data?.find((x) => x.id === productId);
     if (!p) return;
@@ -508,8 +672,14 @@ export function QuotationPage({
       ...cost,
     });
   };
-  const addWarranty = (si: number) => {
-    const years = Number(window.prompt('Additional warranty years', '1'));
+  const addWarranty = async (si: number) => {
+    const years = Number(
+      await ask(t('Additional warranty years'), {
+        label: t('Years'),
+        initial: '1',
+        required: true,
+      }),
+    );
     if (!years) return;
     addLine(si, {
       model: 'Warranty extension',
@@ -629,6 +799,7 @@ export function QuotationPage({
         <button onClick={() => pdf('customer')} disabled={action.busy}>
           PDF
         </button>
+        <ProposalButton quotationId={q.id} />
         {canCost && (
           <button onClick={() => pdf('internal')} disabled={action.busy}>
             Costing sheet
@@ -845,254 +1016,261 @@ export function QuotationPage({
         )}
       </Card>
 
-      {option.sections.map((s, si) => (
-        <Card
-          key={si}
-          title={
-            canEdit ? (
-              <input
-                className="title"
-                value={s.title}
-                onChange={(e) => setSection(si, { title: e.target.value })}
-              />
-            ) : (
-              s.title
-            )
-          }
-          actions={
-            <>
-              <select
-                value={s.price_display}
-                disabled={!canEdit}
-                onChange={(e) =>
-                  setSection(si, { price_display: e.target.value as Section['price_display'] })
-                }
-              >
-                <option value="lump_sum">One price for the section</option>
-                <option value="itemized">Price per line</option>
-              </select>
-              <strong>{money(s.total)}</strong>
-            </>
-          }
-        >
-          <textarea
-            className="section-desc"
-            rows={2}
-            placeholder="Configuration text printed under the heading"
-            value={s.description ?? ''}
-            disabled={!canEdit}
-            onChange={(e) => setSection(si, { description: e.target.value })}
-          />
-          <div className="scroll">
-            <table className="lines">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Description</th>
-                  <th className="num">Qty</th>
-                  <th>Print</th>
-                  {canCost && (
-                    <>
-                      <th className="num">Unit cost</th>
-                      <th>Cur</th>
-                      <th className="num">Supp. disc %</th>
-                      <th className="num">Ship &amp; duty %</th>
-                      <th className="num">Margin %</th>
-                      <th className="num">Cost (AED)</th>
-                    </>
-                  )}
-                  <th className="num">Price override</th>
-                  <th className="num">Unit price</th>
-                  <th className="num">Total</th>
-                  {canEdit && <th />}
-                </tr>
-              </thead>
-              <tbody>
-                {s.lines.map((l, li) => {
-                  const set = (patch: Partial<Line>) => setLine(si, li, patch);
-                  const ro = !canEdit;
-                  return (
-                    <tr key={l.id} className={l.print_mode === 'hidden' ? 'hidden-line' : ''}>
-                      <td>
-                        <input
-                          value={l.model ?? ''}
-                          disabled={ro}
-                          onChange={(e) => set({ model: e.target.value })}
-                        />
-                      </td>
-                      <td className="desc">
-                        <textarea
-                          rows={2}
-                          value={l.description}
-                          disabled={ro}
-                          onChange={(e) => set({ description: e.target.value })}
-                        />
-                      </td>
-                      <td className="num">
-                        <input
-                          className="n"
-                          value={l.quantity}
-                          disabled={ro}
-                          onChange={(e) => set({ quantity: e.target.value })}
-                        />
-                        <div className="muted">{l.uom}</div>
-                      </td>
-                      <td>
-                        <select
-                          value={l.print_mode}
-                          disabled={ro}
-                          onChange={(e) =>
-                            set({ print_mode: e.target.value as Line['print_mode'] })
-                          }
-                        >
-                          <option value="show">Show</option>
-                          <option value="hidden">Hide</option>
-                        </select>
-                      </td>
-                      {canCost && (
-                        <>
-                          <td className="num">
-                            {l.cost_method === 'percent_of_cogs' ? (
-                              <>
-                                <input
-                                  className="n"
-                                  value={l.cost_percent ?? ''}
-                                  disabled={ro}
-                                  onChange={(e) => set({ cost_percent: e.target.value })}
-                                />
-                                <div className="muted">% of COGS</div>
-                              </>
-                            ) : (
-                              <input
-                                className="n"
-                                value={l.unit_cost ?? ''}
-                                disabled={ro}
-                                onChange={(e) => set({ unit_cost: e.target.value })}
-                              />
-                            )}
-                          </td>
-                          <td>
-                            <input
-                              className="cur"
-                              value={l.cost_currency ?? ''}
-                              disabled={ro || l.cost_method === 'percent_of_cogs'}
-                              onChange={(e) => set({ cost_currency: e.target.value.toUpperCase() })}
-                            />
-                          </td>
-                          <td className="num">
-                            <input
-                              className="n"
-                              value={l.supplier_discount_pct ?? ''}
-                              disabled={ro}
-                              onChange={(e) => set({ supplier_discount_pct: e.target.value })}
-                            />
-                          </td>
-                          <td className="num">
-                            <input
-                              className="n"
-                              value={l.shipping_pct ?? ''}
-                              disabled={ro}
-                              onChange={(e) => set({ shipping_pct: e.target.value })}
-                            />
-                          </td>
-                          <td className="num">
-                            <input
-                              className="n"
-                              value={l.margin_pct ?? ''}
-                              disabled={ro}
-                              onChange={(e) => set({ margin_pct: e.target.value })}
-                            />
-                          </td>
-                          <td className="num muted">{money(l.line_cost)}</td>
-                        </>
-                      )}
-                      <td className="num">
-                        <input
-                          className="n"
-                          value={l.unit_price_override ?? ''}
-                          placeholder="auto"
-                          disabled={ro}
-                          onChange={(e) => set({ unit_price_override: e.target.value || null })}
-                        />
-                      </td>
-                      <td className="num">{money(l.unit_price)}</td>
-                      <td className="num">
-                        <strong>{money(l.line_total)}</strong>
-                        {canCost && Number(l.line_total) > 0 && l.line_cost && (
-                          <div className="muted">
-                            {pct(
-                              ((Number(l.line_total) - Number(l.line_cost)) /
-                                Number(l.line_total)) *
-                                100,
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      {canEdit && (
-                        <td className="actions">
-                          <button
-                            aria-label="Remove line"
-                            onClick={() =>
-                              setSection(si, { lines: s.lines.filter((_, j) => j !== li) })
+      <div ref={linesRef}>
+        {option.sections.map((s, si) => (
+          <Card
+            key={si}
+            title={
+              canEdit ? (
+                <input
+                  className="title"
+                  value={s.title}
+                  onChange={(e) => setSection(si, { title: e.target.value })}
+                />
+              ) : (
+                s.title
+              )
+            }
+            actions={
+              <>
+                <select
+                  value={s.price_display}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    setSection(si, { price_display: e.target.value as Section['price_display'] })
+                  }
+                >
+                  <option value="lump_sum">One price for the section</option>
+                  <option value="itemized">Price per line</option>
+                </select>
+                <strong>{money(s.total)}</strong>
+              </>
+            }
+          >
+            <textarea
+              className="section-desc"
+              rows={2}
+              placeholder="Configuration text printed under the heading"
+              value={s.description ?? ''}
+              disabled={!canEdit}
+              onChange={(e) => setSection(si, { description: e.target.value })}
+            />
+            <div className="scroll" data-section={si}>
+              <table className="lines">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Description</th>
+                    <th className="num">Qty</th>
+                    <th>Print</th>
+                    {canCost && (
+                      <>
+                        <th className="num">Unit cost</th>
+                        <th>Cur</th>
+                        <th className="num">Supp. disc %</th>
+                        <th className="num">Ship &amp; duty %</th>
+                        <th className="num">Margin %</th>
+                        <th className="num">Cost (AED)</th>
+                      </>
+                    )}
+                    <th className="num">Price override</th>
+                    <th className="num">Unit price</th>
+                    <th className="num">Total</th>
+                    {canEdit && <th />}
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.lines.map((l, li) => {
+                    const set = (patch: Partial<Line>) => setLine(si, li, patch);
+                    const ro = !canEdit;
+                    return (
+                      <tr key={l.id} className={l.print_mode === 'hidden' ? 'hidden-line' : ''}>
+                        <td>
+                          <input
+                            value={l.model ?? ''}
+                            disabled={ro}
+                            onChange={(e) => set({ model: e.target.value })}
+                          />
+                        </td>
+                        <td className="desc">
+                          <textarea
+                            rows={2}
+                            value={l.description}
+                            disabled={ro}
+                            onChange={(e) => set({ description: e.target.value })}
+                          />
+                        </td>
+                        <td className="num">
+                          <input
+                            className="n"
+                            value={l.quantity}
+                            disabled={ro}
+                            onChange={(e) => set({ quantity: e.target.value })}
+                          />
+                          <div className="muted">{l.uom}</div>
+                        </td>
+                        <td>
+                          <select
+                            value={l.print_mode}
+                            disabled={ro}
+                            onChange={(e) =>
+                              set({ print_mode: e.target.value as Line['print_mode'] })
                             }
                           >
-                            ✕
-                          </button>
+                            <option value="show">Show</option>
+                            <option value="hidden">Hide</option>
+                          </select>
                         </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {canEdit && (
-            <div className="buttons">
-              <select value="" onChange={(e) => void addProduct(si, e.target.value)}>
-                <option value="">+ Add product…</option>
-                {products.data?.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.sku} · {p.name}
-                  </option>
-                ))}
-              </select>
-              <button onClick={() => addLine(si, {})}>+ Free-text line</button>
-              {canCost && <button onClick={() => addWarranty(si)}>+ Warranty extension</button>}
-              <span className="grow" />
-              <button
-                className="link"
-                onClick={() =>
-                  setOption({
-                    sections: [
-                      ...option.sections,
-                      {
-                        id: newId(),
-                        title: 'New section',
-                        description: '',
-                        price_display: 'lump_sum',
-                        total: '0',
-                        lines: [],
-                      },
-                    ],
-                  })
-                }
-              >
-                + Section
-              </button>
-              {option.sections.length > 1 && (
+                        {canCost && (
+                          <>
+                            <td className="num">
+                              {l.cost_method === 'percent_of_cogs' ? (
+                                <>
+                                  <input
+                                    className="n"
+                                    value={l.cost_percent ?? ''}
+                                    disabled={ro}
+                                    onChange={(e) => set({ cost_percent: e.target.value })}
+                                  />
+                                  <div className="muted">% of COGS</div>
+                                </>
+                              ) : (
+                                <input
+                                  className="n"
+                                  value={l.unit_cost ?? ''}
+                                  disabled={ro}
+                                  onChange={(e) => set({ unit_cost: e.target.value })}
+                                />
+                              )}
+                            </td>
+                            <td>
+                              <input
+                                className="cur"
+                                value={l.cost_currency ?? ''}
+                                disabled={ro || l.cost_method === 'percent_of_cogs'}
+                                onChange={(e) =>
+                                  set({ cost_currency: e.target.value.toUpperCase() })
+                                }
+                              />
+                            </td>
+                            <td className="num">
+                              <input
+                                className="n"
+                                value={l.supplier_discount_pct ?? ''}
+                                disabled={ro}
+                                onChange={(e) => set({ supplier_discount_pct: e.target.value })}
+                              />
+                            </td>
+                            <td className="num">
+                              <input
+                                className="n"
+                                value={l.shipping_pct ?? ''}
+                                disabled={ro}
+                                onChange={(e) => set({ shipping_pct: e.target.value })}
+                              />
+                            </td>
+                            <td className="num">
+                              <input
+                                className="n"
+                                value={l.margin_pct ?? ''}
+                                disabled={ro}
+                                onChange={(e) => set({ margin_pct: e.target.value })}
+                              />
+                            </td>
+                            <td className="num muted">{money(l.line_cost)}</td>
+                          </>
+                        )}
+                        <td className="num">
+                          <input
+                            className="n"
+                            value={l.unit_price_override ?? ''}
+                            placeholder="auto"
+                            disabled={ro}
+                            onChange={(e) => set({ unit_price_override: e.target.value || null })}
+                          />
+                        </td>
+                        <td className="num">{money(l.unit_price)}</td>
+                        <td className="num">
+                          <strong>{money(l.line_total)}</strong>
+                          {canCost && Number(l.line_total) > 0 && l.line_cost && (
+                            <div className="muted">
+                              {pct(
+                                ((Number(l.line_total) - Number(l.line_cost)) /
+                                  Number(l.line_total)) *
+                                  100,
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        {canEdit && (
+                          <td className="actions">
+                            <button
+                              aria-label="Remove line"
+                              onClick={() =>
+                                setSection(si, { lines: s.lines.filter((_, j) => j !== li) })
+                              }
+                            >
+                              ✕
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {canEdit && (
+              <div className="buttons">
+                <select value="" onChange={(e) => void addProduct(si, e.target.value)}>
+                  <option value="">+ Add product…</option>
+                  {products.data?.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.sku} · {p.name}
+                    </option>
+                  ))}
+                </select>
+                <button onClick={() => addLine(si, {})}>+ Free-text line</button>
+                <button onClick={() => void pasteLines(si)}>
+                  <Icon name="upload" size={15} /> {t('Paste from Excel')}
+                </button>
+                {canCost && <button onClick={() => addWarranty(si)}>+ Warranty extension</button>}
+                <span className="grow" />
                 <button
                   className="link"
                   onClick={() =>
-                    setOption({ sections: option.sections.filter((_, j) => j !== si) })
+                    setOption({
+                      sections: [
+                        ...option.sections,
+                        {
+                          id: newId(),
+                          title: 'New section',
+                          description: '',
+                          price_display: 'lump_sum',
+                          total: '0',
+                          lines: [],
+                        },
+                      ],
+                    })
                   }
                 >
-                  Remove section
+                  + Section
                 </button>
-              )}
-            </div>
-          )}
-        </Card>
-      ))}
+                {option.sections.length > 1 && (
+                  <button
+                    className="link"
+                    onClick={() =>
+                      setOption({ sections: option.sections.filter((_, j) => j !== si) })
+                    }
+                  >
+                    Remove section
+                  </button>
+                )}
+              </div>
+            )}
+          </Card>
+        ))}
+      </div>
 
       <Card title={`${option.name} totals${dirty ? ' (save to recalculate)' : ''}`}>
         <div className="totals">
@@ -1154,6 +1332,11 @@ export function QuotationPage({
           PDF of {option.name} only
         </button>
       </Card>
+      {q.can_see_costs && (
+        <RecordWorkbooks entityType="quotation" entityId={q.id} canCreate={canManage} />
+      )}
+      <RecordFiles entityType="quotation" entityId={q.id} />
+      <RecordTimeline entityType="quotation" entityId={id} />
     </section>
   );
 }
