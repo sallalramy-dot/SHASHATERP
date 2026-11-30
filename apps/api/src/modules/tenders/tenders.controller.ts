@@ -1,0 +1,152 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
+import { z } from 'zod';
+import { Ctx, RequestContext } from '../../common/auth-context';
+import { zbody } from '../../common/zod-validation.pipe';
+import { TendersService } from './tenders.service';
+
+const text = (max = 300) => z.string().trim().max(max).nullable().optional();
+const bid = z.object({
+  customerId: z.string().uuid().nullable().optional(),
+  integratorName: text(),
+  quoteNumber: text(60),
+  legacyQuoteNumber: text(60),
+  opportunityId: z.string().uuid().nullable().optional(),
+  value: z
+    .string()
+    .regex(/^\d{1,16}(\.\d{1,2})?$/)
+    .nullable()
+    .optional(),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .nullable()
+    .optional(),
+  bidDate: z.string().date().nullable().optional(),
+  sourcePath: text(1000),
+  optionLabel: text(40),
+  isLikely: z.boolean().optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
+});
+const tender = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  endClient: text(),
+  projectRef: text(100),
+  deadline: z.string().date().nullable().optional(),
+  notes: text(4000),
+  needsReview: z.boolean().optional(),
+  reviewNote: text(2000),
+  probability: z.number().int().min(0).max(100).optional(),
+  masterSheetPath: text(1000),
+});
+const create = tender.extend({
+  title: z.string().trim().min(1).max(300),
+  bids: z.array(bid).max(50).optional(),
+});
+const listQuery = z.object({
+  status: z.enum(['open', 'won', 'lost', 'cancelled']).optional(),
+  needsReview: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  search: z.string().max(200).optional(),
+});
+const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
+const close = z.object({
+  outcome: z.enum(['lost', 'cancelled']),
+  reason: z.string().trim().min(1).max(2000),
+});
+
+/** Tenders and their integrator bids. Readable with the pipeline or quotations. */
+@Controller()
+export class TendersController {
+  constructor(private readonly tenders: TendersService) {}
+
+  @Get('tenders')
+  list(@Ctx() ctx: RequestContext, @Query(zbody(listQuery)) q: z.infer<typeof listQuery>) {
+    return this.tenders.list(ctx, q);
+  }
+
+  @Get('tenders/integrators')
+  integrators(@Ctx() ctx: RequestContext) {
+    return this.tenders.integrators(ctx);
+  }
+
+  @Get('tenders/:id')
+  get(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tenders.get(ctx, id);
+  }
+
+  @Post('tenders')
+  create(@Ctx() ctx: RequestContext, @Body(zbody(create)) b: z.infer<typeof create>) {
+    return this.tenders.create(ctx, b);
+  }
+
+  @Patch('tenders/:id')
+  update(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(tender)) b: z.infer<typeof tender>,
+  ) {
+    return this.tenders.update(ctx, id, b);
+  }
+
+  @Post('tenders/:id/bids')
+  addBid(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(bid)) b: z.infer<typeof bid>,
+  ) {
+    return this.tenders.addBid(ctx, id, b);
+  }
+
+  @Delete('tenders/:id/bids/:bidId')
+  removeBid(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('bidId', ParseUUIDPipe) bidId: string,
+  ) {
+    return this.tenders.removeBid(ctx, id, bidId);
+  }
+
+  @Post('tenders/:id/award')
+  award(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(award)) b: z.infer<typeof award>,
+  ) {
+    return this.tenders.award(ctx, id, b.bidId, b.note);
+  }
+
+  @Post('tenders/:id/close')
+  close(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(close)) b: z.infer<typeof close>,
+  ) {
+    return this.tenders.close(ctx, id, b.outcome, b.reason);
+  }
+
+  @Post('tenders/:id/bids/:bidId/likely')
+  setLikely(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('bidId', ParseUUIDPipe) bidId: string,
+  ) {
+    return this.tenders.setLikely(ctx, id, bidId);
+  }
+
+  @Post('tenders/:id/reopen')
+  reopen(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.tenders.reopen(ctx, id);
+  }
+}

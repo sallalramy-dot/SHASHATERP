@@ -187,6 +187,20 @@ export class MigrationController {
     return this.migration.historyDocument(ctx, id);
   }
 
+  @Get('history/:id/files')
+  projectFiles(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.projectFiles(ctx, id);
+  }
+
+  @Get('project-file')
+  async projectFile(
+    @Ctx() ctx: RequestContext,
+    @Query(zbody(z.object({ path: z.string().min(1).max(1000) }))) q: { path: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return send(res, await this.migration.projectFile(ctx, q.path));
+  }
+
   @Get('history/:id/file')
   async legacyFile(
     @Ctx() ctx: RequestContext,

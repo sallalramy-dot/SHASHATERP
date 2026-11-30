@@ -48,6 +48,7 @@ const MERGE_MOVES = [
   'opportunities',
   'quotations',
   'legacy_documents',
+  'tender_bids',
 ];
 
 @Injectable()
