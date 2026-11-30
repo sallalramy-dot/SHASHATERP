@@ -43,12 +43,14 @@ const LOAD_ORDER: ImportRecordType[] = [
   'customer_po',
   'customer_invoice',
   'supplier_po',
+  'costing_sheet',
 ];
 const DOCUMENT_TYPES: LegacyDocumentType[] = [
   'quotation',
   'customer_po',
   'customer_invoice',
   'supplier_po',
+  'costing_sheet',
 ];
 // Who sees legacy documents in the main screens: the readers of that kind of document.
 const HISTORY_READ: Record<LegacyDocumentType, string> = {
@@ -56,6 +58,8 @@ const HISTORY_READ: Record<LegacyDocumentType, string> = {
   customer_po: 'sales.orders.read',
   customer_invoice: 'finance.read',
   supplier_po: 'procurement.orders.read',
+  // Costs and margins: only for those who may see quotation costing.
+  costing_sheet: 'sales.quotations.costing',
 };
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -602,7 +606,8 @@ export class MigrationService {
     const allowed = (Object.keys(HISTORY_READ) as LegacyDocumentType[]).filter(
       (t) => perms.has('migration.read') || perms.has(HISTORY_READ[t]),
     );
-    const types = f.type ? allowed.filter((t) => t === f.type) : allowed;
+    const wanted = f.type ? f.type.split(',') : null; // e.g. "quotation,costing_sheet"
+    const types = wanted ? allowed.filter((t) => wanted.includes(t)) : allowed;
     if (!types.length) throw new ForbiddenException('You may not view these documents');
     return this.listLegacy(ctx.companyId!, { ...f, type: undefined, types });
   }

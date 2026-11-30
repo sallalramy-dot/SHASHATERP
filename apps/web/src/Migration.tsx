@@ -55,6 +55,7 @@ const TYPES = [
   'customer_po',
   'customer_invoice',
   'supplier_po',
+  'costing_sheet',
 ];
 const total = (c: Record<string, number>) => Object.values(c).reduce((a, b) => a + b, 0);
 

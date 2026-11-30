@@ -22,6 +22,7 @@ const RECORD_TYPES = [
   'customer_po',
   'customer_invoice',
   'supplier_po',
+  'costing_sheet',
 ] as const;
 
 const recordBody = z.object({

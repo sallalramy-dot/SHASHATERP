@@ -235,7 +235,11 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
           )}
         </tbody>
       </table>
-      <LegacyHistory type="quotation" title="Quotations before the ERP" search={search} />
+      <LegacyHistory
+        type="quotation,costing_sheet"
+        title="Quotations and costing sheets before the ERP"
+        search={search}
+      />
     </section>
   );
 }

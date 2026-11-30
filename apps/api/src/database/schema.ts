@@ -2454,9 +2454,16 @@ export interface ScheduledJobRunsTable {
 // Data migration (0007)
 // ---------------------------------------------------------------------------
 export type ImportRecordType =
-  'customer' | 'supplier' | 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
+  | 'customer'
+  | 'supplier'
+  | 'quotation'
+  | 'customer_po'
+  | 'customer_invoice'
+  | 'supplier_po'
+  | 'costing_sheet';
 export type ImportRecordStatus = 'pending' | 'approved' | 'rejected' | 'loaded' | 'failed';
-export type LegacyDocumentType = 'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po';
+export type LegacyDocumentType =
+  'quotation' | 'customer_po' | 'customer_invoice' | 'supplier_po' | 'costing_sheet';
 
 export interface ImportBatchesTable {
   id: Generated<string>;

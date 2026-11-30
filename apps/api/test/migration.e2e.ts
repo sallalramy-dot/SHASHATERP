@@ -305,4 +305,55 @@ describe('data migration (e2e)', () => {
       ]),
     );
   });
+
+  it('archives a costing sheet under its quote, visible only with costing access', async () => {
+    const admin = await as(t, ADMIN);
+    const staged = await admin
+      .post('/migration/batches')
+      .send({
+        name: 'Costing sheets',
+        source: 'OneDrive / inquiries',
+        records: [
+          {
+            recordType: 'costing_sheet',
+            reference: 'SHA-QT-25-901',
+            data: {
+              number: 'SHA-QT-25-901',
+              quotation: 'SHA-QT-25-901',
+              customer: 'Gulf Signs LLC',
+              currency: 'AED',
+              net: '74439.77',
+              gross_margin: 0.54,
+              options: [
+                {
+                  tab: 'QT-901',
+                  total_cost: 13998.4,
+                  total_price: 30425.89,
+                  lines: [{ model: 'LED-P1.8', quantity: 1, unit_cost: 9090.34, margin: 0.55 }],
+                },
+              ],
+            },
+            sourcePath: 'Inquires/SHA-QT-25-901 Gulf/QT-901 Quote.xlsx',
+            confidence: 0.9,
+          },
+        ],
+      })
+      .expect(201);
+    const recs = await admin.get(`/migration/batches/${staged.body.id}/records`).expect(200);
+    await admin
+      .post(`/migration/records/${recs.body[0].id}/review`)
+      .send({ decision: 'approve' })
+      .expect(201);
+    await admin.post(`/migration/batches/${staged.body.id}/load`).expect(201);
+    const sheets = await admin
+      .get('/migration/history?type=quotation,costing_sheet&search=SHA-QT-25-901')
+      .expect(200);
+    const types = sheets.body.map((d: { document_type: string }) => d.document_type).sort();
+    expect(types).toEqual(['costing_sheet', 'quotation']);
+    const sheet = sheets.body.find(
+      (d: { document_type: string }) => d.document_type === 'costing_sheet',
+    );
+    expect(sheet.project_ref).toBe('SHA-QT-25-901');
+    expect(sheet.data.options[0].lines[0].model).toBe('LED-P1.8');
+  });
 });

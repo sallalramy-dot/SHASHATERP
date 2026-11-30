@@ -75,7 +75,7 @@ export function LegacyHistory({
             <thead>
               <tr>
                 <th>Number</th>
-                {!type && <th>Type</th>}
+                {(!type || type.includes(',')) && <th>Type</th>}
                 <th>Date</th>
                 <th>Party</th>
                 <th>Project</th>
@@ -84,39 +84,12 @@ export function LegacyHistory({
             </thead>
             <tbody>
               {docs.data.map((d) => (
-                <tr key={d.id}>
-                  <td>
-                    <strong>{d.number}</strong> <span className="tag">Legacy</span>
-                    <div className="muted">
-                      <OpenFile path={`/migration/history/${d.id}/file`} /> {d.source_path}
-                    </div>
-                    {text(d.data.review_flags) && (
-                      <div className="flag">{text(d.data.review_flags)}</div>
-                    )}
-                  </td>
-                  {!type && <td>{labelOf(d.document_type)}</td>}
-                  <td>{date(d.document_date)}</td>
-                  <td>
-                    {d.customer_id ? (
-                      <Link to={`/customers/${d.customer_id}`}>{d.customer_name}</Link>
-                    ) : d.supplier_id ? (
-                      <Link to={`/suppliers/${d.supplier_id}`}>{d.supplier_name}</Link>
-                    ) : (
-                      (d.party_name ?? '')
-                    )}
-                  </td>
-                  <td>
-                    {d.project_ref && (
-                      <button className="link" onClick={() => setFilter(d.project_ref!)}>
-                        {d.project_ref}
-                      </button>
-                    )}
-                    <div className="muted">
-                      {text(d.data.linked_project) ?? text(d.data.title) ?? text(d.data.project)}
-                    </div>
-                  </td>
-                  <td className="num">{money(d.total_amount, d.currency)}</td>
-                </tr>
+                <LegacyRow
+                  key={d.id}
+                  d={d}
+                  showType={!type || type.includes(',')}
+                  onProject={setFilter}
+                />
               ))}
             </tbody>
           </table>
@@ -146,5 +119,164 @@ export function OpenFile({ path }: { path: string }) {
       </button>
       {error && <span className="error"> {error}</span>}
     </>
+  );
+}
+
+function LegacyRow({
+  d,
+  showType,
+  onProject,
+}: {
+  d: LegacyDoc;
+  showType: boolean;
+  onProject: (ref: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <tr>
+        <td>
+          <strong>{d.number}</strong> <span className="tag">Legacy</span>
+          {d.document_type === 'costing_sheet' && (
+            <>
+              {' '}
+              <button className="link" onClick={() => setOpen(!open)}>
+                {open ? 'Hide costing' : 'View costing'}
+              </button>
+            </>
+          )}
+          <div className="muted">
+            <OpenFile path={`/migration/history/${d.id}/file`} /> {d.source_path}
+          </div>
+          {text(d.data.review_flags) && <div className="flag">{text(d.data.review_flags)}</div>}
+        </td>
+        {showType && <td>{labelOf(d.document_type)}</td>}
+        <td>{date(d.document_date)}</td>
+        <td>
+          {d.customer_id ? (
+            <Link to={`/customers/${d.customer_id}`}>{d.customer_name}</Link>
+          ) : d.supplier_id ? (
+            <Link to={`/suppliers/${d.supplier_id}`}>{d.supplier_name}</Link>
+          ) : (
+            (d.party_name ?? '')
+          )}
+        </td>
+        <td>
+          {d.project_ref && (
+            <button className="link" onClick={() => onProject(d.project_ref!)}>
+              {d.project_ref}
+            </button>
+          )}
+          <div className="muted">
+            {text(d.data.linked_project) ?? text(d.data.title) ?? text(d.data.project)}
+          </div>
+        </td>
+        <td className="num">{money(d.total_amount, d.currency)}</td>
+      </tr>
+      {open && (
+        <tr>
+          <td colSpan={showType ? 6 : 5}>
+            <CostingSheet data={d.data} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+interface CostingLine {
+  model?: string;
+  description?: string;
+  client_description?: string;
+  quantity?: number;
+  unit_cost?: number;
+  supplier_discount?: number;
+  shipping_pct?: number;
+  margin?: number;
+  unit_price_exworks?: number;
+  total_price_exworks?: number;
+  total_price_delivered?: number;
+  total_aed?: number;
+  total_aed_delivered?: number;
+  discount_line?: boolean;
+}
+interface CostingOption {
+  tab: string;
+  lines: CostingLine[];
+  total_cost?: number;
+  total_price?: number;
+  gross_margin_exworks?: number;
+  gross_margin_delivered?: number;
+  usd_rate?: number;
+  notes?: string[];
+}
+
+const n = (v?: number, digits = 0) =>
+  v === undefined || v === null
+    ? ''
+    : v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const p = (v?: number) => (v === undefined || v === null ? '' : `${Math.round(v * 1000) / 10}%`);
+
+/** The costing tabs of a pre-ERP quote workbook: lines, margins and totals per option. */
+export function CostingSheet({ data }: { data: Record<string, unknown> }) {
+  const options = (data.options as CostingOption[] | undefined) ?? [];
+  if (!options.length) return <p className="muted">No costing tab was read from this workbook.</p>;
+  return (
+    <div className="costing-sheet">
+      {options.map((o) => (
+        <div key={o.tab}>
+          <h4>
+            {o.tab}
+            <span className="muted">
+              {' '}
+              · cost {n(o.total_cost)} · price {n(o.total_price)} · gross margin{' '}
+              {p(o.gross_margin_exworks)}
+              {o.usd_rate ? ` · USD rate ${o.usd_rate}` : ''}
+            </span>
+          </h4>
+          <table>
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th className="num">Qty</th>
+                <th className="num">Unit cost</th>
+                <th className="num">Disc.</th>
+                <th className="num">Shipping</th>
+                <th className="num">Margin</th>
+                <th className="num">Unit price ex works</th>
+                <th className="num">Total ex works</th>
+                <th className="num">Total AED</th>
+              </tr>
+            </thead>
+            <tbody>
+              {o.lines
+                .filter((l) => !l.discount_line)
+                .map((l, i) => (
+                  <tr key={i}>
+                    <td>
+                      <strong>{l.model ?? l.client_description}</strong>
+                      {l.description && (
+                        <div className="muted" title={l.description}>
+                          {l.description.length > 140
+                            ? `${l.description.slice(0, 140)}…`
+                            : l.description}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num">{n(l.quantity, 2)}</td>
+                    <td className="num">{n(l.unit_cost, 2)}</td>
+                    <td className="num">{p(l.supplier_discount)}</td>
+                    <td className="num">{p(l.shipping_pct)}</td>
+                    <td className="num">{p(l.margin)}</td>
+                    <td className="num">{n(l.unit_price_exworks, 2)}</td>
+                    <td className="num">{n(l.total_price_exworks, 2)}</td>
+                    <td className="num">{n(l.total_aed, 2)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
   );
 }
