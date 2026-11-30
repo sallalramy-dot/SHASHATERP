@@ -27,6 +27,7 @@ import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { ImportExcel, type ImportField } from './ImportExcel';
+import { saveField } from './sheet';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -42,6 +43,7 @@ interface SupplierRow {
   currency: string;
   lead_time_days: number | null;
   rating: number | null;
+  payment_terms: string | null;
 }
 interface Supplier extends SupplierRow {
   name_ar: string | null;
@@ -409,8 +411,20 @@ export function SupplierList({ canEdit }: { canEdit: boolean }) {
       value: (s) => s.name,
       render: (s) => <strong>{s.name}</strong>,
     },
-    { key: 'category', label: t('Category'), value: (s) => s.category ?? '', facet: true },
-    { key: 'country', label: t('Country'), value: (s) => s.country ?? '', facet: true },
+    {
+      key: 'category',
+      label: t('Category'),
+      value: (s) => s.category ?? '',
+      facet: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'category')(v) },
+    },
+    {
+      key: 'country',
+      label: t('Country'),
+      value: (s) => s.country ?? '',
+      facet: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'country')(v) },
+    },
     { key: 'currency', label: t('Currency'), value: (s) => s.currency, facet: true },
     {
       key: 'lead',
@@ -418,6 +432,17 @@ export function SupplierList({ canEdit }: { canEdit: boolean }) {
       value: (s) => s.lead_time_days,
       kind: 'number',
       hidden: true,
+      edit: {
+        type: 'number',
+        save: (s, v) => saveField(`/suppliers/${s.id}`, 'leadTimeDays', 'int')(v),
+      },
+    },
+    {
+      key: 'terms',
+      label: t('Payment terms'),
+      value: (s) => s.payment_terms ?? '',
+      hidden: true,
+      edit: { save: (s, v) => saveField(`/suppliers/${s.id}`, 'paymentTerms')(v) },
     },
     { key: 'rating', label: t('Rating'), value: (s) => s.rating, kind: 'number', hidden: true },
     {
@@ -438,6 +463,8 @@ export function SupplierList({ canEdit }: { canEdit: boolean }) {
       columns={columns}
       rowKey={(s) => s.id}
       onOpen={(s) => go(`/suppliers/${s.id}`)}
+      canEdit={canEdit}
+      onEdited={reload}
       userId={currentUserId() ?? undefined}
       presets={[
         { name: 'Approved vendor list', state: { filters: { status: ['approved'] } } },

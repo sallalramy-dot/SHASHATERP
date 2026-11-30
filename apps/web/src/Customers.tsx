@@ -5,6 +5,7 @@ import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { ImportExcel, type ImportField } from './ImportExcel';
+import { saveField } from './sheet';
 import {
   Card,
   date,
@@ -113,7 +114,14 @@ export function CustomerList({ canEdit }: { canEdit: boolean }) {
       render: (c) => <Status value={c.status} />,
     },
     { key: 'kind', label: t('Type'), value: (c) => c.kind, facet: true, hidden: true },
-    { key: 'industry', label: t('Industry'), value: (c) => c.industry, facet: true, hidden: true },
+    {
+      key: 'industry',
+      label: t('Industry'),
+      value: (c) => c.industry,
+      facet: true,
+      hidden: true,
+      edit: { save: (c, v) => saveField(`/customers/${c.id}`, 'industry')(v) },
+    },
     {
       key: 'city',
       label: t('City'),
@@ -127,8 +135,27 @@ export function CustomerList({ canEdit }: { canEdit: boolean }) {
       value: (c) => c.account_manager_name ?? '',
       facet: true,
     },
-    { key: 'email', label: t('Email'), value: (c) => c.email, hidden: true },
-    { key: 'phone', label: t('Phone'), value: (c) => c.phone, hidden: true },
+    {
+      key: 'email',
+      label: t('Email'),
+      value: (c) => c.email,
+      hidden: true,
+      edit: { save: (c, v) => saveField(`/customers/${c.id}`, 'email')(v) },
+    },
+    {
+      key: 'phone',
+      label: t('Phone'),
+      value: (c) => c.phone,
+      hidden: true,
+      edit: { save: (c, v) => saveField(`/customers/${c.id}`, 'phone')(v) },
+    },
+    {
+      key: 'terms',
+      label: t('Payment terms'),
+      value: (c) => c.payment_terms,
+      hidden: true,
+      edit: { save: (c, v) => saveField(`/customers/${c.id}`, 'paymentTerms')(v) },
+    },
     { key: 'trn', label: t('VAT TRN'), value: (c) => c.vat_trn, hidden: true },
     {
       key: 'credit',
@@ -154,6 +181,8 @@ export function CustomerList({ canEdit }: { canEdit: boolean }) {
         columns={columns}
         rowKey={(c) => c.id}
         onOpen={(c) => go(`/customers/${c.id}`)}
+        canEdit={canEdit}
+        onEdited={reload}
         userId={currentUserId() ?? undefined}
         presets={[
           { name: 'Active', state: { filters: { status: ['active'] } } },

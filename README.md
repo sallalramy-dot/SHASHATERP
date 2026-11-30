@@ -139,6 +139,7 @@ from scratch: `docker compose down -v`, delete `apps/api/storage`, run `pnpm set
 - **Approval trail**: documents under approval show each step, who acted and the controls that apply.
 - **Smart lists**: customers, quotations, sales orders, purchase orders, suppliers, products, invoices, bills, employees, service tickets and My approvals share one list. Search (press `/`), filter chips, sort by any column, group with subtotals, choose columns, compact rows, and export what you see to Excel. Ready-made views (for example _Overdue_ invoices or _Late deliveries_) sit above each list; **Save view** keeps your own, and you can share it with the company or copy its link.
 - **Excel import**: customers, suppliers and products import from an Excel sheet with a template, a preview, and a file of rows to fix. Quotation sections take lines pasted straight from Excel.
+- **Sheet mode**: the **Sheet** button on the products, customers and suppliers lists turns plain fields into cells you edit like Excel: Enter moves down, Ctrl+D copies the cell above, and a block pasted from Excel fills across and down. Each cell saves on its own through the same checks as the record page. Quotation lines work the same way, and rows pasted past the last line become new lines.
 - **Bulk actions**: select several approvals and approve, return or reject them together.
 - **Phones**: on a narrow screen each list row becomes a card.
 - **Exchange rates** (Finance › Exchange rates): one rate per currency per day; documents take the latest rate on or before their date.

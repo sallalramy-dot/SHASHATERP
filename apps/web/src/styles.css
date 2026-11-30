@@ -2429,3 +2429,57 @@ ul.reasons {
 .form.inline:has(> .field) {
   align-items: flex-end;
 }
+
+/* ---------- Sheet mode ---------- */
+.sheet-hint {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--info-soft);
+  color: var(--info-text);
+  font-size: 0.9rem;
+}
+table.dt.sheet td {
+  padding-block: 4px;
+}
+table.dt.sheet tr.click {
+  cursor: default;
+}
+.sheet-cell {
+  width: 100%;
+  min-width: 90px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+td.num .sheet-cell {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+table.dt.sheet tbody tr:hover .sheet-cell {
+  border-color: var(--border);
+  background: var(--surface);
+}
+.sheet-cell:focus {
+  background: var(--surface) !important;
+}
+.sheet-cell.saving {
+  border-color: var(--primary) !important;
+  background: var(--primary-soft) !important;
+}
+.sheet-cell.saved {
+  border-color: var(--ok) !important;
+  background: var(--ok-soft) !important;
+}
+.sheet-cell.error {
+  border-color: var(--bad) !important;
+  background: var(--bad-soft) !important;
+}

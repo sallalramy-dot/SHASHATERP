@@ -4,6 +4,7 @@ import { downloadXlsx, type SheetColumn } from './excel';
 import { ask, confirmAction, toast } from './feedback';
 import { t } from './i18n';
 import { Icon } from './icons';
+import { useSheetKeys } from './sheet';
 import { money } from './ui';
 
 /**
@@ -29,6 +30,17 @@ export interface Column<T> {
   hidden?: boolean;
   /** Add a total of this column under the list and per group. */
   total?: boolean;
+  /**
+   * Editable in sheet mode. `save` goes through the normal API, so the
+   * server's validation, permissions and audit trail apply to each cell.
+   */
+  edit?: {
+    type?: 'text' | 'number' | 'select';
+    options?: { value: string; label: string }[];
+    /** Value shown in the cell for editing (defaults to the column value). */
+    raw?: (row: T) => string;
+    save: (row: T, value: string) => Promise<unknown>;
+  };
 }
 
 export interface ViewState {
@@ -123,6 +135,8 @@ export function DataTable<T>({
   error,
   userId,
   intro,
+  canEdit = false,
+  onEdited,
 }: {
   listKey: string;
   title: string;
@@ -139,6 +153,10 @@ export function DataTable<T>({
   /** Signed-in user, to tell own views from shared ones. */
   userId?: string;
   intro?: ReactNode;
+  /** The reader may edit cells in sheet mode. */
+  canEdit?: boolean;
+  /** Called after a cell is saved (to reload the rows). */
+  onEdited?: () => void;
 }) {
   const storeKey = `erp.list.${listKey}`;
   const [state, setState] = useState<ViewState>(() => {
@@ -154,6 +172,17 @@ export function DataTable<T>({
   const [menu, setMenu] = useState<'filter' | 'columns' | 'group' | 'view' | null>(null);
   const [busy, setBusy] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const editable = canEdit && columns.some((c) => c.edit);
+  const [sheet, setSheet] = useState(false);
+  useSheetKeys(tableRef, {
+    enabled: sheet,
+    onExtraRows: (extra) =>
+      toast(
+        t('{n} pasted rows went past the end of the list and were not used.', { n: extra.length }),
+        'info',
+      ),
+  });
 
   const loadViews = useCallback(async () => {
     try {
@@ -605,6 +634,16 @@ export function DataTable<T>({
             </div>
           )}
         </div>
+        {editable && (
+          <button
+            className={sheet ? 'on' : ''}
+            aria-pressed={sheet}
+            onClick={() => setSheet(!sheet)}
+            title={t('Edit the list like a spreadsheet')}
+          >
+            <Icon name="grid" size={16} /> {t('Sheet')}
+          </button>
+        )}
         <button
           className="icon"
           aria-label={t('Row density')}
@@ -643,6 +682,16 @@ export function DataTable<T>({
       )}
 
       {error && <p className="error">{error}</p>}
+      {sheet && (
+        <div className="sheet-hint">
+          <Icon name="grid" size={15} />
+          <span>
+            {t(
+              'Sheet mode: type in a cell to change it. Enter moves down, Ctrl+D copies the cell above, and a block pasted from Excel fills across and down. Each cell saves on its own and is checked like any other change.',
+            )}
+          </span>
+        </div>
+      )}
 
       {selectable && chosen.length > 0 && (
         <div className="bulkbar" role="region" aria-label={t('Selected rows')}>
@@ -668,7 +717,7 @@ export function DataTable<T>({
       )}
 
       <div className="dt-scroll">
-        <table className="dt">
+        <table className={`dt${sheet ? ' sheet' : ''}`} ref={tableRef}>
           <thead>
             <tr>
               {selectable && (
@@ -735,11 +784,14 @@ export function DataTable<T>({
                       key={k}
                       className={`${onOpen ? 'click' : ''}${selected.has(k) ? ' selected' : ''}`}
                       onClick={(e) => {
-                        if ((e.target as HTMLElement).closest('input,button,a')) return;
+                        if (sheet || (e.target as HTMLElement).closest('input,button,a,select'))
+                          return;
                         onOpen?.(r);
                       }}
-                      onKeyDown={(e) => e.key === 'Enter' && onOpen?.(r)}
-                      tabIndex={onOpen ? 0 : undefined}
+                      onKeyDown={(e) =>
+                        !sheet && e.key === 'Enter' && e.target === e.currentTarget && onOpen?.(r)
+                      }
+                      tabIndex={onOpen && !sheet ? 0 : undefined}
                     >
                       {selectable && (
                         <td className="sel">
@@ -762,11 +814,21 @@ export function DataTable<T>({
                           data-label={c.label}
                           className={c.kind === 'number' || c.kind === 'money' ? 'num' : ''}
                         >
-                          {c.render
-                            ? c.render(r)
-                            : c.kind === 'money'
-                              ? money(c.value(r))
-                              : text(c, r)}
+                          {sheet && c.edit ? (
+                            <SheetCell
+                              initial={c.edit.raw ? c.edit.raw(r) : text(c, r)}
+                              edit={c.edit}
+                              row={r}
+                              label={c.label}
+                              onSaved={onEdited}
+                            />
+                          ) : c.render ? (
+                            c.render(r)
+                          ) : c.kind === 'money' ? (
+                            money(c.value(r))
+                          ) : (
+                            text(c, r)
+                          )}
                         </td>
                       ))}
                     </tr>
@@ -816,6 +878,87 @@ export function DataTable<T>({
         </p>
       )}
     </section>
+  );
+}
+
+/** One editable cell: saves shortly after the last change, or when you leave it. */
+function SheetCell<T>({
+  initial,
+  edit,
+  row,
+  label,
+  onSaved,
+}: {
+  initial: string;
+  edit: NonNullable<Column<T>['edit']>;
+  row: T;
+  label: string;
+  onSaved?: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [problem, setProblem] = useState<string | null>(null);
+  const saved = useRef(initial);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const el = useRef<HTMLInputElement & HTMLSelectElement>(null);
+  // Take a newer value from the server (after a reload) unless the cell is being edited.
+  useEffect(() => {
+    if (initial !== saved.current && document.activeElement !== el.current) {
+      saved.current = initial;
+      setValue(initial);
+    }
+  }, [initial]);
+  const commit = async (v: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    if (v === saved.current) return;
+    setState('saving');
+    try {
+      await edit.save(row, v);
+      saved.current = v;
+      setState('saved');
+      setProblem(null);
+      setTimeout(() => setState((s) => (s === 'saved' ? 'idle' : s)), 1200);
+      onSaved?.();
+    } catch (e) {
+      setState('error');
+      setProblem((e as Error).message);
+    }
+  };
+  const change = (v: string) => {
+    setValue(v);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => void commit(v), 700);
+  };
+  const common = {
+    ref: el,
+    className: `sheet-cell ${state}`,
+    'aria-label': label,
+    'aria-invalid': state === 'error' || undefined,
+    title: problem ?? undefined,
+    onBlur: () => void commit(value),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setValue(saved.current);
+        if (timer.current) clearTimeout(timer.current);
+        setState('idle');
+      }
+    },
+  };
+  return edit.type === 'select' ? (
+    <select {...common} value={value} onChange={(e) => change(e.target.value)}>
+      {edit.options?.map((o) => (
+        <option key={o.value} value={o.value}>
+          {o.label}
+        </option>
+      ))}
+    </select>
+  ) : (
+    <input
+      {...common}
+      inputMode={edit.type === 'number' ? 'decimal' : undefined}
+      value={value}
+      onChange={(e) => change(e.target.value)}
+    />
   );
 }
 

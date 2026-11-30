@@ -21,6 +21,7 @@ import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { ImportExcel, type ImportField } from './ImportExcel';
+import { saveField } from './sheet';
 
 export interface Product {
   id: string;
@@ -116,7 +117,12 @@ export function ProductList({ canEdit }: { canEdit: boolean }) {
   const [creating, setCreating] = useState(false);
   const columns: Column<Product>[] = [
     { key: 'sku', label: t('SKU'), value: (p) => p.sku, render: (p) => <strong>{p.sku}</strong> },
-    { key: 'name', label: t('Name'), value: (p) => p.name },
+    {
+      key: 'name',
+      label: t('Name'),
+      value: (p) => p.name,
+      edit: { save: (p, v) => saveField(`/products/${p.id}`, 'name')(v) },
+    },
     { key: 'kind', label: t('Kind'), value: (p) => labelOf(p.kind), facet: true },
     {
       key: 'category',
@@ -124,6 +130,7 @@ export function ProductList({ canEdit }: { canEdit: boolean }) {
       value: (p) => p.category ?? '',
       facet: true,
       hidden: true,
+      edit: { save: (p, v) => saveField(`/products/${p.id}`, 'category')(v) },
     },
     { key: 'uom', label: t('UoM'), value: (p) => p.uom },
     {
@@ -132,6 +139,11 @@ export function ProductList({ canEdit }: { canEdit: boolean }) {
       value: (p) => p.standard_cost,
       kind: 'number',
       render: (p) => (p.standard_cost ? `${p.cost_currency} ${num(p.standard_cost)}` : '–'),
+      edit: {
+        type: 'number',
+        raw: (p) => p.standard_cost ?? '',
+        save: (p, v) => saveField(`/products/${p.id}`, 'standardCost', 'decimal')(v),
+      },
     },
     {
       key: 'lead',
@@ -139,6 +151,10 @@ export function ProductList({ canEdit }: { canEdit: boolean }) {
       value: (p) => p.lead_time_days,
       kind: 'number',
       hidden: true,
+      edit: {
+        type: 'number',
+        save: (p, v) => saveField(`/products/${p.id}`, 'leadTimeDays', 'int')(v),
+      },
     },
     { key: 'tracking', label: t('Tracking'), value: (p) => p.tracking, facet: true, hidden: true },
     {
@@ -164,6 +180,8 @@ export function ProductList({ canEdit }: { canEdit: boolean }) {
       columns={columns}
       rowKey={(p) => p.id}
       onOpen={(p) => go(`/products/${p.id}`)}
+      canEdit={canEdit}
+      onEdited={reload}
       userId={currentUserId() ?? undefined}
       presets={[
         { name: 'Finished goods', state: { filters: { kind: ['Finished good'] } } },
