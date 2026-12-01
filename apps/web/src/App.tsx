@@ -546,7 +546,11 @@ export function App() {
         );
       case 'suppliers':
         return id ? (
-          <SupplierPage id={id} canEdit={can('procurement.suppliers.manage')} />
+          <SupplierPage
+            id={id}
+            canEdit={can('procurement.suppliers.manage')}
+            canVerifyBank={can('finance.settings.manage')}
+          />
         ) : (
           <SupplierList canEdit={can('procurement.suppliers.manage')} />
         );

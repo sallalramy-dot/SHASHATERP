@@ -1,5 +1,7 @@
 import { rateOn } from '../fx/fx.service';
 import {
+  ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -16,6 +18,8 @@ import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
 import { commentTrnForReview, placeTrn } from '../../common/trn';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { usersWithPermission } from '../../common/permission-users';
 
 type Row = Record<string, unknown>;
 
@@ -57,6 +61,7 @@ export class SuppliersService {
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
     private readonly sequences: SequencesService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   list(companyId: string, f: { search?: string; status?: string }) {
@@ -96,7 +101,52 @@ export class SuppliersService {
       .where('i.supplier_id', '=', id)
       .orderBy('p.sku')
       .execute();
-    return { ...s, items, performance: await this.performance(id) };
+    return {
+      ...s,
+      bank_verification_pending: bankPending(s),
+      items,
+      performance: await this.performance(id),
+    };
+  }
+
+  /**
+   * Confirm a supplier's changed bank details (a call-back on a number
+   * already on file). Must be someone other than the person who changed
+   * them; until then the supplier cannot be paid.
+   */
+  async verifyBank(ctx: RequestContext, id: string, note: string) {
+    await this.db.transaction().execute(async (trx) => {
+      const s = await trx
+        .selectFrom('suppliers')
+        .selectAll()
+        .where('id', '=', id)
+        .where('company_id', '=', ctx.companyId!)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!s) throw new NotFoundException('Supplier not found');
+      if (!bankPending(s))
+        throw new ConflictException('There is no bank detail change waiting for verification');
+      if (s.bank_changed_by === ctx.user!.id)
+        throw new ForbiddenException(
+          'The person who changed the bank details cannot verify them; ask another finance user',
+        );
+      await trx
+        .updateTable('suppliers')
+        .set({
+          bank_verified_at: new Date(),
+          bank_verified_by: ctx.user!.id,
+          bank_verify_note: note,
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'supplier.bank_verified',
+        entityType: 'supplier',
+        entityId: id,
+        after: { note, changed_at: s.bank_changed_at, changed_by: s.bank_changed_by },
+      });
+    });
+    return this.get(ctx.companyId!, id);
   }
 
   /** On-time delivery, inspection rejects and spend, from POs and receipts. */
@@ -201,6 +251,12 @@ export class SuppliersService {
               company_id: companyId,
               address: JSON.stringify(values.address ?? {}),
               bank_details: JSON.stringify(values.bank_details ?? {}),
+              // Bank details entered with a new supplier need the same
+              // second-person check as a change.
+              ...(Object.keys(sortKeys(values.bank_details) as object).length && {
+                bank_changed_at: new Date(),
+                bank_changed_by: ctx.user!.id,
+              }),
               created_by: ctx.user!.id,
             }),
           )
@@ -244,8 +300,19 @@ export class SuppliersService {
       if (!changes.changed) return;
       const values = { ...patch, updated_at: new Date() } as Row;
       if (patch.address !== undefined) values.address = JSON.stringify(patch.address);
+      const bankChanged =
+        patch.bank_details !== undefined &&
+        JSON.stringify(sortKeys(patch.bank_details)) !==
+          JSON.stringify(sortKeys(before.bank_details));
       if (patch.bank_details !== undefined)
         values.bank_details = JSON.stringify(patch.bank_details);
+      if (bankChanged) {
+        values.bank_changed_at = new Date();
+        values.bank_changed_by = ctx.user!.id;
+        values.bank_verified_at = null;
+        values.bank_verified_by = null;
+        values.bank_verify_note = null;
+      }
       await trx.updateTable('suppliers').set(loose(values)).where('id', '=', id).execute();
       if (issue && patch.vat_trn_as_printed !== before.vat_trn_as_printed)
         await commentTrnForReview(
@@ -267,6 +334,29 @@ export class SuppliersService {
         before: changes.before,
         after: changes.after,
       });
+      if (bankChanged) {
+        // A separate, named event: the control report counts it and the
+        // finance team is asked to verify before the next payment.
+        await this.audit.record(trx, ctx, {
+          action: 'supplier.bank_changed',
+          entityType: 'supplier',
+          entityId: id,
+          before: { bank_details: before.bank_details },
+          after: { bank_details: patch.bank_details },
+        });
+        const verifiers = (
+          await usersWithPermission(trx, ctx.companyId!, 'finance.settings.manage')
+        ).filter((u) => u !== ctx.user!.id);
+        await this.notifications.notify(trx, {
+          userIds: verifiers,
+          companyId: ctx.companyId!,
+          type: 'supplier.bank_changed',
+          title: `Verify the new bank details of ${before.name} before it is paid`,
+          body: 'Call the supplier on a number already on file, not one given with the change.',
+          link: `/suppliers/${id}`,
+          email: true,
+        });
+      }
     });
     return this.get(ctx.companyId!, id);
   }
@@ -381,4 +471,18 @@ export class SuppliersService {
       );
     return s;
   }
+}
+
+/** A bank detail change waiting for a second person to verify it. */
+export function bankPending(s: { bank_changed_at: Date | null; bank_verified_at: Date | null }) {
+  return !!s.bank_changed_at && (!s.bank_verified_at || s.bank_verified_at < s.bank_changed_at);
+}
+
+function sortKeys(v: unknown): unknown {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return v ?? {};
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .filter(([, x]) => x !== '' && x !== null && x !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
 }

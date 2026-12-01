@@ -51,6 +51,11 @@ export const CONTROL_ACTIONS: { area: string; control: string; actions: string[]
     actions: ['period.closed', 'period.reopened'],
   },
   { area: 'Finance', control: 'Supplier records changed', actions: ['supplier.updated'] },
+  {
+    area: 'Finance',
+    control: 'Supplier bank details changed / verified',
+    actions: ['supplier.bank_changed', 'supplier.bank_verified'],
+  },
   { area: 'Payroll', control: 'Salary changes', actions: ['employee.salary_changed'] },
   { area: 'Payroll', control: 'Employee bank detail changes', actions: ['employee.bank_changed'] },
   { area: 'Payroll', control: 'Payroll runs posted', actions: ['payroll_run.posted'] },
@@ -500,77 +505,93 @@ export class GovernanceService {
       by_action: Object.fromEntries(c.actions.map((a) => [a, Number(by.get(a)?.n ?? 0)])),
     }));
     const now = new Date();
-    const [overdue, docs, calibration, sla, jobs, sod, selfApprovals] = await Promise.all([
-      this.db
-        .selectFrom('approval_request_steps as s')
-        .innerJoin('approval_requests as r', 'r.id', 's.request_id')
-        .select([
-          'r.document_type',
-          'r.document_number',
-          'r.title',
-          's.name as step',
-          's.due_at',
-          's.escalated_at',
-        ])
-        .where('r.company_id', '=', companyId)
-        .where('s.status', '=', 'pending')
-        .where('s.due_at', '<', now)
-        .orderBy('s.due_at')
-        .execute(),
-      this.db
-        .selectFrom('employee_documents as d')
-        .innerJoin('employees as e', 'e.id', 'd.employee_id')
-        .select(['e.employee_no', 'd.doc_type', 'd.expiry_date'])
-        .where('e.company_id', '=', companyId)
-        .where('e.status', '!=', 'terminated')
-        .where('d.expiry_date', '<', sql<string>`current_date + 30`)
-        .orderBy('d.expiry_date')
-        .execute(),
-      this.db
-        .selectFrom('equipment')
-        .select(['code', 'name', 'calibration_due', 'status'])
-        .where('company_id', '=', companyId)
-        .where('status', '=', 'out_of_calibration')
-        .execute(),
-      this.db
-        .selectFrom('service_tickets')
-        .select(['number', 'priority', 'subject', 'resolution_due'])
-        .where('company_id', '=', companyId)
-        .where('status', 'in', [
-          'new',
-          'assigned',
-          'in_progress',
-          'waiting_customer',
-          'waiting_parts',
-        ])
-        .where((eb) =>
-          eb.or([eb('response_breached', '=', true), eb('resolution_breached', '=', true)]),
-        )
-        .execute(),
-      this.db
-        .selectFrom('scheduled_job_runs')
-        .select([
-          'job',
-          sql<Date>`max(started_at)`.as('last_run'),
-          sql<string>`count(*) FILTER (WHERE status = 'failed')`.as('failures'),
-        ])
-        .where((eb) => eb.or([eb('company_id', '=', companyId), eb('company_id', 'is', null)]))
-        .where('started_at', '>=', start)
-        .groupBy('job')
-        .execute(),
-      this.sodReport(ctx),
-      // Any approval acted on by the document's own initiator (should be zero).
-      this.db
-        .selectFrom('approval_request_steps as s')
-        .innerJoin('approval_requests as r', 'r.id', 's.request_id')
-        .select(['r.document_type', 'r.document_number'])
-        .where('r.company_id', '=', companyId)
-        .where('s.status', '=', 'approved')
-        .whereRef('s.acted_by', '=', 'r.initiator_id')
-        .where('s.acted_at', '>=', start)
-        .where('s.acted_at', '<=', end)
-        .execute(),
-    ]);
+    const [overdue, docs, calibration, sla, jobs, sod, selfApprovals, bankPending] =
+      await Promise.all([
+        this.db
+          .selectFrom('approval_request_steps as s')
+          .innerJoin('approval_requests as r', 'r.id', 's.request_id')
+          .select([
+            'r.document_type',
+            'r.document_number',
+            'r.title',
+            's.name as step',
+            's.due_at',
+            's.escalated_at',
+          ])
+          .where('r.company_id', '=', companyId)
+          .where('s.status', '=', 'pending')
+          .where('s.due_at', '<', now)
+          .orderBy('s.due_at')
+          .execute(),
+        this.db
+          .selectFrom('employee_documents as d')
+          .innerJoin('employees as e', 'e.id', 'd.employee_id')
+          .select(['e.employee_no', 'd.doc_type', 'd.expiry_date'])
+          .where('e.company_id', '=', companyId)
+          .where('e.status', '!=', 'terminated')
+          .where('d.expiry_date', '<', sql<string>`current_date + 30`)
+          .orderBy('d.expiry_date')
+          .execute(),
+        this.db
+          .selectFrom('equipment')
+          .select(['code', 'name', 'calibration_due', 'status'])
+          .where('company_id', '=', companyId)
+          .where('status', '=', 'out_of_calibration')
+          .execute(),
+        this.db
+          .selectFrom('service_tickets')
+          .select(['number', 'priority', 'subject', 'resolution_due'])
+          .where('company_id', '=', companyId)
+          .where('status', 'in', [
+            'new',
+            'assigned',
+            'in_progress',
+            'waiting_customer',
+            'waiting_parts',
+          ])
+          .where((eb) =>
+            eb.or([eb('response_breached', '=', true), eb('resolution_breached', '=', true)]),
+          )
+          .execute(),
+        this.db
+          .selectFrom('scheduled_job_runs')
+          .select([
+            'job',
+            sql<Date>`max(started_at)`.as('last_run'),
+            sql<string>`count(*) FILTER (WHERE status = 'failed')`.as('failures'),
+          ])
+          .where((eb) => eb.or([eb('company_id', '=', companyId), eb('company_id', 'is', null)]))
+          .where('started_at', '>=', start)
+          .groupBy('job')
+          .execute(),
+        this.sodReport(ctx),
+        // Any approval acted on by the document's own initiator (should be zero).
+        this.db
+          .selectFrom('approval_request_steps as s')
+          .innerJoin('approval_requests as r', 'r.id', 's.request_id')
+          .select(['r.document_type', 'r.document_number'])
+          .where('r.company_id', '=', companyId)
+          .where('s.status', '=', 'approved')
+          .whereRef('s.acted_by', '=', 'r.initiator_id')
+          .where('s.acted_at', '>=', start)
+          .where('s.acted_at', '<=', end)
+          .execute(),
+        // Supplier bank changes nobody has verified yet (payments are blocked).
+        this.db
+          .selectFrom('suppliers as s')
+          .leftJoin('users as u', 'u.id', 's.bank_changed_by')
+          .select(['s.code', 's.name', 's.bank_changed_at', 'u.display_name as changed_by_name'])
+          .where('s.company_id', '=', companyId)
+          .where('s.bank_changed_at', 'is not', null)
+          .where((eb) =>
+            eb.or([
+              eb('s.bank_verified_at', 'is', null),
+              eb('s.bank_verified_at', '<', eb.ref('s.bank_changed_at')),
+            ]),
+          )
+          .orderBy('s.bank_changed_at')
+          .execute(),
+      ]);
     return {
       period: { from, to },
       controls,
@@ -582,6 +603,7 @@ export class GovernanceService {
         out_of_calibration: calibration,
         sla_breached_open: sla,
         self_approvals: selfApprovals,
+        supplier_bank_unverified: bankPending,
       },
       scheduled_jobs: jobs,
     };
