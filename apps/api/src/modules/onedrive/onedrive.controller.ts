@@ -1,0 +1,70 @@
+import { Body, Controller, Get, HttpCode, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { z } from 'zod';
+import {
+  CompanyId,
+  CompanyOptional,
+  Ctx,
+  Public,
+  RequestContext,
+  RequirePermissions,
+} from '../../common/auth-context';
+import { zbody } from '../../common/zod-validation.pipe';
+import { OneDriveService } from './onedrive.service';
+
+@Controller('onedrive')
+export class OneDriveController {
+  constructor(private readonly onedrive: OneDriveService) {}
+
+  @Get('status')
+  @RequirePermissions('migration.read')
+  status(@Ctx() ctx: RequestContext) {
+    return this.onedrive.status(ctx);
+  }
+
+  @Post('connect')
+  @RequirePermissions('migration.load')
+  connect(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(z.object({ folderUrl: z.string().trim().url().max(2000) })))
+    b: { folderUrl: string },
+  ) {
+    return this.onedrive.connect(ctx, b.folderUrl);
+  }
+
+  @Post('sync')
+  @HttpCode(200)
+  @RequirePermissions('migration.read')
+  sync(@Ctx() ctx: RequestContext) {
+    return this.onedrive.syncNow(ctx);
+  }
+
+  /** What changed in OneDrive since `since`: open pages poll this to refresh themselves. */
+  @Get('changes')
+  changes(@CompanyId() companyId: string, @Query('since') since?: string) {
+    const n = since === undefined || since === '' ? undefined : Number(since);
+    return this.onedrive.changes(companyId, Number.isFinite(n) ? n : undefined);
+  }
+
+  /**
+   * Microsoft Graph change notifications. Graph first checks the address by
+   * sending a validation token, which must come back as plain text; real
+   * notifications carry the source's secret client state.
+   */
+  @Post('notifications')
+  @Public()
+  @CompanyOptional()
+  @HttpCode(202)
+  notifications(
+    @Query('validationToken') token: string | undefined,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (token) {
+      res.status(200).type('text/plain');
+      return token.slice(0, 2000);
+    }
+    void this.onedrive.notified((body ?? {}) as Parameters<OneDriveService['notified']>[0]);
+    return '';
+  }
+}

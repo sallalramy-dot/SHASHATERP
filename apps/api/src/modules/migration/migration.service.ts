@@ -24,6 +24,7 @@ import { AuditService } from '../audit/audit.service';
 import { CrmService } from '../crm/crm.service';
 import { SuppliersService } from '../procurement/suppliers.service';
 import { inquiryValue } from '../tenders/tenders.service';
+import { OneDriveService } from '../onedrive/onedrive.service';
 
 type Data = Record<string, unknown>;
 
@@ -291,6 +292,7 @@ export class MigrationService {
     private readonly crm: CrmService,
     private readonly suppliers: SuppliersService,
     private readonly sequences: SequencesService,
+    private readonly onedrive: OneDriveService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -742,7 +744,7 @@ export class MigrationService {
     const perms = ctx.permissions ?? new Set<string>();
     if (!perms.has('migration.read') && !perms.has(HISTORY_READ[doc.document_type]))
       throw new ForbiddenException('You may not view this document');
-    return this.sourceFile(doc.source_path);
+    return this.sourceFile(ctx.companyId!, doc.source_path);
   }
 
   /** The original file of a staged import record (review screen). */
@@ -755,10 +757,12 @@ export class MigrationService {
       .where('r.id', '=', id)
       .executeTakeFirst();
     if (!rec) throw new NotFoundException('Record not found');
-    return this.sourceFile(rec.source_path);
+    return this.sourceFile(companyId, rec.source_path);
   }
 
-  private async sourceFile(sourcePath: string) {
+  private async sourceFile(companyId: string, sourcePath: string) {
+    // Connected to OneDrive through Microsoft 365: the file comes from there.
+    if (await this.onedrive.hasSource(companyId)) return this.onedrive.open(companyId, sourcePath);
     const root = this.config.MIGRATION_SOURCE_ROOT;
     if (!root)
       throw new NotFoundException(
@@ -787,11 +791,18 @@ export class MigrationService {
   private fileIndex?: {
     at: number;
     root: string;
-    files: { path: string; size: number; modified: string }[];
+    files: { path: string; size: number; modified: string; web_url?: string | null }[];
   };
 
-  /** Every file under the source folder (cached for ten minutes). */
-  private async sourceIndex() {
+  /**
+   * Every file under the source folder: the OneDrive mirror when Microsoft 365
+   * is connected (always current), else the local synced folder (cached for
+   * ten minutes).
+   */
+  private async sourceIndex(
+    companyId: string,
+  ): Promise<{ path: string; size: number; modified: string; web_url?: string | null }[]> {
+    if (await this.onedrive.hasSource(companyId)) return this.onedrive.files(companyId);
     const root = this.config.MIGRATION_SOURCE_ROOT;
     if (!root)
       throw new NotFoundException(
@@ -841,7 +852,7 @@ export class MigrationService {
         ? doc.number
         : doc.project_ref;
     const m = /QT-(\d\d)-0*(\d{1,4})/i.exec(number ?? '');
-    const files = await this.sourceIndex();
+    const files = await this.sourceIndex(ctx.companyId!);
     const archived = number
       ? await this.db
           .selectFrom('legacy_documents as l')
@@ -933,9 +944,9 @@ export class MigrationService {
     const perms = ctx.permissions ?? new Set<string>();
     if (!perms.has('migration.read') && !perms.has(HISTORY_READ.quotation))
       throw new ForbiddenException('You may not open project files');
-    const files = await this.sourceIndex();
+    const files = await this.sourceIndex(ctx.companyId!);
     if (!files.some((f) => f.path === path)) throw new NotFoundException('File not found');
-    return this.sourceFile(path);
+    return this.sourceFile(ctx.companyId!, path);
   }
 
   private readableTypes(ctx: RequestContext) {
@@ -968,6 +979,17 @@ export class MigrationService {
           (r) => r.id !== doc.id,
         )
       : [];
+    // Its file in Excel online / OneDrive, when Microsoft 365 is connected.
+    const urls = await this.onedrive.webUrls(
+      ctx.companyId!,
+      [doc.source_path, ...related.map((r) => r.source_path)].filter(Boolean),
+    );
+    const withUrl = <T extends { source_path: string }>(r: T) => ({
+      ...r,
+      source_web_url: urls.get(r.source_path) ?? null,
+    });
+    Object.assign(doc, { source_web_url: urls.get(doc.source_path) ?? null });
+    related.splice(0, related.length, ...related.map(withUrl));
     if (doc.document_type !== 'quotation') return { ...doc, related };
     // Same rule as the leads view: set by hand, else won with a PO or invoice, else by age.
     const set = (doc.data as Record<string, unknown>).outcome;
