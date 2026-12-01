@@ -110,7 +110,8 @@ def read_csv(path):
     low = [c.strip().lower() for c in rows[head_i]]
     col = lambda *ks: next((j for j, c in enumerate(low) if any(k in c for k in ks)), None)
     c_date = col('transaction date', 'posting date', 'date')
-    c_desc = col('description', 'narration', 'details', 'particular', 'remarks')
+    c_desc = col('description', 'narrative', 'narration', 'details', 'particular', 'remarks')
+    c_ref = col('reference')
     c_deb, c_cred = col('debit', 'withdraw'), col('credit', 'deposit')
     c_amt, c_bal = col('amount'), col('balance')
     num = lambda v: money(v) if v and re.fullmatch(r'-?[\d,]+(\.\d+)?', v.strip()) else 0.0
@@ -128,6 +129,7 @@ def read_csv(path):
             debit, credit = (-a, 0.0) if a < 0 else (0.0, a)
         out.append({'date': d, 'narration': r[c_desc].strip(), 'debit': debit, 'credit': credit,
                     'balance': num(r[c_bal]) if c_bal is not None else None,
+                    'reference': r[c_ref].strip() if c_ref is not None else None,
                     'account': None, 'source': os.path.basename(path)})
     return out
 
@@ -343,6 +345,14 @@ def main():
     lines = []
     for p in a.statements:
         lines += read_pdf(p) if p.lower().endswith('.pdf') else read_csv(p)
+    # Exports of overlapping periods repeat lines: keep each once.
+    seen, unique = set(), []
+    for ln in lines:
+        k = (ln['date'], ln.get('reference') or ln['narration'], ln['debit'], ln['credit'], ln['balance'])
+        if k not in seen:
+            seen.add(k)
+            unique.append(ln)
+    lines = unique
     invoices, pos = load_docs(a.docs)
     match(lines, invoices, pos)
     write_xlsx(lines, a.out)
