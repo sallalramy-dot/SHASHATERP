@@ -768,15 +768,6 @@ export function QuotationPage({
           {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
         </h2>
         <Status value={q.status} />
-        <span className="muted">
-          <Link to={`/customers/${q.customer_id}`}>{q.customer.name}</Link>
-          {q.opportunity_id && (
-            <>
-              {' · '}
-              <Link to={`/opportunities/${q.opportunity_id}`}>opportunity</Link>
-            </>
-          )}
-        </span>
         <span className="grow" />
         {canEdit && (
           <button
@@ -855,6 +846,7 @@ export function QuotationPage({
           </button>
         )}
       </div>
+      <QuoteSummary q={q} />
       <ErrorText error={action.error} />
       {q.warnings.map((w) => (
         <p key={w} className="warning">
@@ -1416,5 +1408,73 @@ function Convert({
         <button onClick={onCancel}>Cancel</button>
       </div>
     </Card>
+  );
+}
+
+/** The facts a reader needs before the form: who, what, how much, until when. */
+function QuoteSummary({ q }: { q: Quotation }) {
+  const totals = q.options.map((o) => Number(o.grand_total ?? 0));
+  const margins = q.options
+    .map((o) => o.margin_pct)
+    .filter((m): m is string => m !== null && m !== undefined)
+    .map(Number);
+  const range = (vs: number[], f: (v: number) => string) => {
+    if (!vs.length) return '–';
+    const lo = Math.min(...vs);
+    const hi = Math.max(...vs);
+    return lo === hi ? f(lo) : `${f(lo)} – ${f(hi)}`;
+  };
+  const open = ['draft', 'pending_approval', 'approved', 'sent'].includes(q.status);
+  const expired = open && q.valid_until < new Date().toISOString().slice(0, 10);
+  return (
+    <dl className="record-summary">
+      <div className="span">
+        <dt>{t('Customer')}</dt>
+        <dd>
+          <Link to={`/customers/${q.customer_id}`}>{q.customer.name}</Link>
+          {q.contact && <small>{q.contact.name}</small>}
+        </dd>
+      </div>
+      <div className="span">
+        <dt>{t('Project')}</dt>
+        <dd>
+          {q.project_name || '–'}
+          {(q.project_reference || q.opportunity_id) && (
+            <small>
+              {q.project_reference}
+              {q.project_reference && q.opportunity_id && ' · '}
+              {q.opportunity_id && (
+                <Link to={`/opportunities/${q.opportunity_id}`}>{t('Opportunity')}</Link>
+              )}
+            </small>
+          )}
+        </dd>
+      </div>
+      <div>
+        <dt>
+          {q.options.length > 1
+            ? t('{n} options, incl. VAT', { n: q.options.length })
+            : t('Total incl. VAT')}
+        </dt>
+        <dd className="num">
+          {totals.length > 1 && <small className="lead">{t('up to')}</small>}
+          <span className="cur">{q.currency}</span>{' '}
+          {money(totals.length ? Math.max(...totals) : null)}
+        </dd>
+      </div>
+      {q.can_see_costs && (
+        <div>
+          <dt>{t('Margin')}</dt>
+          <dd className="num">{range(margins, (v) => pct(v))}</dd>
+        </div>
+      )}
+      <div>
+        <dt>{t('Valid until')}</dt>
+        <dd className={expired ? 'warn-text' : undefined}>
+          {date(q.valid_until)}
+          {expired && <small>{t('Expired')}</small>}
+        </dd>
+      </div>
+    </dl>
   );
 }

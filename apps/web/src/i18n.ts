@@ -216,6 +216,43 @@ const AR: Record<string, string> = {
   'One person approves one level only.': 'لا يوافق الشخص الواحد إلا على مستوى واحد.',
   'Every action is written to the audit trail.': 'كل إجراء يُسجَّل في سجل التدقيق.',
   'Due {when}': 'مستحق {when}',
+
+  // Home brief, back links, quotation summary
+  Customer: 'العميل',
+  Project: 'المشروع',
+  Opportunity: 'الفرصة',
+  '{n} options, incl. VAT': '{n} خيارات، شاملة الضريبة',
+  'Total incl. VAT': 'الإجمالي شامل الضريبة',
+  Margin: 'الهامش',
+  'Valid until': 'صالح حتى',
+  Expired: 'منتهي',
+  'up to': 'حتى',
+  'Needs attention': 'يحتاج إلى متابعة',
+  Open: 'فتح',
+  Chase: 'متابعة',
+  Reorder: 'إعادة الطلب',
+  '1 approval is waiting for you.': 'موافقة واحدة بانتظارك.',
+  '{n} approvals are waiting for you.': '{n} موافقات بانتظارك.',
+  '1 invoice is past due, {value}.': 'فاتورة واحدة تجاوزت تاريخ الاستحقاق، {value}.',
+  '{n} invoices are past due, {value} in total.':
+    '{n} فواتير تجاوزت تاريخ الاستحقاق، بإجمالي {value}.',
+  '1 quotation worth {value} is awaiting approval.': 'عرض سعر واحد بقيمة {value} بانتظار الموافقة.',
+  '{n} quotations worth {value} are awaiting approval.':
+    '{n} عروض أسعار بقيمة {value} بانتظار الموافقة.',
+  '1 purchase order is past its delivery date.': 'أمر شراء واحد تجاوز تاريخ التسليم.',
+  '{n} purchase orders are past their delivery date.': '{n} أوامر شراء تجاوزت تاريخ التسليم.',
+  '1 service ticket is past its SLA.': 'تذكرة خدمة واحدة تجاوزت مستوى الخدمة.',
+  '{n} service tickets are past their SLA.': '{n} تذاكر خدمة تجاوزت مستوى الخدمة.',
+  '1 stock item is below its reorder level.': 'صنف واحد دون حد إعادة الطلب.',
+  '{n} stock items are below their reorder level.': '{n} أصناف دون حد إعادة الطلب.',
+  'Open pipeline: 1 opportunity worth {value}, {weighted} weighted.':
+    'الفرص المفتوحة: فرصة واحدة بقيمة {value}، والمرجّح {weighted}.',
+  'Open pipeline: {n} opportunities worth {value}, {weighted} weighted.':
+    'الفرص المفتوحة: {n} فرص بقيمة {value}، والمرجّح {weighted}.',
+  '1 thing needs attention today.': 'أمر واحد يحتاج إلى متابعتك اليوم.',
+  '{n} things need attention today.': '{n} أمور تحتاج إلى متابعتك اليوم.',
+  'Nothing needs you right now.': 'لا شيء يحتاج إليك الآن.',
+  'See all {n} in Needs attention': 'عرض الكل ({n}) في «يحتاج إلى متابعة»',
 };
 
 /** Translate English UI text, filling {placeholders}. */

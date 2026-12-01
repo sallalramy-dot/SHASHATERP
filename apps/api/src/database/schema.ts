@@ -2678,6 +2678,39 @@ export interface TendersTable {
   updated_at: Timestamp;
 }
 
+export interface OnedriveSourcesTable {
+  id: Generated<string>;
+  company_id: string;
+  folder_url: string;
+  drive_id: string;
+  root_item_id: string;
+  name: string;
+  web_url: string | null;
+  delta_link: string | null;
+  status: Generated<'indexing' | 'live' | 'error' | 'paused'>;
+  last_sync_at: TimestampNullable;
+  last_change_at: TimestampNullable;
+  last_error: string | null;
+  subscription_id: string | null;
+  subscription_expires: TimestampNullable;
+  client_state: Generated<string>;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
+export interface OnedriveItemsTable {
+  source_id: string;
+  item_id: string;
+  parent_id: string | null;
+  is_folder: Generated<boolean>;
+  path: string;
+  size: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  modified_at: TimestampNullable;
+  ctag: string | null;
+  web_url: string | null;
+  synced_ctag: string | null;
+}
+
 export interface TenderBidsTable {
   id: Generated<string>;
   company_id: string;
@@ -2842,6 +2875,8 @@ export interface DB {
   outbound_emails: OutboundEmailsTable;
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
+  onedrive_sources: OnedriveSourcesTable;
+  onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;
   proposal_templates: ProposalTemplatesTable;
 }

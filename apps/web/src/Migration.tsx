@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from './api';
 import { OpenFile } from './Legacy';
+import { OneDriveCard } from './OneDrive';
 import { Card, ErrorText, Link, Status, date, labelOf, money, post, useAction, useApi } from './ui';
 
 interface Batch {
@@ -97,6 +98,7 @@ export function MigrationBatches({ canLoad }: { canLoad: boolean }) {
         )}
         <Link to="/legacy-documents">Legacy archive</Link>
       </div>
+      <OneDriveCard canConnect={canLoad} />
       <ErrorText error={batches.error ?? action.error} />
       {batches.data?.length === 0 && <p>No batches yet.</p>}
       <table>

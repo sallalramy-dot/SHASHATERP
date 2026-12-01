@@ -93,25 +93,29 @@ export function Pipeline({
           return (
             <div key={stage} className={`column column-${stage}`}>
               <div className="column-head">
-                <strong>{STAGE_LABEL[stage]}</strong>
-                <span className="muted">
-                  {s?.count ?? 0} · {money(s?.value)}
-                </span>
-                {stage !== 'won' && stage !== 'lost' && (
-                  <span className="muted">weighted {money(s?.weighted_value)}</span>
+                <div className="column-title">
+                  <strong>{STAGE_LABEL[stage]}</strong>
+                  <span className="count">{s?.count ?? 0}</span>
+                </div>
+                <span className="column-value">{money(s?.value, 'AED')}</span>
+                {stage !== 'won' && stage !== 'lost' && Number(s?.weighted_value ?? 0) > 0 && (
+                  <span className="muted small">weighted {money(s?.weighted_value)}</span>
                 )}
               </div>
+              {items.length === 0 && <p className="column-empty">No opportunities</p>}
               {items.map((o) => (
                 <div key={o.id} className="opp">
-                  <a href={`#/opportunities/${o.id}`}>
-                    <strong>{o.title}</strong>
+                  <a className="opp-title" href={`#/opportunities/${o.id}`}>
+                    {o.title}
                   </a>
                   <div className="muted">
                     {o.customer_name} · {o.number}
                   </div>
-                  <div>
-                    {money(o.estimated_value, 'AED')}{' '}
-                    <span className="muted">· {o.probability}%</span>
+                  <div className="opp-value">
+                    <span>{money(o.estimated_value, 'AED')}</span>
+                    <span className="prob" title="Probability">
+                      {o.probability}%
+                    </span>
                   </div>
                   {o.expected_close_date && (
                     <div className="muted">Close {date(o.expected_close_date)}</div>

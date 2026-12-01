@@ -19,6 +19,7 @@
     "@nestjs/platform-express": "^11.2.12",
     "@shashat/shared": "workspace:*",
     "decimal.js": "^10.6.0",
+    "exceljs": "4.4.0",
     "express": "5.2.1",
     "jose": "^6.2.18",
     "kysely": "^0.28.20",

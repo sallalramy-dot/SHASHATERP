@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { api } from './api';
 import { TrnValue } from './Trn';
+import { OpenInExcel, useOneDriveChanges } from './OneDrive';
+import { toast } from './feedback';
 import {
   ErrorText,
   Link,
@@ -29,6 +31,8 @@ export interface LegacyDoc {
   currency: string;
   total_amount: string | null;
   source_path: string;
+  /** The file in Excel online / OneDrive, when Microsoft 365 is connected. */
+  source_web_url?: string | null;
   data: Record<string, unknown>;
 }
 
@@ -398,7 +402,16 @@ const FIELDS: [string, string][] = [
 
 /** One document from before the ERP, with the rest of its project around it. */
 export function LegacyDocumentPage({ id }: { id: string }) {
-  const { data: d, error } = useApi<LegacyDetail>(`/migration/history/${id}`);
+  const { data: d, error, reload } = useApi<LegacyDetail>(`/migration/history/${id}`);
+  // A costing workbook saved in Excel comes back as a new revision: follow it.
+  useOneDriveChanges((e) => {
+    if (e.kind !== 'costing' || !d || !e.id) return;
+    if (e.number !== d.number && e.number !== d.project_ref) return;
+    if (e.message) return toast(`${e.number}: ${e.message}`, 'info');
+    toast(`${e.number}: updated from Excel (revision ${e.revision})`, 'info');
+    if (e.previous_id === d.id) go(`/legacy/${e.id}`);
+    else void reload();
+  });
   if (error) return <ErrorText error={error} />;
   if (!d) return null;
   const costing =
@@ -473,6 +486,9 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         )}
         <dt>Original file</dt>
         <dd>
+          {d.source_web_url && isWorkbook(d.source_path) && (
+            <OpenInExcel webUrl={d.source_web_url} />
+          )}{' '}
           <OpenFile path={`/migration/history/${d.id}/file`} />{' '}
           <span className="muted">{d.source_path}</span>
         </dd>
@@ -481,8 +497,16 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         <>
           <h3>
             Costing sheet{' '}
+            {costing.source_web_url && <OpenInExcel webUrl={costing.source_web_url} />}{' '}
             {costing !== d && <OpenFile path={`/migration/history/${costing.id}/file`} />}
           </h3>
+          {text(costing.data.excel_saved_at) && (
+            <p className="muted">
+              Follows the Excel workbook: last saved there {date(text(costing.data.excel_saved_at))}{' '}
+              (revision {costing.revision}). Edit it in Excel; an edit made here is kept as a
+              revision, but the next save in Excel replaces it.
+            </p>
+          )}
           <CostingEditable doc={costing} />
         </>
       )}
@@ -980,7 +1004,10 @@ interface ProjectFile {
   modified: string;
   legacy_id: string | null;
   legacy_number: string | null;
+  web_url?: string | null;
 }
+
+const isWorkbook = (path: string) => /\.(xlsx|xlsm|xls)$/i.test(path);
 
 const KIND_ORDER = [
   'Master sheet (costing)',
@@ -1012,12 +1039,15 @@ const size = (b: number) =>
  * the archived POs and invoices. The master sheet comes first.
  */
 export function ProjectFiles({ id }: { id: string }) {
-  const { data, error } = useApi<{
+  const { data, error, reload } = useApi<{
     number: string | null;
     folder: string | null;
     master_sheet: string | null;
     files: ProjectFile[];
   }>(`/migration/history/${id}/files`);
+  useOneDriveChanges((e) => {
+    if (e.kind === 'file' && data?.folder && e.path.startsWith(`${data.folder}/`)) void reload();
+  });
   const [kind, setKind] = useState<string | null>(null);
   if (error) return <p className="muted">Project files: {error}</p>;
   if (!data) return null;
@@ -1038,7 +1068,8 @@ export function ProjectFiles({ id }: { id: string }) {
       </div>
       {sheet && (
         <p>
-          <strong>Master sheet:</strong> {sheet.name} <OpenFile path={open(sheet)} />{' '}
+          <strong>Master sheet:</strong> {sheet.name}{' '}
+          {sheet.web_url && <OpenInExcel webUrl={sheet.web_url} />} <OpenFile path={open(sheet)} />{' '}
           <span className="muted">updated {date(sheet.modified)}</span>
         </p>
       )}
@@ -1078,7 +1109,13 @@ export function ProjectFiles({ id }: { id: string }) {
               <td>{date(f.modified)}</td>
               <td className="num">{size(f.size)}</td>
               <td>
-                <OpenFile path={open(f)} />
+                {f.web_url && isWorkbook(f.path) ? (
+                  <a href={f.web_url} target="_blank" rel="noopener noreferrer">
+                    Excel
+                  </a>
+                ) : (
+                  <OpenFile path={open(f)} />
+                )}
               </td>
             </tr>
           ))}
