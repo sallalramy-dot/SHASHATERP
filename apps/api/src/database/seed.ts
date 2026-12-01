@@ -639,16 +639,26 @@ export const SOD_RULES: {
   },
 ];
 
-// ASSUMPTION: quotations follow SHASHAT's existing numbering (SHA-QT-25-571:
-// 2-digit year, restarting each year). Everything else keeps the default.
+// Quotations follow SHASHAT's existing numbering (SHA-QT-25-571): a 2-digit
+// year in the number, but one running number that never restarts (confirmed
+// by Rami, 2026-11-30). Everything else keeps the default.
 const SEQUENCES: {
   type: string;
   prefix: string;
   padding?: number;
   resetYearly?: boolean;
+  /** Year in the number; defaults to resetYearly. */
+  showYear?: boolean;
   yearDigits?: 2 | 4;
 }[] = [
-  { type: 'quotation', prefix: 'SHA-QT', padding: 3, yearDigits: 2 },
+  {
+    type: 'quotation',
+    prefix: 'SHA-QT',
+    padding: 3,
+    yearDigits: 2,
+    resetYearly: false,
+    showYear: true,
+  },
   { type: 'sales_order', prefix: 'SO' },
   { type: 'purchase_requisition', prefix: 'PR' },
   { type: 'purchase_order', prefix: 'PO' },
@@ -656,6 +666,7 @@ const SEQUENCES: {
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'CUS', padding: 5, resetYearly: false },
   { type: 'opportunity', prefix: 'OPP', padding: 4 },
+  { type: 'tender', prefix: 'SHA-TND', padding: 3, yearDigits: 2 },
   { type: 'supplier', prefix: 'SUP', padding: 5, resetYearly: false },
   { type: 'rfq', prefix: 'RFQ' },
   { type: 'goods_receipt', prefix: 'GRN' },
@@ -877,6 +888,7 @@ export async function seed(db: Database, opts: SeedOptions) {
           prefix: sq.prefix,
           padding: sq.padding ?? 6,
           reset_yearly: sq.resetYearly ?? true,
+          show_year: sq.showYear ?? sq.resetYearly ?? true,
           year_digits: sq.yearDigits ?? 4,
         })
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
@@ -886,7 +898,7 @@ export async function seed(db: Database, opts: SeedOptions) {
     // SHASHAT's format if no quotation number was ever issued.
     await trx
       .updateTable('document_sequences')
-      .set({ prefix: 'SHA-QT', padding: 3, year_digits: 2 })
+      .set({ prefix: 'SHA-QT', padding: 3, year_digits: 2, reset_yearly: false, show_year: true })
       .where('company_id', '=', company.id)
       .where('document_type', '=', 'quotation')
       .where('prefix', '=', 'QT')

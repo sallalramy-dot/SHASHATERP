@@ -183,6 +183,7 @@ export class PostingService {
           prefix: sq.prefix,
           padding: sq.padding ?? 6,
           reset_yearly: sq.resetYearly ?? true,
+          show_year: sq.resetYearly ?? true,
         })
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();

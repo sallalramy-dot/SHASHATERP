@@ -53,6 +53,11 @@ const costingLine = z
     shipping_pct: z.number().min(0).max(10).nullable().optional(),
     margin: z.number().min(-1).max(0.99).nullable().optional(),
     discount_line: z.boolean().optional(),
+    cost_currency: z
+      .string()
+      .regex(/^[A-Z]{3}$/)
+      .nullable()
+      .optional(),
   })
   .passthrough();
 const reviseBody = z.object({
@@ -60,6 +65,7 @@ const reviseBody = z.object({
   cancelled: z.boolean().optional(),
   customerId: z.string().uuid().nullable().optional(),
   voided: z.boolean().optional(),
+  date: z.string().date().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),
   options: z
@@ -68,6 +74,10 @@ const reviseBody = z.object({
         .object({
           tab: z.string().max(200),
           usd_rate: z.number().positive().nullable().optional(),
+          fx: z
+            .record(z.string().regex(/^[A-Z]{3}$/), z.number().positive())
+            .nullable()
+            .optional(),
           lines: z.array(costingLine).max(2000),
         })
         .passthrough(),
@@ -184,6 +194,20 @@ export class MigrationController {
   @Get('history/:id')
   historyDocument(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.migration.historyDocument(ctx, id);
+  }
+
+  @Get('history/:id/files')
+  projectFiles(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.migration.projectFiles(ctx, id);
+  }
+
+  @Get('project-file')
+  async projectFile(
+    @Ctx() ctx: RequestContext,
+    @Query(zbody(z.object({ path: z.string().min(1).max(1000) }))) q: { path: string },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return send(res, await this.migration.projectFile(ctx, q.path));
   }
 
   @Get('history/:id/file')

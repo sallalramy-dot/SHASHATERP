@@ -71,6 +71,7 @@ export interface DocumentSequencesTable {
   prefix: string;
   padding: Generated<number>;
   reset_yearly: Generated<boolean>;
+  show_year: Generated<boolean>;
   current_year: number | null;
   year_digits: Generated<number>;
   next_value: ColumnType<string, string | number | undefined, string | number>;
@@ -2655,6 +2656,51 @@ export interface LegacyDocumentsTable {
   created_at: Timestamp;
 }
 
+export interface TendersTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  title: string;
+  end_client: string | null;
+  project_ref: string | null;
+  deadline: string | null;
+  status: Generated<'open' | 'won' | 'lost' | 'cancelled'>;
+  winner_bid_id: string | null;
+  close_reason: string | null;
+  needs_review: Generated<boolean>;
+  probability: Generated<number>;
+  master_sheet_path: string | null;
+  review_note: string | null;
+  notes: string | null;
+  closed_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface TenderBidsTable {
+  id: Generated<string>;
+  company_id: string;
+  tender_id: string;
+  customer_id: string | null;
+  integrator_name: string;
+  quote_number: string | null;
+  legacy_quote_number: string | null;
+  opportunity_id: string | null;
+  value: NumericNullable;
+  currency: Generated<string>;
+  bid_date: string | null;
+  source_path: string | null;
+  option_label: string | null;
+  kind: Generated<'bid' | 'budgetary'>;
+  is_likely: Generated<boolean>;
+  details: Json<Record<string, unknown>>;
+  outcome: Generated<'open' | 'won' | 'lost' | 'not_chosen'>;
+  outcome_reason: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -2794,6 +2840,8 @@ export interface DB {
   workbooks: WorkbooksTable;
   record_comments: RecordCommentsTable;
   outbound_emails: OutboundEmailsTable;
+  tenders: TendersTable;
+  tender_bids: TenderBidsTable;
   requirements: RequirementsTable;
   proposal_templates: ProposalTemplatesTable;
 }

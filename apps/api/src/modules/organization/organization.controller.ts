@@ -63,6 +63,8 @@ const sequenceUpsert = z.object({
   prefix: z.string().regex(/^[A-Z0-9](?:[A-Z0-9-]{0,14}[A-Z0-9])?$/, 'e.g. QT or SHA-QT'),
   padding: z.number().int().min(1).max(12).default(6),
   resetYearly: z.boolean().default(true),
+  /** Defaults to resetYearly, which is how numbers were formatted before the two were split. */
+  showYear: z.boolean().optional(),
   yearDigits: z.union([z.literal(2), z.literal(4)]).default(4),
 });
 
@@ -212,6 +214,10 @@ export class OrganizationController {
     @Param('documentType') documentType: string,
     @Body(zbody(sequenceUpsert)) b: z.infer<typeof sequenceUpsert>,
   ) {
-    return this.sequences.upsert(ctx, { documentType, ...b });
+    return this.sequences.upsert(ctx, {
+      documentType,
+      ...b,
+      showYear: b.showYear ?? b.resetYearly,
+    });
   }
 }

@@ -11,6 +11,7 @@ import { IamModule } from './modules/iam/iam.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { OrganizationModule } from './modules/organization/organization.module';
 import { CrmModule } from './modules/crm/crm.module';
+import { TendersModule } from './modules/tenders/tenders.module';
 import { EngineeringModule } from './modules/engineering/engineering.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { SalesSettingsModule } from './modules/sales-settings/sales-settings.service';
@@ -53,6 +54,7 @@ import { OutboundModule } from './modules/outbound/outbound.module';
     DocumentsModule,
     SalesSettingsModule,
     CrmModule,
+    TendersModule,
     EngineeringModule,
     SalesModule,
     FinanceCoreModule,
