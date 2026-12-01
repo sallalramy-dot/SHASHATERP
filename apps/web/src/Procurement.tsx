@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { EmailButton } from './EmailDocument';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -2133,7 +2134,7 @@ export function PurchaseOrderPage({
   canManage: boolean;
   canReceive: boolean;
 }) {
-  const { data: o, error, setData } = useApi<PurchaseOrder>(`/purchase-orders/${id}`);
+  const { data: o, error, setData, reload } = useApi<PurchaseOrder>(`/purchase-orders/${id}`);
   const [editing, setEditing] = useState<{
     header: Record<string, string>;
     lines: EditLine[];
@@ -2202,8 +2203,18 @@ export function PurchaseOrderPage({
             Withdraw
           </button>
         )}
+        {canManage &&
+          ['approved', 'issued', 'partially_received', 'received'].includes(o.status) && (
+            <EmailButton
+              type="purchase_order"
+              id={id}
+              primary={o.status === 'approved'}
+              label={o.status === 'approved' ? t('Email to supplier') : t('Email')}
+              onSent={() => void reload()}
+            />
+          )}
         {canManage && o.status === 'approved' && (
-          <button className="primary" disabled={action.busy} onClick={() => act('issue')}>
+          <button disabled={action.busy} onClick={() => act('issue')}>
             Issue to supplier
           </button>
         )}

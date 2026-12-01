@@ -11,3 +11,8 @@ storage/
 # Python
 __pycache__/
 *.pyc
+
+# Browser tests
+storage-e2e/
+test-results/
+playwright-report/

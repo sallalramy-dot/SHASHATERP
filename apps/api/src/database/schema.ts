@@ -573,6 +573,7 @@ export interface SalesOrdersTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  acknowledged_at: TimestampNullable;
 }
 
 export interface SalesOrderLinesTable {
@@ -1014,6 +1015,12 @@ export interface GoodsIssuesTable {
   notes: string | null;
   posted_by: string | null;
   posted_at: Timestamp;
+  delivery_address: Generated<string | null>;
+  received_by_name: Generated<string | null>;
+  received_on: DateNullable;
+  pod_document_id: Generated<string | null>;
+  pod_recorded_by: Generated<string | null>;
+  pod_recorded_at: TimestampNullable;
 }
 
 export type AdjustmentStatus =
@@ -2532,6 +2539,27 @@ export interface WorkbookData {
   bold?: string[];
 }
 
+export type OutboundDocumentType =
+  'quotation' | 'sales_order' | 'goods_issue' | 'customer_invoice' | 'purchase_order';
+
+export interface OutboundEmailsTable {
+  id: Generated<string>;
+  company_id: string;
+  document_type: OutboundDocumentType;
+  document_id: string;
+  document_number: string | null;
+  to_addresses: string[];
+  cc_addresses: ColumnType<string[], string[] | undefined, string[]>;
+  subject: string;
+  body: string;
+  attachment_name: string;
+  attachment_document_id: string | null;
+  status: 'sent' | 'failed';
+  error: string | null;
+  sent_by: string;
+  sent_at: Timestamp;
+}
+
 export interface RecordCommentsTable {
   id: Generated<string>;
   company_id: string;
@@ -2844,6 +2872,7 @@ export interface DB {
   credit_releases: CreditReleasesTable;
   workbooks: WorkbooksTable;
   record_comments: RecordCommentsTable;
+  outbound_emails: OutboundEmailsTable;
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
   onedrive_sources: OnedriveSourcesTable;

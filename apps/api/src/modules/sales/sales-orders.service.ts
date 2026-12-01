@@ -15,6 +15,8 @@ import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { creditCheck } from './credit';
+import { renderAcknowledgementPdf } from './order-documents-pdf';
+import { quoteRef } from './quotation-pdf';
 import { QuotationsService } from './quotations.service';
 
 export interface ConvertInput {
@@ -398,6 +400,45 @@ export class SalesOrdersService {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /** Order Acknowledgement PDF: the customer's PO confirmed against the accepted option. */
+  async acknowledgementPdf(ctx: RequestContext, id: string) {
+    const companyId = ctx.companyId!;
+    const order = await this.get(ctx, id);
+    const company = await this.db
+      .selectFrom('companies')
+      .select(['legal_name', 'vat_trn', 'address'])
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const customer = await this.db
+      .selectFrom('customers')
+      .select(['code', 'name', 'vat_trn', 'billing_address'])
+      .where('id', '=', order.customer_id)
+      .executeTakeFirstOrThrow();
+    const sections = await this.quotations.optionLayout(
+      this.db,
+      order.quotation_id,
+      order.quotation_option_id,
+    );
+    const buffer = await renderAcknowledgementPdf({
+      company,
+      customer: { ...customer, vat_trn: customer.vat_trn ?? order.customer_vat_trn },
+      contactName: order.contact_name,
+      watermark: order.status === 'cancelled' ? 'CANCELLED' : null,
+      order: {
+        ...order,
+        order_date: order.order_date,
+        quotation_ref: quoteRef({
+          number: order.quotation_number,
+          revision: order.quotation_revision,
+        } as never),
+        option_name: order.option_name,
+      },
+      sections,
+      footer: null,
+    });
+    return { buffer, fileName: `${order.number}-OA.pdf` };
   }
 
   private redactOrder<T extends { cost_total?: string }>(ctx: RequestContext, row: T) {

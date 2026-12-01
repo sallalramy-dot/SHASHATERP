@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { EmailButton } from './EmailDocument';
 import { api } from './api';
 import {
   ApprovalCard,
@@ -624,7 +625,7 @@ function NewInvoice({ onCancel }: { onCancel: () => void }) {
 }
 
 export function InvoicePage({ id, canManage }: { id: string; canManage: boolean }) {
-  const { data: inv, error, setData } = useApi<Invoice>(`/finance/invoices/${id}`);
+  const { data: inv, error, setData, reload } = useApi<Invoice>(`/finance/invoices/${id}`);
   const accounts = useAccounts();
   const taxCodes = useTaxCodes();
   const [editing, setEditing] = useState<EditLine[] | null>(null);
@@ -709,6 +710,9 @@ export function InvoicePage({ id, canManage }: { id: string; canManage: boolean 
         >
           PDF
         </button>
+        {canManage && ['posted', 'partially_paid', 'paid'].includes(inv.status) && (
+          <EmailButton type="customer_invoice" id={id} onSent={() => void reload()} />
+        )}
       </div>
       <ErrorText error={action.error} />
       <Card>

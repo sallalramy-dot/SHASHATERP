@@ -13,6 +13,8 @@ import type { RequestContext } from '../../common/auth-context';
 import { emitEvent } from '../../common/domain-events';
 import { likePattern } from '../../common/columns';
 import { AuditService } from '../audit/audit.service';
+import { DocumentsService, type UploadedFile } from '../documents/documents.service';
+import { renderDeliveryNotePdf } from '../sales/order-documents-pdf';
 import { SequencesService } from '../organization/sequences.service';
 import { AVAILABLE_KINDS, LedgerService, MoveInput } from './ledger.service';
 import { WarehousesService } from './warehouses.service';
@@ -40,6 +42,7 @@ export class StockService {
     private readonly sequences: SequencesService,
     private readonly ledger: LedgerService,
     private readonly warehouses: WarehousesService,
+    private readonly documents: DocumentsService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -740,6 +743,7 @@ export class StockService {
       salesOrderId?: string | null;
       projectReference?: string | null;
       issuedTo?: string | null;
+      deliveryAddress?: string | null;
       notes?: string | null;
       lines: (StockLineInput & { locationId: string; salesOrderLineId?: string | null })[];
     },
@@ -771,6 +775,7 @@ export class StockService {
           sales_order_id: so?.id ?? null,
           project_reference: input.projectReference ?? so?.project_reference ?? null,
           issued_to: input.issuedTo ?? null,
+          delivery_address: input.deliveryAddress ?? null,
           notes: input.notes ?? null,
           posted_by: ctx.user!.id,
         })
@@ -891,8 +896,171 @@ export class StockService {
     return { ...doc, moves: await this.moves(ctx, { sourceType: 'goods_issue', sourceId: id }) };
   }
 
-  listIssues(ctx: RequestContext) {
-    return this.db
+  /**
+   * Delivery Note of a goods issue: what left the warehouse, grouped per
+   * order line (or product), with serials and lots. Customer wording comes
+   * from the sales order line, so it matches the quotation and the OA.
+   */
+  async deliveryNotePdf(ctx: RequestContext, id: string) {
+    const companyId = ctx.companyId!;
+    const gi = await this.db
+      .selectFrom('goods_issues as g')
+      .leftJoin('sales_orders as so', 'so.id', 'g.sales_order_id')
+      .leftJoin('contacts as ct', 'ct.id', 'so.contact_id')
+      .selectAll('g')
+      .select([
+        'so.number as sales_order_number',
+        'so.customer_id',
+        'so.customer_po_number',
+        'so.project_name',
+        'ct.name as contact_name',
+      ])
+      .where('g.id', '=', id)
+      .where('g.company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!gi) throw new NotFoundException('Goods issue not found');
+    const company = await this.db
+      .selectFrom('companies')
+      .select(['legal_name', 'vat_trn', 'address'])
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const customer = gi.customer_id
+      ? await this.db
+          .selectFrom('customers')
+          .select(['code', 'name', 'vat_trn', 'billing_address'])
+          .where('id', '=', gi.customer_id)
+          .executeTakeFirstOrThrow()
+      : null;
+    const moves = await this.db
+      .selectFrom('stock_moves as m')
+      .innerJoin('products as p', 'p.id', 'm.product_id')
+      .leftJoin('sales_order_lines as sol', 'sol.id', 'm.sales_order_line_id')
+      .leftJoin('lots as lot', 'lot.id', 'm.lot_id')
+      .leftJoin('serials as s', 's.id', 'm.serial_id')
+      .select([
+        'm.product_id',
+        'm.sales_order_line_id',
+        'm.quantity',
+        'm.uom',
+        'p.sku',
+        'p.name as product_name',
+        'sol.line_no',
+        'sol.model as line_model',
+        'sol.description as line_description',
+        'lot.lot_no',
+        's.serial_no',
+      ])
+      .where('m.company_id', '=', companyId)
+      .where('m.source_type', '=', 'goods_issue')
+      .where('m.source_id', '=', id)
+      .orderBy('sol.line_no')
+      .orderBy('p.sku')
+      .orderBy('s.serial_no')
+      .execute();
+    const groups = new Map<
+      string,
+      { model: string | null; description: string; qty: Decimal; uom: string; tags: string[] }
+    >();
+    for (const m of moves) {
+      const key = m.sales_order_line_id ?? `p:${m.product_id}`;
+      const g = groups.get(key) ?? {
+        model: m.line_model ?? m.sku,
+        description: m.line_description ?? m.product_name,
+        qty: new Decimal(0),
+        uom: m.uom,
+        tags: [],
+      };
+      g.qty = g.qty.plus(new Decimal(m.quantity).abs());
+      const tag = m.serial_no ?? (m.lot_no && `Lot ${m.lot_no}`);
+      if (tag && !g.tags.includes(tag)) g.tags.push(tag);
+      groups.set(key, g);
+    }
+    const buffer = await renderDeliveryNotePdf({
+      company,
+      customer,
+      contactName: gi.contact_name,
+      note: {
+        number: gi.number,
+        date: gi.posted_at,
+        sales_order_number: gi.sales_order_number,
+        customer_po_number: gi.customer_po_number,
+        project_name: gi.project_name,
+        project_reference: gi.project_reference,
+        delivery_address: gi.delivery_address,
+        issued_to: gi.issued_to,
+        notes: gi.notes,
+        received_by_name: gi.received_by_name,
+        received_on: gi.received_on,
+      },
+      lines: [...groups.values()].map((g) => ({
+        model: g.model,
+        description: g.description,
+        quantity: g.qty.toString(),
+        uom: g.uom,
+        tracking: g.tags.length ? g.tags.join(', ') : null,
+      })),
+    });
+    return { buffer, fileName: `${gi.number}-DN.pdf` };
+  }
+
+  /**
+   * File the signed delivery note (proof of delivery) with the goods issue.
+   * A new upload replaces the earlier one as a new version, so nothing is lost.
+   */
+  async recordProofOfDelivery(
+    ctx: RequestContext,
+    id: string,
+    file: UploadedFile | undefined,
+    input: { receivedByName: string; receivedOn: string },
+  ) {
+    const companyId = ctx.companyId!;
+    const gi = await this.db
+      .selectFrom('goods_issues as g')
+      .leftJoin('documents as d', 'd.id', 'g.pod_document_id')
+      .select(['g.id', 'g.number', 'g.posted_at', 'd.document_key'])
+      .where('g.id', '=', id)
+      .where('g.company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!gi) throw new NotFoundException('Goods issue not found');
+    if (input.receivedOn < new Date(gi.posted_at).toISOString().slice(0, 10))
+      throw new UnprocessableEntityException(
+        'The goods cannot be received before they were issued',
+      );
+    const doc = await this.documents.upload(ctx, file, {
+      entityType: 'goods_issue',
+      entityId: id,
+      category: 'proof_of_delivery',
+      ...(gi.document_key && { documentKey: gi.document_key }),
+    });
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('goods_issues')
+        .set({
+          received_by_name: input.receivedByName,
+          received_on: input.receivedOn,
+          pod_document_id: doc.id,
+          pod_recorded_by: ctx.user!.id,
+          pod_recorded_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'goods_issue.delivered',
+        entityType: 'goods_issue',
+        entityId: id,
+        after: {
+          received_by_name: input.receivedByName,
+          received_on: input.receivedOn,
+          document_id: doc.id,
+          note: `Signed delivery note filed (received by ${input.receivedByName})`,
+        },
+      });
+    });
+    return this.issueDoc(ctx, id);
+  }
+
+  listIssues(ctx: RequestContext, f: { salesOrderId?: string } = {}) {
+    let q = this.db
       .selectFrom('goods_issues as g')
       .leftJoin('sales_orders as so', 'so.id', 'g.sales_order_id')
       .leftJoin('users as u', 'u.id', 'g.posted_by')
@@ -900,8 +1068,9 @@ export class StockService {
       .select(['so.number as sales_order_number', 'u.display_name as posted_by_name'])
       .where('g.company_id', '=', ctx.companyId!)
       .orderBy('g.posted_at', 'desc')
-      .limit(500)
-      .execute();
+      .limit(500);
+    if (f.salesOrderId) q = q.where('g.sales_order_id', '=', f.salesOrderId);
+    return q.execute();
   }
 
   listTransfers(ctx: RequestContext) {
