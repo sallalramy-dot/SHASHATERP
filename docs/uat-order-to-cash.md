@@ -10,8 +10,11 @@ delivered, invoiced and paid), with one customer PO and at least one supplier
 PO. Have its real documents to hand: the costing sheet, the quotation PDF,
 the customer PO, the supplier PO, the delivery note and the tax invoice.
 
-**Where:** your local ERP (`pnpm dev`, http://localhost:5173). Emails are
-caught by Mailpit at http://localhost:8025, so nothing reaches the customer.
+**Where:** your local ERP (`pnpm dev`, http://localhost:5173). With
+`EMAIL_DRIVER=smtp`, emails are caught by Mailpit at http://localhost:8025 and
+nothing reaches the customer. With `EMAIL_DRIVER=graph` (Microsoft 365), emails
+really go out from sales@shashat.net, so put your own address as the customer
+contact's email while you test.
 
 **Before you start:** pull the latest `main`, then run `pnpm install`,
 `pnpm db:migrate` and `pnpm --filter @shashat/shared build`.
