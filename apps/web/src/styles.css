@@ -192,6 +192,7 @@ button {
 input,
 select,
 textarea {
+  max-width: 100%;
   padding: 7px 10px;
   min-height: 38px;
   border: 1px solid var(--border-strong);
@@ -723,7 +724,11 @@ main {
 }
 .page {
   display: grid;
+  /* minmax(0, 1fr): wide tables and forms scroll inside their card
+     instead of pushing the whole page wider than the window. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+  container: page / inline-size;
 }
 .card {
   background: var(--surface);
@@ -747,8 +752,9 @@ main {
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
   gap: 12px 16px;
+  container: fields / inline-size;
 }
 .field {
   display: grid;
@@ -767,7 +773,8 @@ main {
 .field.wide {
   grid-column: span 2;
 }
-@media (max-width: 560px) {
+/* A wide field only spans two columns when there are two to span. */
+@container fields (max-width: 431px) {
   .field.wide {
     grid-column: auto;
   }
@@ -3108,4 +3115,437 @@ section.legacy {
 
 tr.clickable {
   cursor: pointer;
+}
+
+/* ==========================================================================
+   UI pass 2 (Nov 2026): layout fixes, brief, summaries, board.
+   ========================================================================== */
+
+/* On small screens a wide table scrolls inside its card, not the page. */
+@media (max-width: 720px) {
+  .card > table,
+  .page > table,
+  section > table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
+
+/* Back links ("← Quotations"): quiet, with a chevron that mirrors in Arabic. */
+a.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-inline: 4px 10px;
+  margin-inline-start: -4px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+a.back::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-inline-start: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+:root[dir='rtl'] a.back::before {
+  transform: rotate(-45deg);
+}
+a.back:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+/* ---------- Home: today's brief ----------
+   The one bold element on Home: a navy panel in the sidebar's colour with the
+   logo's four orange squares, reading like a lit LED module. */
+.brief {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  background: var(--brand);
+  color: #fff;
+  border: 1px solid var(--brand-3);
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  margin-bottom: 14px;
+}
+.brief-mark {
+  display: grid;
+  grid-template-columns: repeat(2, 12px);
+  gap: 4px;
+  padding-top: 6px;
+  flex: none;
+}
+.brief-mark i {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.brief-mark i:nth-child(2) {
+  background: var(--accent-2);
+}
+.brief-mark i:nth-child(3) {
+  background: var(--accent-3);
+}
+.brief-mark i:nth-child(4) {
+  background: var(--accent-4);
+}
+.brief-body {
+  flex: 1;
+  min-width: 0;
+}
+.brief h2 {
+  font-size: 1.2rem;
+  font-weight: 650;
+  color: #fff;
+  letter-spacing: -0.01em;
+}
+.brief-sub {
+  margin: 4px 0 0;
+  color: var(--brand-text);
+  font-size: 0.92rem;
+  unicode-bidi: plaintext;
+}
+.brief ul {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+}
+.brief li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  padding-inline: 12px 8px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 7%);
+  font-size: 0.92rem;
+  line-height: 1.35;
+}
+.brief li::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand-muted);
+}
+.brief li.bad::before {
+  background: #ff8a80;
+}
+.brief li.warn::before {
+  background: #ffc26b;
+}
+.brief li > span {
+  flex: 1;
+  min-width: 0;
+}
+.brief li a,
+.brief-more {
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
+.brief li a {
+  flex: none;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 12%);
+}
+.brief li a:hover {
+  background: rgb(255 255 255 / 22%);
+  color: #fff;
+}
+.brief-more {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 0.88rem;
+  color: var(--brand-text);
+}
+.brief-more:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+.brief :focus-visible {
+  outline-color: #fff;
+}
+@media (max-width: 560px) {
+  .brief {
+    padding: 16px;
+    gap: 14px;
+  }
+  .brief-mark {
+    grid-template-columns: repeat(2, 8px);
+    gap: 3px;
+  }
+  .brief-mark i {
+    width: 8px;
+    height: 8px;
+  }
+}
+
+/* ---------- Home: KPI tiles ---------- */
+.kpis {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 158px), 1fr));
+  gap: 12px;
+}
+.kpi {
+  padding: 16px 18px;
+}
+.kpi .kpi-value {
+  font-size: 1.55rem;
+  white-space: nowrap;
+}
+.kpi .kpi-value .cur {
+  font-size: 0.6em;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+/* A zero is information, not a headline: it steps back so non-zero tiles lead. */
+.kpi.zero .kpi-value {
+  color: var(--faint);
+}
+
+/* ---------- Record summary band (quotation header and similar) ---------- */
+.record-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  margin: 0 0 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.record-summary > div {
+  padding: 14px 18px;
+  min-width: 0;
+  border-inline-start: 1px solid var(--border);
+  margin-inline-start: -1px;
+}
+.record-summary > div.span {
+  grid-column: span 2;
+}
+.record-summary dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.record-summary dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.record-summary dd a {
+  color: inherit;
+  text-decoration: none;
+}
+.record-summary dd a:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.record-summary dd small.lead {
+  display: inline;
+  margin-inline-end: 4px;
+}
+.record-summary dd small {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.record-summary dd.num {
+  font-size: 1.1rem;
+  unicode-bidi: plaintext;
+}
+.record-summary .cur {
+  font-size: 0.72em;
+  font-weight: 600;
+  color: var(--muted);
+}
+@container page (max-width: 640px) {
+  .record-summary > div.span {
+    grid-column: auto;
+  }
+  .record-summary > div {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+    margin: -1px 0 0;
+  }
+}
+
+/* Key facts on a full-width card read as two pairs per row when there is room. */
+@container page (min-width: 760px) {
+  .page > .card > .facts {
+    grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+    column-gap: 24px;
+  }
+}
+
+/* KPI tiles: values line up even when a label wraps. */
+.kpi {
+  display: flex;
+  flex-direction: column;
+}
+.kpi .kpi-value {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+/* ---------- Pipeline board ---------- */
+.board {
+  grid-template-columns: repeat(6, minmax(172px, 1fr));
+  scroll-snap-type: x proximity;
+}
+.column {
+  scroll-snap-align: start;
+  border-top: 3px solid var(--border-strong);
+  border-radius: 4px 4px 12px 12px;
+}
+.column-qualified,
+.column-lead {
+  border-top-color: var(--chart-3);
+}
+.column-proposal,
+.column-negotiation {
+  border-top-color: var(--chart-1);
+}
+.column-won {
+  border-top-color: var(--ok);
+}
+.column-lost {
+  border-top-color: var(--faint);
+}
+.column-head {
+  padding: 2px 2px 6px;
+}
+.column-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.column-title .count {
+  min-width: 24px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: center;
+}
+.column-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.92rem;
+}
+.column-empty {
+  margin: 0;
+  padding: 14px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 0.85rem;
+}
+.opp {
+  gap: 6px;
+  font-size: 0.9rem;
+}
+.opp a.opp-title {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  line-height: 1.3;
+}
+.opp a.opp-title:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+.opp-value {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.opp-value .prob {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+/* ---------- Leads by year ---------- */
+.legacy-leads table td.num button.link {
+  font-size: 1rem;
+  font-weight: 650;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.legacy-leads table td.num button.link:hover,
+.legacy-leads table td.num button.link.active {
+  background: var(--primary-soft);
+}
+.legacy-leads table td.num .muted {
+  font-size: 0.8rem;
+  margin-top: 2px;
+}
+.legacy-leads > .card-head .muted {
+  font-size: 0.82rem;
+}
+.legacy-leads > p.muted {
+  max-width: 80ch;
+  font-size: 0.82rem;
+  margin: 12px 0 0;
+}
+.legacy-leads td:first-child strong {
+  font-size: 1.05rem;
+}
+
+/* ---------- Status chips: a dot so state reads without relying on colour alone ---------- */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.opp-value > span:first-child {
+  white-space: nowrap;
 }

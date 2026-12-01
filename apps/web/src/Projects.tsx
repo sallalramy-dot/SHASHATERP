@@ -207,7 +207,9 @@ export function ProjectList({ canCreate }: { canCreate: boolean }) {
               </td>
               <td>{p.project_manager_name ?? '–'}</td>
               <td>
-                {date(p.start_date)} – {date(p.end_date)}
+                {p.start_date || p.end_date
+                  ? `${date(p.start_date)} – ${p.end_date ? date(p.end_date) : 'open'}`
+                  : '–'}
               </td>
               <td>
                 <Status value={p.status} />
@@ -401,7 +403,9 @@ export function ProjectPage({
           <dd>{p.project_manager_name ?? '–'}</dd>
           <dt>Dates</dt>
           <dd>
-            {date(p.start_date)} – {date(p.end_date)}
+            {p.start_date || p.end_date
+              ? `${date(p.start_date)} – ${p.end_date ? date(p.end_date) : 'open'}`
+              : '–'}
           </dd>
           <dt>Location</dt>
           <dd>{p.location ?? '–'}</dd>

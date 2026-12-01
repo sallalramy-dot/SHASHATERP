@@ -132,6 +132,15 @@ export function go(path: string) {
 }
 
 export function Link({ to, children }: { to: string; children: ReactNode }) {
+  // "← Quotations" becomes a back link: the arrow is drawn by CSS so that it
+  // points the right way in Arabic, and the label is translated.
+  if (typeof children === 'string' && children.startsWith('← ')) {
+    return (
+      <a href={`#${to}`} className="back">
+        {t(children.slice(2))}
+      </a>
+    );
+  }
   return <a href={`#${to}`}>{children}</a>;
 }
 
