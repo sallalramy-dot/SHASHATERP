@@ -98,6 +98,13 @@ interface Coverage {
   received: number;
   outstanding: number;
   to_invoice: number;
+  receipts_unmatched?: {
+    id: string;
+    invoice_numbers: string[];
+    po_number: string | null;
+    amount: number;
+    note: string | null;
+  }[];
 }
 
 interface Bid {
@@ -293,8 +300,19 @@ function CoverageStrip({
   stage: Stage | '';
   onStage: (s: Stage | '') => void;
 }) {
-  const { data } = useApi<Coverage>('/tenders/coverage');
+  const { data, reload } = useApi<Coverage>('/tenders/coverage');
+  const action = useAction();
+  const [refs, setRefs] = useState<Record<string, string>>({});
   if (!data) return null;
+  const file = (id: string) =>
+    action.run(async () => {
+      await api(`/tenders/receipts/${id}/link`, {
+        method: 'POST',
+        body: JSON.stringify({ projectRef: refs[id]!.trim() }),
+      });
+      await reload();
+    });
+  const unmatched = data.receipts_unmatched ?? [];
   return (
     <div className="card wide">
       <div className="card-head">
@@ -320,6 +338,53 @@ function CoverageStrip({
         {data.invoiced_without_payment_record > 0 &&
           ` ${data.invoiced_without_payment_record} invoiced inquiries have no payment record yet: record what was received on the inquiry.`}
       </p>
+      {unmatched.length > 0 && (
+        <details>
+          <summary>
+            {unmatched.length} payments are not linked to an inquiry (
+            {money(
+              unmatched.reduce((n, r) => n + r.amount, 0),
+              'AED',
+            )}
+            ): file each under its quotation
+          </summary>
+          <ErrorText error={action.error} />
+          <table>
+            <thead>
+              <tr>
+                <th>PO / invoices</th>
+                <th>Received</th>
+                <th>Note</th>
+                <th>Quotation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {unmatched.map((r) => (
+                <tr key={r.id}>
+                  <td>{[r.po_number, ...r.invoice_numbers].filter(Boolean).join(' · ')}</td>
+                  <td>{money(r.amount, 'AED')}</td>
+                  <td className="muted">{r.note}</td>
+                  <td>
+                    <input
+                      placeholder="SHA-QT-25-552"
+                      value={refs[r.id] ?? ''}
+                      onChange={(e) => setRefs({ ...refs, [r.id]: e.target.value })}
+                    />{' '}
+                    <button
+                      disabled={
+                        action.busy || !/^SHA-QT-\d\d-\d{3,4}$/i.test(refs[r.id]?.trim() ?? '')
+                      }
+                      onClick={() => void file(r.id)}
+                    >
+                      File
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
     </div>
   );
 }

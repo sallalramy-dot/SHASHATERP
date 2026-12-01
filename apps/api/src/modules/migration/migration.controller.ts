@@ -68,6 +68,12 @@ const reviseBody = z.object({
   date: z.string().date().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),
+  quotation: z
+    .string()
+    .trim()
+    .regex(/^SHA-QT-\d\d-\d{3,4}$/i, 'A quotation number like SHA-QT-25-552')
+    .nullable()
+    .optional(),
   options: z
     .array(
       z

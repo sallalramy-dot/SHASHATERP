@@ -155,12 +155,20 @@ export async function orderToCash(
       ...byPo.filter((d) => d.po_reference && poKeys.has(poKey(d.po_reference))),
     ];
     const invKeys = new Map(invoices.map((d) => [invoiceKey(d.number), d]));
+    // A payment names a PO: the inquiry's own POs, or a PO its invoices quote
+    // (often the PO itself was never filed).
+    const paidPoKeys = new Set([
+      ...poKeys,
+      ...invoices.filter((d) => d.po_reference).map((d) => poKey(d.po_reference!)),
+    ]);
+    paidPoKeys.delete('');
     const rs = receipts
-      .filter(
-        (r) =>
-          r.invoice_numbers.some((n) => invKeys.has(invoiceKey(n))) ||
-          (r.po_number && poKeys.has(poKey(r.po_number))) ||
-          (r.project_ref && numbers.includes(r.project_ref.toUpperCase())),
+      .filter((r) =>
+        // A payment filed under a quotation belongs to that inquiry only.
+        r.project_ref
+          ? numbers.includes(r.project_ref.toUpperCase())
+          : r.invoice_numbers.some((n) => invKeys.has(invoiceKey(n))) ||
+            (!!r.po_number && paidPoKeys.has(poKey(r.po_number))),
       )
       .map((r) => ({ ...r, amount: Number(r.amount) }));
     // Each invoice's share of the receipts naming it.

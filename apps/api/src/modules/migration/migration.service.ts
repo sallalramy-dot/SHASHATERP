@@ -1335,6 +1335,8 @@ export class MigrationService {
       date?: string;
       outcomeNote?: string | null;
       title?: string | null;
+      /** File a customer PO or invoice under the quotation it belongs to. */
+      quotation?: string | null;
       options?: CostingOptionInput[];
       note?: string | null;
     },
@@ -1415,6 +1417,16 @@ export class MigrationService {
         data.title = b.title;
         changed.push('title');
       }
+      let projectRef = doc.project_ref;
+      if (b.quotation !== undefined) {
+        if (doc.document_type !== 'customer_po' && doc.document_type !== 'customer_invoice')
+          throw new BadRequestException('Only a customer PO or invoice is filed under a quotation');
+        if (!('quotation_as_read' in data)) data.quotation_as_read = data.quotation ?? null;
+        if (!('project_ref_as_read' in data)) data.project_ref_as_read = doc.project_ref;
+        data.quotation = b.quotation ? b.quotation.toUpperCase() : null;
+        projectRef = data.quotation as string | null;
+        changed.push('quotation');
+      }
       if (b.options !== undefined) {
         if (doc.document_type !== 'costing_sheet')
           throw new BadRequestException('Only a costing sheet has costing lines');
@@ -1453,7 +1465,7 @@ export class MigrationService {
           customer_id: customerId,
           supplier_id: doc.supplier_id,
           party_name: partyName,
-          project_ref: doc.project_ref,
+          project_ref: projectRef,
           currency: doc.currency,
           net_amount: doc.document_type === 'costing_sheet' ? amount(data.net) : doc.net_amount,
           vat_amount: doc.vat_amount,

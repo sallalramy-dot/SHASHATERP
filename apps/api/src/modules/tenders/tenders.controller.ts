@@ -114,6 +114,26 @@ export class TendersController {
     return this.tenders.voidReceipt(ctx, id, b.reason);
   }
 
+  @Post('tenders/receipts/:id/link')
+  linkReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          projectRef: z
+            .string()
+            .trim()
+            .regex(/^SHA-QT-\d\d-\d{3,4}$/i),
+          note: z.string().trim().max(500).nullable().optional(),
+        }),
+      ),
+    )
+    b: { projectRef: string; note?: string | null },
+  ) {
+    return this.tenders.linkReceipt(ctx, id, b.projectRef, b.note);
+  }
+
   @Get('tenders/integrators')
   integrators(@Ctx() ctx: RequestContext) {
     return this.tenders.integrators(ctx);

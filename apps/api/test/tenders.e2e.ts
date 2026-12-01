@@ -283,6 +283,82 @@ describe('tenders (e2e)', () => {
     expect(seen.received).toBe(0);
   });
 
+  it('files unlinked POs and payments under their quotation', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const ins = (v: Record<string, unknown>) =>
+      t.db
+        .insertInto('legacy_documents')
+        .values({
+          company_id: t.companyId,
+          data: JSON.stringify({}),
+          source_path: `P-IN/${String(v.number)}.pdf`,
+          ...(v as { document_type: 'quotation'; number: string }),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    await ins({
+      document_type: 'quotation',
+      number: 'SHA-QT-25-951',
+      project_ref: 'SHA-QT-25-951',
+      party_name: 'Omega Signs',
+      net_amount: '200000.00',
+      total_amount: '210000.00',
+    });
+    // A PO filed without its quotation, and an invoice that names a PO never filed.
+    const po = await ins({
+      document_type: 'customer_po',
+      number: 'PO-8800',
+      net_amount: '200000.00',
+      total_amount: '210000.00',
+    });
+    await ins({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-25-091',
+      net_amount: '100000.00',
+      total_amount: '105000.00',
+      data: JSON.stringify({ quotation: 'SHA-QT-25-951', po_reference: 'LPO 4411' }),
+    });
+    const x = await admin
+      .post('/tenders')
+      .send({ title: 'Gate screens', bids: [{ legacyQuoteNumber: 'SHA-QT-25-951' }] })
+      .expect(201);
+    expect(x.body.order_to_cash.orders).toEqual([]);
+
+    await admin
+      .post(`/migration/history/${po.id}/revise`)
+      .send({ quotation: 'sha-qt-25-951', note: 'PO for the gate screens' })
+      .expect(201);
+    // Paid against the PO the invoice names; and a line named only by project.
+    await admin
+      .post('/tenders/receipts')
+      .send({ poNumber: 'LPO4411', amount: '60000.00', sourcePath: 'P-IN/Rcv.xlsx' })
+      .expect(201);
+    const loose = await admin
+      .post('/tenders/receipts')
+      .send({ poNumber: 'Gate screens 25', amount: '45000.00', sourcePath: 'P-IN/Rcv.xlsx' })
+      .expect(201);
+    let cov = (await admin.get('/tenders/coverage').expect(200)).body;
+    expect(cov.receipts_unmatched.map((r: { id: string }) => r.id)).toContain(loose.body.id);
+    const moved = await admin
+      .post(`/tenders/receipts/${loose.body.id}/link`)
+      .send({ projectRef: 'SHA-QT-25-951', note: 'Gate screens = QT-25-951' })
+      .expect(201);
+    cov = (await admin.get('/tenders/coverage').expect(200)).body;
+    expect(cov.receipts_unmatched.map((r: { id: string }) => r.id)).not.toContain(moved.body.id);
+    const o = (await admin.get(`/tenders/${x.body.id}`).expect(200)).body.order_to_cash;
+    expect(o.orders.map((d: { number: string }) => d.number)).toEqual(['PO-8800']);
+    expect(o).toMatchObject({
+      ordered: 200000,
+      invoiced: 105000,
+      received: 105000,
+      stage: 'partly_invoiced',
+    });
+    await admin
+      .post(`/tenders/receipts/${loose.body.id}/link`)
+      .send({ projectRef: 'SHA-QT-25-951' })
+      .expect(404); // the old line is voided
+  });
+
   it('flags inquiries for review and finds them by integrator', async () => {
     const sales = await as(t, SALES);
     const x = await sales

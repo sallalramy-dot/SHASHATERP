@@ -667,6 +667,7 @@ export class TendersService {
       invoice_numbers: string[];
       po_number: string | null;
       amount: string;
+      note: string | null;
     }[] = [];
     if (this.access(ctx).invoices) {
       const bids = await this.db
@@ -679,7 +680,7 @@ export class TendersService {
       unmatched = (
         await this.db
           .selectFrom('legacy_receipts')
-          .select(['id', 'invoice_numbers', 'po_number', 'amount'])
+          .select(['id', 'invoice_numbers', 'po_number', 'amount', 'note'])
           .where('company_id', '=', ctx.companyId!)
           .where('voided', '=', false)
           .execute()
@@ -829,6 +830,61 @@ export class TendersService {
       });
     });
     return { ok: true };
+  }
+
+  /**
+   * File a payment under the quotation it pays (a receivables line named by
+   * project or by a PO that was never filed). The line is kept: it is voided
+   * and recorded again with the quotation, so the change stays on record.
+   */
+  async linkReceipt(ctx: RequestContext, id: string, projectRef: string, note?: string | null) {
+    const p = ctx.permissions ?? new Set<string>();
+    if (!p.has('finance.payments.manage') && !p.has('migration.review'))
+      throw new ForbiddenException('You may not change payments');
+    const ref = projectRef.trim().toUpperCase();
+    return this.db.transaction().execute(async (trx) => {
+      const r = await trx
+        .selectFrom('legacy_receipts')
+        .selectAll()
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', '=', id)
+        .where('voided', '=', false)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!r) throw new NotFoundException('Receipt not found');
+      if (r.project_ref?.toUpperCase() === ref) return { id: r.id, unchanged: true };
+      const why = `Filed under ${ref}${note ? `: ${note}` : ''}`;
+      await trx
+        .updateTable('legacy_receipts')
+        .set({ voided: true, note: sql`concat_ws(' · ', note, ${`Moved: ${why}`}::text)` })
+        .where('id', '=', r.id)
+        .execute();
+      const row = await trx
+        .insertInto('legacy_receipts')
+        .values({
+          company_id: r.company_id,
+          invoice_numbers: r.invoice_numbers,
+          po_number: r.po_number,
+          project_ref: ref,
+          amount: r.amount,
+          currency: r.currency,
+          received_on: r.received_on,
+          as_of: r.as_of,
+          source_path: r.source_path,
+          note: [r.note, why].filter(Boolean).join(' · ').slice(0, 2000),
+          created_by: ctx.user!.id,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'legacy.receipt_linked',
+        entityType: 'legacy_receipt',
+        entityId: row.id,
+        before: { id: r.id, project_ref: r.project_ref },
+        after: { project_ref: ref, note: note ?? null },
+      });
+      return { id: row.id, unchanged: false };
+    });
   }
 
   /** Mark a quote as budgetary (to the end client) or as a real bid. */
