@@ -252,6 +252,18 @@ export class ProcurementController {
     return this.suppliers.get(companyId, id);
   }
 
+  /** Second-person check of changed bank details; finance, not purchasing. */
+  @Post('suppliers/:id/verify-bank')
+  @RequirePermissions('finance.settings.manage')
+  verifySupplierBank(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ note: z.string().trim().min(3).max(500) })))
+    body: { note: string },
+  ) {
+    return this.suppliers.verifyBank(ctx, id, body.note);
+  }
+
   @Post('suppliers')
   @RequirePermissions('procurement.suppliers.manage')
   createSupplier(

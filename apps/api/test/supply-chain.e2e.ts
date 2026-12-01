@@ -17,6 +17,7 @@ describe('supply chain (e2e)', () => {
   const OPS = 'ops@test.local';
   const CEO = 'ceo@test.local';
   const WHM = 'warehouse@test.local';
+  const FIN = 'finance@test.local';
   const STORES = 'stores@test.local';
   const EMP = 'employee@test.local';
 
@@ -40,7 +41,8 @@ describe('supply chain (e2e)', () => {
   beforeAll(async () => {
     t = await setup();
     const opsId = await createUser(t, OPS, ['ops_director']);
-    await createUser(t, CEO, ['ceo'], { group: true });
+    const ceoId = await createUser(t, CEO, ['ceo'], { group: true });
+    await createUser(t, FIN, ['finance_manager'], { managerId: ceoId });
     const procId = await createUser(t, PROC, ['procurement_manager'], { managerId: opsId });
     await createUser(t, BUYER, ['buyer'], { managerId: procId });
     const whmId = await createUser(t, WHM, ['warehouse_manager'], { managerId: opsId });
@@ -833,14 +835,16 @@ describe('supply chain (e2e)', () => {
       await stores.post(`/stock-adjustments/${adj.body.id}/post`).expect(409);
       const s = await stores.post(`/stock-adjustments/${adj.body.id}/submit`).expect(201);
       // 2 × the moving average (≈ 1246.96 USD × 3.685 = 4595.05 AED) ≥ 5,000:
-      // manager and Operations Director. The average carries the rounding of
+      // manager, Finance Manager (from 1,000) and Operations Director. The average carries the rounding of
       // earlier movements: 9190.09 rather than 9190.10.
       expect(s.body.approval_amount).toBe('9190.09');
       expect(s.body.approval.steps.map((x: { name: string }) => x.name)).toEqual([
         'Line manager',
+        'Finance Manager',
         'Operations Director',
       ]);
       await approve(WHM, adj.body.id);
+      await approve(FIN, adj.body.id);
       await approve(OPS, adj.body.id);
       const posted = await stores.post(`/stock-adjustments/${adj.body.id}/post`).expect(201);
       expect(posted.body).toMatchObject({ status: 'posted', value_change: '-9190.09' });

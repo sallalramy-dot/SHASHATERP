@@ -103,9 +103,11 @@ Sign in by email, no password:
 | `warehouse@shashat.local`   | warehouse manager: locations, stock value, approves the storekeeper's adjustments   |
 | `stores@shashat.local`      | storekeeper: receiving, inspection, moves, counts (no stock values)                 |
 | `finance@shashat.local`     | finance manager: ledger, settings, VAT; approves journals, payments, credit notes   |
-| `accountant@shashat.local`  | accountant: invoices, bills, payments, journals, bank reconciliation, assets        |
+| `accountant@shashat.local`  | accountant: invoices, bills, journals, bank reconciliation, assets (not payments)   |
 | `pm@shashat.local`          | project manager: projects, WBS, budgets, milestones and project costs               |
 | `auditor@shashat.local`     | auditor: reads everything incl. ledger and audit trail (not personal data)          |
+| `treasury@shashat.local`    | treasury: supplier payments and customer receipts                                   |
+| `it@shashat.local`          | IT administrator: users, roles and settings, no business transactions               |
 | `hr@shashat.local`          | HR manager: employees, salaries, leave, HR rules; approves long leave               |
 | `hrofficer@shashat.local`   | HR officer: employee records, attendance, prepares payroll (cannot change salaries) |
 | `maintenance@shashat.local` | maintenance manager: equipment, plans, work orders, calibration                     |
