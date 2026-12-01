@@ -28,6 +28,7 @@ import { GovernanceModule } from './modules/governance/governance.module';
 import { HomeModule } from './modules/home/home.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { MigrationModule } from './modules/migration/migration.module';
+import { OneDriveModule } from './modules/onedrive/onedrive.module';
 import { ViewsModule } from './modules/views/views.module';
 import { WorkbooksModule } from './modules/workbooks/workbooks.module';
 import { TimelineModule } from './modules/timeline/timeline.module';
@@ -68,6 +69,7 @@ import { FxModule } from './modules/fx/fx.module';
     GovernanceModule,
     HomeModule,
     PlatformModule,
+    OneDriveModule,
     MigrationModule,
     ViewsModule,
     WorkbooksModule,

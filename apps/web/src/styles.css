@@ -1651,6 +1651,25 @@ label.button.upload {
 label.button.upload:hover {
   background: var(--surface-2);
 }
+/* Open in Excel online: a link styled as the primary button, in Excel green. */
+a.excel-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #107c41;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.excel-button:hover {
+  background: #0b5e31;
+}
+.open-excel .link {
+  font-size: 0.85em;
+}
 .flag {
   color: var(--warn-text);
   font-size: 0.85rem;

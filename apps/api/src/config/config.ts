@@ -45,6 +45,31 @@ const schema = z
      * open the original PDF or spreadsheet of a migrated record. Optional.
      */
     MIGRATION_SOURCE_ROOT: z.string().optional(),
+
+    /**
+     * Live link to SHASHAT's OneDrive through Microsoft Graph (app-only): an
+     * Entra app registration with the Files.Read.All application permission
+     * and admin consent. The folder itself is connected in the app
+     * (Administration > Data migration). Changes in Excel online come back as
+     * new costing-sheet revisions within seconds.
+     */
+    ONEDRIVE_TENANT_ID: z.string().optional(),
+    ONEDRIVE_CLIENT_ID: z.string().optional(),
+    ONEDRIVE_CLIENT_SECRET: z.string().optional(),
+    /** Seconds between delta checks (a fallback when change notifications are on). */
+    ONEDRIVE_POLL_SECONDS: z.coerce.number().int().min(5).max(3600).default(15),
+    /**
+     * Public HTTPS base URL of the API (e.g. https://erp.shashat.ae). When set,
+     * Microsoft notifies the ERP of changes at <url>/api/v1/onedrive/notifications,
+     * so a save reaches the ERP in a few seconds. Leave empty on a laptop.
+     */
+    ONEDRIVE_NOTIFICATION_URL: z.string().url().optional(),
+    ONEDRIVE_SYNC_ENABLED: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true')),
+    GRAPH_BASE_URL: z.string().url().default('https://graph.microsoft.com/v1.0'),
+    GRAPH_LOGIN_URL: z.string().url().default('https://login.microsoftonline.com'),
     DOCUMENT_MAX_BYTES: z.coerce
       .number()
       .int()
