@@ -27,6 +27,10 @@ export function formatNumber(
 /**
  * Document numbering per company and document type, e.g. QT-2026-000001.
  * The year follows the company's time zone (Asia/Dubai by default).
+ *
+ * `show_year` puts the year in the number; `reset_yearly` restarts the
+ * counter each year. They are independent: SHASHAT's quotations show the
+ * year but keep one running number (SHA-QT-25-571, then SHA-QT-26-572 …).
  */
 @Injectable()
 export class SequencesService {
@@ -64,7 +68,7 @@ export class SequencesService {
       .returning([
         'prefix',
         'padding',
-        'reset_yearly',
+        'show_year',
         'year_digits',
         sql<string>`next_value - 1`.as('allocated'),
       ])
@@ -74,9 +78,41 @@ export class SequencesService {
       row.prefix,
       Number(row.allocated),
       row.padding,
-      row.reset_yearly ? year : null,
+      row.show_year ? year : null,
       row.year_digits,
     );
+  }
+
+  /**
+   * Move a never-restarting counter past a number issued outside the ERP
+   * (e.g. a pre-ERP quotation loaded into the archive), so it is not reused.
+   */
+  async advancePast(
+    executor: Kysely<DB>,
+    companyId: string,
+    documentType: string,
+    number: string,
+  ): Promise<void> {
+    const seq = await executor
+      .selectFrom('document_sequences')
+      .select(['prefix', 'reset_yearly'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', documentType)
+      .executeTakeFirst();
+    if (!seq || seq.reset_yearly) return;
+    const prefix = seq.prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = new RegExp(`^${prefix}-(?:\\d{2}-|\\d{4}-)?(\\d+)$`).exec(number);
+    if (!m) return;
+    const used = Number(m[1]);
+    await executor
+      .updateTable('document_sequences')
+      .set({
+        next_value: sql`GREATEST(next_value, ${used + 1})`,
+        updated_at: new Date(),
+      })
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', documentType)
+      .execute();
   }
 
   list(companyId: string) {
@@ -96,6 +132,7 @@ export class SequencesService {
       prefix: string;
       padding: number;
       resetYearly: boolean;
+      showYear: boolean;
       yearDigits: 2 | 4;
     },
   ) {
@@ -108,6 +145,7 @@ export class SequencesService {
           prefix: input.prefix,
           padding: input.padding,
           reset_yearly: input.resetYearly,
+          show_year: input.showYear,
           year_digits: input.yearDigits,
         })
         .onConflict((oc) =>
@@ -115,6 +153,7 @@ export class SequencesService {
             prefix: input.prefix,
             padding: input.padding,
             reset_yearly: input.resetYearly,
+            show_year: input.showYear,
             year_digits: input.yearDigits,
             updated_at: new Date(),
           }),
