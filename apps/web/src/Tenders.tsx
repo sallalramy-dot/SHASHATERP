@@ -53,6 +53,7 @@ interface O2cDoc {
   party: string | null;
   net: number | null;
   total: number | null;
+  amount_unread: boolean;
   currency: string;
   cancelled: boolean;
   po_reference: string | null;
@@ -367,6 +368,14 @@ function OrderToCash({
       <td>
         <Link to={`/legacy/${d.id}`}>{d.number}</Link>
         {d.cancelled && <span className="tag">Cancelled</span>}
+        {d.amount_unread && (
+          <span
+            className="tag"
+            title="The amounts read from the scan don't add up: open the document"
+          >
+            Amount unread
+          </span>
+        )}
         <div className="muted">
           {date(d.date)}
           {d.quote && ` · on ${d.quote}`}

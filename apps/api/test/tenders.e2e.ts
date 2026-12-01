@@ -174,9 +174,19 @@ describe('tenders (e2e)', () => {
     await doc({
       document_type: 'customer_invoice',
       number: 'SHA-INV-24-031',
-      project_ref: 'SHA-QT-24-950',
+      // The printed project ID, with the quotation read separately.
+      project_ref: 'SHA-24-950-Lobby',
+      data: JSON.stringify({ quotation: 'SHA-QT-24-950' }),
       net_amount: '40000.00',
       total_amount: '42000.00',
+    });
+    // A scan misread: amounts that can't be right are not counted.
+    await doc({
+      document_type: 'customer_po',
+      number: 'PO-7790',
+      project_ref: 'SHA-24-950',
+      net_amount: '-16952.90',
+      total_amount: '3.75',
     });
     // Filed without the quote number, but it quotes the PO.
     await doc({
@@ -195,7 +205,13 @@ describe('tenders (e2e)', () => {
       })
       .expect(201);
     const o = x.body.order_to_cash;
-    expect(o.orders.map((d: { number: string }) => d.number)).toEqual(['PO-7781']);
+    expect(o.orders.map((d: { number: string }) => d.number).sort()).toEqual([
+      'PO-7781',
+      'PO-7790',
+    ]);
+    expect(o.orders.find((d: { number: string }) => d.number === 'PO-7790').amount_unread).toBe(
+      true,
+    );
     expect(o.invoices.map((d: { number: string }) => d.number).sort()).toEqual([
       'SHA-INV-24-031',
       'SHA-INV-24-032',

@@ -24,6 +24,8 @@ export interface O2cDoc {
   party: string | null;
   net: number | null;
   total: number | null;
+  /** The amounts read from the document don't add up (a scan misread): not counted. */
+  amount_unread: boolean;
   currency: string;
   cancelled: boolean;
   po_reference: string | null;
@@ -67,6 +69,22 @@ export interface O2c {
 }
 
 const QT = /SHA-QT-\d\d-\d{3,4}/i;
+/**
+ * Amounts as read, unless they cannot be right: a negative net, or a net and
+ * total that are not net + VAT (0 or 5%) within 2% — then neither is counted.
+ */
+function amounts(net: number | null, total: number | null) {
+  const fits = (n: number, t: number) =>
+    Math.abs(t - n * 1.05) <= 0.02 * t || Math.abs(t - n) <= 0.02 * t;
+  const bad =
+    (net !== null && net < 0) ||
+    (total !== null && total < 0) ||
+    (net !== null && total !== null && total > 0 && !fits(net, total));
+  return bad
+    ? { net: null, total: null, amount_unread: true }
+    : { net, total, amount_unread: false };
+}
+
 const round = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v));
 
@@ -195,6 +213,16 @@ export async function orderToCash(
   return out;
 }
 
+/**
+ * The quote a PO or invoice belongs to: the quotation read from it, else its
+ * project ref, which on pre-ERP documents is often the printed project ID
+ * ("SHA-23-414-SCG" for SHA-QT-23-414).
+ */
+const QUOTE_OF = sql<string | null>`regexp_replace(
+  substring(upper(COALESCE(NULLIF(l.data->>'quotation', ''), l.project_ref, ''))
+            from 'SHA-(?:QT-)?[0-9]{2}-[0-9]{3,4}'),
+  '^SHA-(QT-)?', 'SHA-QT-')`;
+
 async function legacyDocs(
   db: Kysely<DB>,
   companyId: string,
@@ -210,7 +238,7 @@ async function legacyDocs(
       'l.document_type',
       'l.number',
       sql<string | null>`to_char(l.document_date, 'YYYY-MM-DD')`.as('date'),
-      'l.project_ref',
+      QUOTE_OF.as('quote'),
       sql<string | null>`COALESCE(c.name, l.party_name, l.data->>'customer')`.as('party'),
       'l.net_amount',
       'l.total_amount',
@@ -237,7 +265,7 @@ async function legacyDocs(
     )
     .where((eb) =>
       eb.or([
-        ...(quotes.length ? [eb(sql`upper(l.project_ref)`, 'in', quotes)] : []),
+        ...(quotes.length ? [eb(QUOTE_OF, 'in', quotes)] : []),
         ...(poRefs.length
           ? [
               eb(
@@ -256,10 +284,9 @@ async function legacyDocs(
     type: r.document_type as 'customer_po' | 'customer_invoice',
     number: r.number,
     date: r.date,
-    quote: r.project_ref ? (QT.exec(r.project_ref)?.[0].toUpperCase() ?? null) : null,
+    quote: r.quote,
     party: r.party,
-    net: num(r.net_amount) ?? num(r.data_net),
-    total: num(r.total_amount),
+    ...amounts(num(r.net_amount) ?? num(r.data_net), num(r.total_amount)),
     currency: r.currency,
     cancelled: r.cancelled,
     po_reference: r.po_reference,
