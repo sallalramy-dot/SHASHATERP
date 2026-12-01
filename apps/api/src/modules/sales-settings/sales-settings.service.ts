@@ -20,7 +20,7 @@ export const SETTINGS_DEFAULTS = {
   fx_rates: { USD: '3.685' },
   default_cost_currency: 'USD',
   default_shipping_pct: '20.0000',
-  default_margin_pct: '52.0000',
+  default_margin_pct: '50.0000',
   min_margin_pct: '30.0000',
   warranty_cost_pct_per_year: '9.0000',
   warranty_margin_pct: '15.0000',
