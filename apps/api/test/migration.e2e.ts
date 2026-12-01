@@ -103,6 +103,16 @@ describe('data migration (e2e)', () => {
     const root = mkdtempSync(join(tmpdir(), 'shashat-source-'));
     mkdirSync(join(root, 'P-IN/Invoices'), { recursive: true });
     writeFileSync(join(root, 'P-IN/Invoices/SHA-INV-25-901.pdf'), '%PDF-1.4 original invoice');
+    // The inquiry folder of SHA-QT-25-901, and a completion certificate filed elsewhere.
+    mkdirSync(join(root, 'Inquires/SHA-QT-25-901 Gulf Signs LED/Delivery'), { recursive: true });
+    writeFileSync(join(root, 'Inquires/SHA-QT-25-901 Gulf Signs LED/QT-901 Quote.xlsx'), 'xlsx');
+    writeFileSync(
+      join(root, 'Inquires/SHA-QT-25-901 Gulf Signs LED/Delivery/SHA-DN-2025-901.pdf'),
+      'dn',
+    );
+    writeFileSync(join(root, 'Inquires/SHA-QT-25-901 Gulf Signs LED/Site photo.jpg'), 'jpg');
+    writeFileSync(join(root, 'P-IN/Invoices/SHA-CC-25-901.pdf'), 'cc');
+    writeFileSync(join(root, 'P-IN/Invoices/SHA-CC-25-902.pdf'), 'other project');
     process.env.MIGRATION_SOURCE_ROOT = root;
     t = await setup();
     await createUser(t, FINANCE, ['finance_manager']);
@@ -413,9 +423,27 @@ describe('data migration (e2e)', () => {
     expect(line.total_price_delivered).toBe(4320); // x 1.2 x 2
     expect(line.total_aed).toBeCloseTo(13266, 2);
     expect(page.data.edit_note).toBe('two panels');
+    // A line costed in another currency: AED from that currency's rate; no rate is flagged.
+    const opts2 = page.data.options;
+    opts2[0].lines[0] = { ...opts2[0].lines[0], cost_currency: 'EUR' };
+    const noRate = await admin
+      .post(`/migration/history/${rev.body.id}/revise`)
+      .send({ options: opts2 })
+      .expect(201);
+    const p2 = (await admin.get(`/migration/history/${noRate.body.id}`).expect(200)).body;
+    expect(p2.data.options[0].lines[0].currency_issue).toMatch(/No rate to AED for EUR/);
+    expect(p2.data.options[0].lines[0].total_aed).toBeUndefined();
+    p2.data.options[0].fx = { EUR: 4 };
+    const withRate = await admin
+      .post(`/migration/history/${noRate.body.id}/revise`)
+      .send({ options: p2.data.options })
+      .expect(201);
+    const p3 = (await admin.get(`/migration/history/${withRate.body.id}`).expect(200)).body;
+    expect(p3.data.options[0].lines[0].total_aed).toBeCloseTo(14400, 2); // 1800 x 2 x 4
+    expect(p3.data.options[0].lines[0].currency_issue).toBeUndefined();
 
     const sales = await as(t, SALES);
-    await sales.post(`/migration/history/${rev.body.id}/revise`).send({ options }).expect(403);
+    await sales.post(`/migration/history/${withRate.body.id}/revise`).send({ options }).expect(403);
   });
 
   it('marks a legacy document cancelled or removes it from the lists, keeping it on record', async () => {
@@ -473,6 +501,14 @@ describe('data migration (e2e)', () => {
       .expect(201);
     const page = (await admin.get(`/migration/history/${set.body.id}`).expect(200)).body;
     expect(page).toMatchObject({ customer_id: other.body.id, party_name: 'Harbour Displays LLC' });
+    // The date can be corrected too; the date as read is kept.
+    const dated = await admin
+      .post(`/migration/history/${set.body.id}/revise`)
+      .send({ date: '2025-02-18' })
+      .expect(201);
+    const after = (await admin.get(`/migration/history/${dated.body.id}`).expect(200)).body;
+    expect(after.document_date).toBe('2025-02-18');
+    expect(after.data.date_as_read).toBeDefined();
     const old = await admin.get(`/customers/${quote.customer_id}`).expect(200);
     expect(old.body.status).toBe('inactive');
     // The archive is still read-only outside a merge.
@@ -513,5 +549,92 @@ describe('data migration (e2e)', () => {
       .expect(201);
     expect(s.body).toMatchObject({ vat_trn: null, vat_trn_as_printed: '1001234567890031' });
     expect(s.body.vat_trn_issue).toMatch(/16 digits.*1 too many/);
+  });
+
+  it('lists every file of the project with its kind, and opens it', async () => {
+    const admin = await as(t, ADMIN);
+    const [quote] = (
+      await admin.get('/migration/history?type=quotation&search=SHA-QT-25-901').expect(200)
+    ).body;
+    const res = (await admin.get(`/migration/history/${quote.id}/files`).expect(200)).body;
+    const kinds = Object.fromEntries(
+      res.files.map((f: { name: string; kind: string }) => [f.name, f.kind]),
+    );
+    expect(kinds).toMatchObject({
+      'QT-901 Quote.xlsx': 'Master sheet (costing)',
+      'SHA-DN-2025-901.pdf': 'Delivery note',
+      'Site photo.jpg': 'Photo',
+      'SHA-CC-25-901.pdf': 'Completion / handover',
+      'SHA-INV-25-901.pdf': 'Invoice',
+    });
+    expect(kinds['SHA-CC-25-902.pdf']).toBeUndefined();
+    expect(res.master_sheet).toMatch(/QT-901 Quote\.xlsx$/);
+    const file = await admin
+      .get(`/migration/project-file?path=${encodeURIComponent('P-IN/Invoices/SHA-CC-25-901.pdf')}`)
+      .expect(200);
+    expect(file.body.toString()).toBe('cc');
+    await admin
+      .get(`/migration/project-file?path=${encodeURIComponent('../secret.txt')}`)
+      .expect(404);
+  });
+
+  it('groups quotes to several integrators into one inquiry that counts once', async () => {
+    const admin = await as(t, ADMIN);
+    const [quote] = (
+      await admin.get('/migration/history?type=quotation&search=SHA-QT-25-901').expect(200)
+    ).body;
+    const rival = await admin.post('/customers').send({ name: 'Rival Integrator LLC' }).expect(201);
+    const before = (await admin.get('/migration/history/leads').expect(200)).body.length;
+    const tender = await admin
+      .post('/tenders')
+      .send({
+        title: 'Gulf Signs LED wall',
+        endClient: 'Municipality',
+        projectRef: 'SHA-QT-25-901',
+        bids: [
+          { legacyQuoteNumber: 'SHA-QT-25-901', optionLabel: '1', value: '100000.00' },
+          { legacyQuoteNumber: 'SHA-QT-25-901', optionLabel: '2', value: '80000.00' },
+          {
+            legacyQuoteNumber: 'SHA-QT-25-901',
+            customerId: rival.body.id,
+            value: '120000.00',
+            optionLabel: '1',
+          },
+        ],
+      })
+      .expect(201);
+    // No order on file (the invoice here is filed under another number): open, at the highest bid.
+    expect(tender.body).toMatchObject({ status: 'open', value: 120000, integrator_count: 2 });
+    const mine = tender.body.bids.find(
+      (b: { customer_id: string; option_label: string }) =>
+        b.customer_id === quote.customer_id && b.option_label === '1',
+    );
+    const done = await admin
+      .post(`/tenders/${tender.body.id}/award`)
+      .send({ bidId: mine.id })
+      .expect(201);
+    const byOutcome = (o: string) =>
+      done.body.bids.filter((b: { outcome: string }) => b.outcome === o).length;
+    expect(byOutcome('not_chosen')).toBe(1);
+    expect(byOutcome('lost')).toBe(1);
+    expect(done.body.value).toBe(100000);
+    // Leads: the inquiry replaces its quote, once.
+    const leads = (await admin.get('/migration/history/leads').expect(200)).body;
+    expect(leads.length).toBe(before);
+    const lead = leads.find((l: { id: string }) => l.id === tender.body.id);
+    expect(lead).toMatchObject({ source: 'tender', outcome: 'won', value: 100000, bids: 3 });
+    // A quote can be in one inquiry only.
+    await admin
+      .post('/tenders')
+      .send({ title: 'Again', bids: [{ legacyQuoteNumber: 'SHA-QT-25-901' }] })
+      .expect(409);
+    const report = (await admin.get('/tenders/integrators').expect(200)).body;
+    expect(
+      report.find((r: { integrator: string }) => r.integrator === 'Rival Integrator LLC'),
+    ).toMatchObject({
+      bids: 1,
+      won: 0,
+      lost: 1,
+    });
   });
 });

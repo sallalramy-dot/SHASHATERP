@@ -666,6 +666,7 @@ const SEQUENCES: {
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'CUS', padding: 5, resetYearly: false },
   { type: 'opportunity', prefix: 'OPP', padding: 4 },
+  { type: 'tender', prefix: 'SHA-TND', padding: 3, yearDigits: 2 },
   { type: 'supplier', prefix: 'SUP', padding: 5, resetYearly: false },
   { type: 'rfq', prefix: 'RFQ' },
   { type: 'goods_receipt', prefix: 'GRN' },

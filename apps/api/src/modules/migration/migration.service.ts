@@ -7,8 +7,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { readdir, stat } from 'node:fs/promises';
+import { extname, join, resolve, sep } from 'node:path';
 import { sql } from 'kysely';
 import { APP_CONFIG, type AppConfig } from '../../config/config';
 import { DATABASE, Database } from '../../database/database';
@@ -23,6 +23,7 @@ import { SequencesService } from '../organization/sequences.service';
 import { AuditService } from '../audit/audit.service';
 import { CrmService } from '../crm/crm.service';
 import { SuppliersService } from '../procurement/suppliers.service';
+import { inquiryValue } from '../tenders/tenders.service';
 
 type Data = Record<string, unknown>;
 
@@ -81,17 +82,39 @@ export interface CostingLineInput {
   shipping_pct?: number | null;
   margin?: number | null;
   discount_line?: boolean;
+  /** Currency of the unit cost (and so of the line's prices); default: the tab's currency. */
+  cost_currency?: string | null;
   [k: string]: unknown;
 }
 export interface CostingOptionInput {
   tab: string;
   usd_rate?: number | null;
+  /** Rates to AED by currency, for lines priced in other currencies. */
+  fx?: Record<string, number> | null;
   lines: CostingLineInput[];
   [k: string]: unknown;
 }
 
 const r4 = (v: number) => Math.round(v * 10000) / 10000;
-const INPUTS = ['quantity', 'unit_cost', 'supplier_discount', 'shipping_pct', 'margin'] as const;
+const INPUTS = [
+  'quantity',
+  'unit_cost',
+  'supplier_discount',
+  'shipping_pct',
+  'margin',
+  'cost_currency',
+] as const;
+
+/**
+ * The currency of a costing tab: a tab with a USD rate prices in USD (the
+ * sheet's AED column is price x rate), otherwise in AED.
+ */
+export const tabCurrency = (o: { usd_rate?: number | null }) => (o.usd_rate ? 'USD' : 'AED');
+/** Rate to AED for a currency in a tab, or null when unknown. */
+export const rateToAed = (
+  o: { usd_rate?: number | null; fx?: Record<string, number> | null },
+  cur: string,
+) => (cur === 'AED' ? 1 : (o.fx?.[cur] ?? (cur === 'USD' ? (o.usd_rate ?? null) : null)));
 const nz = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 /**
@@ -103,13 +126,24 @@ const nz = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
  * option with no changed line is kept exactly as imported.
  */
 export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
-  const rate = o.usd_rate ?? null;
-  let touched = !prev || prev.lines.length !== o.lines.length || prev.usd_rate !== o.usd_rate;
+  const optCur = tabCurrency(o);
+  const optRate = rateToAed(o, optCur) ?? 1;
+  let touched =
+    !prev ||
+    prev.lines.length !== o.lines.length ||
+    prev.usd_rate !== o.usd_rate ||
+    JSON.stringify(prev.fx ?? {}) !== JSON.stringify(o.fx ?? {});
   const lines = o.lines.map((l, i) => {
     const before = prev?.lines[i];
     const same = before && INPUTS.every((k) => (before[k] ?? null) === (l[k] ?? null));
     if (same && !touched) return { ...before, ...l };
-    if (same && before && prev?.usd_rate === o.usd_rate) return { ...before, ...l };
+    if (
+      same &&
+      before &&
+      prev?.usd_rate === o.usd_rate &&
+      JSON.stringify(prev?.fx ?? {}) === JSON.stringify(o.fx ?? {})
+    )
+      return { ...before, ...l };
     touched = true;
     const q = l.quantity;
     const uc = l.unit_cost;
@@ -119,6 +153,8 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
     const dc = uc * (1 - (l.supplier_discount ?? 0));
     const upEx = dc / (1 - margin);
     const upDel = upEx * (1 + ship);
+    const cur = (l.cost_currency ?? optCur).toUpperCase();
+    const rate = rateToAed(o, cur);
     return {
       ...l,
       discounted_unit_cost: r4(dc),
@@ -127,8 +163,16 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
       unit_price_delivered: r4(upDel),
       total_price_delivered: r4(upDel * q),
       ...(rate
-        ? { total_aed: r4(upEx * q * rate), total_aed_delivered: r4(upDel * q * rate) }
-        : {}),
+        ? {
+            total_aed: r4(upEx * q * rate),
+            total_aed_delivered: r4(upDel * q * rate),
+            currency_issue: undefined,
+          }
+        : {
+            total_aed: undefined,
+            total_aed_delivered: undefined,
+            currency_issue: `No rate to AED for ${cur}: add it to the tab's rates`,
+          }),
     };
   });
   if (!touched && prev) return { ...prev, ...o, lines };
@@ -138,12 +182,14 @@ export function recalcOption(o: CostingOptionInput, prev?: CostingOptionInput) {
   let priceEx = 0;
   for (const l of lines as CostingLineInput[]) {
     if (l.discount_line) continue;
+    // Totals are in the tab's currency: lines in another currency are converted through AED.
+    const f = (rateToAed(o, (l.cost_currency ?? optCur).toUpperCase()) ?? optRate) / optRate;
     const q = nz(l.quantity);
-    const dc = nz(l.unit_cost) * (1 - nz(l.supplier_discount));
+    const dc = nz(l.unit_cost) * (1 - nz(l.supplier_discount)) * f;
     costEx += dc * q;
     cost += dc * q * (1 + nz(l.shipping_pct));
-    priceEx += nz(l.total_price_exworks);
-    price += nz(l.total_price_delivered) || nz(l.total_price_exworks);
+    priceEx += nz(l.total_price_exworks) * f;
+    price += (nz(l.total_price_delivered) || nz(l.total_price_exworks)) * f;
   }
   return {
     ...o,
@@ -165,6 +211,48 @@ const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.doc': 'application/msword',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.dwg': 'application/acad',
+  '.heic': 'image/heic',
+  '.mp4': 'video/mp4',
+  '.msg': 'application/vnd.ms-outlook',
+  '.eml': 'message/rfc822',
+  '.zip': 'application/zip',
+  '.txt': 'text/plain',
+  '.rtf': 'application/rtf',
+};
+
+/** What a project file is, from its name and folder (first rule that fits). */
+const FILE_KINDS: [string, RegExp][] = [
+  ['Delivery note', /(^|[^a-z])(dn|d\.n)([^a-z]|$)|deliver/],
+  ['Order acknowledgement', /(^|[^a-z])oa([^a-z]|$)|acknowledg|order conf/],
+  ['Proforma invoice', /proforma|p-inv/],
+  ['Invoice', /(^|[^a-z])inv([^a-z]|$)|invoice/],
+  ['Completion / handover', /completion|handover|hand over|(^|[^a-z])(cc|cr)-\d|taking over/],
+  ['Test report (SAT / FAT)', /(^|[^a-z])(sat|fat)([^a-z]|$)|test report|testing/],
+  ['Warranty', /warranty/],
+  ['Supplier PO', /^p-out\//],
+  ['Customer PO', /(^|[^a-z])(l?po)([^a-z]|\d|$)|purchase order/],
+  ['Quotation', /(^|[^a-z])qt-|quot/],
+  ['Drawing', /\.dwg$|drawing|layout|shop dr|elevation|as-built/],
+  [
+    'Submittal / datasheet',
+    /datasheet|data sheet|submittal|submital|compliance|spec|brochure|catalog/,
+  ],
+  ['Tender / BOQ / RFP', /boq|rfp|rfq|tender|scope|requirement/],
+  ['Email', /\.(msg|eml)$|email/],
+  ['Photo', /\.(jpe?g|png|heic|gif|bmp)$/],
+  ['Video', /\.(mp4|mov|avi)$/],
+  ['Spreadsheet', /\.(xlsx|xlsm|xls|csv)$/],
+];
+const fileKind = (rel: string) => {
+  const name = rel.toLowerCase().split('/').pop()!;
+  for (const [kind, rx] of FILE_KINDS) {
+    // The folder decides only for supplier POs; everything else by file name.
+    if (kind === 'Supplier PO' ? rx.test(rel.toLowerCase()) : rx.test(name)) return kind;
+  }
+  return 'Other';
 };
 
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -692,6 +780,164 @@ export class MigrationService {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Project files: everything in OneDrive about one inquiry / project
+  // -------------------------------------------------------------------------
+
+  private fileIndex?: {
+    at: number;
+    root: string;
+    files: { path: string; size: number; modified: string }[];
+  };
+
+  /** Every file under the source folder (cached for ten minutes). */
+  private async sourceIndex() {
+    const root = this.config.MIGRATION_SOURCE_ROOT;
+    if (!root)
+      throw new NotFoundException(
+        'Original files are not connected: set MIGRATION_SOURCE_ROOT to the OneDrive folder',
+      );
+    if (this.fileIndex && this.fileIndex.root === root && Date.now() - this.fileIndex.at < 600_000)
+      return this.fileIndex.files;
+    const base = resolve(root);
+    const files: { path: string; size: number; modified: string }[] = [];
+    const walk = async (dir: string, rel: string) => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (e.name.startsWith('~$') || e.name === 'desktop.ini' || e.name.startsWith('.')) continue;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(join(dir, e.name), r);
+        else if (e.isFile()) {
+          const s = await stat(join(dir, e.name)).catch(() => null);
+          if (s)
+            files.push({ path: r, size: s.size, modified: s.mtime.toISOString().slice(0, 10) });
+        }
+      }
+    };
+    await walk(base, '');
+    this.fileIndex = { at: Date.now(), root, files };
+    return files;
+  }
+
+  /**
+   * All files of the project a legacy document belongs to: its inquiry folder
+   * (Inquires/…SHA-QT-YY-NNN…), any file named after the quote (delivery notes,
+   * completion certificates…), and the archived POs and invoices filed under
+   * it. Each with its kind; the inquiry workbook is the master sheet.
+   */
+  async projectFiles(ctx: RequestContext, id: string) {
+    const types = this.readableTypes(ctx);
+    const doc = await this.db
+      .selectFrom('legacy_documents')
+      .select(['document_type', 'number', 'project_ref', 'source_path', 'company_id'])
+      .where('company_id', '=', ctx.companyId!)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (!doc) throw new NotFoundException('Legacy document not found');
+    if (!types.includes(doc.document_type))
+      throw new ForbiddenException('You may not view this document');
+    const number =
+      doc.document_type === 'quotation' || doc.document_type === 'costing_sheet'
+        ? doc.number
+        : doc.project_ref;
+    const m = /QT-(\d\d)-0*(\d{1,4})/i.exec(number ?? '');
+    const files = await this.sourceIndex();
+    const archived = number
+      ? await this.db
+          .selectFrom('legacy_documents as l')
+          .select(['l.id', 'l.document_type', 'l.number', 'l.source_path'])
+          .where('l.company_id', '=', doc.company_id)
+          .where((eb) => eb.or([eb('l.project_ref', '=', number), eb('l.number', '=', number)]))
+          .where('l.document_type', 'in', types)
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom('legacy_documents as n')
+                  .select('n.id')
+                  .whereRef('n.company_id', '=', 'l.company_id')
+                  .whereRef('n.document_type', '=', 'l.document_type')
+                  .whereRef('n.number', '=', 'l.number')
+                  .whereRef('n.revision', '>', 'l.revision'),
+              ),
+            ),
+          )
+          .execute()
+      : [];
+    let folder: string | null = null;
+    const keyRx = m ? new RegExp(`QT-${m[1]}-0*${m[2]}(?!\\d)`, 'i') : null;
+    if (keyRx) {
+      // The inquiry folder: the path segment carrying the quote number.
+      const fromPath = (p: string) => {
+        const parts = p.split('/');
+        const i = parts.findIndex((s, j) => j < parts.length - 1 && keyRx.test(s));
+        return i >= 0 ? parts.slice(0, i + 1).join('/') : null;
+      };
+      const exists = (dir: string | null) =>
+        !!dir && files.some((f) => f.path.startsWith(`${dir}/`));
+      folder =
+        archived.map((a) => fromPath(a.source_path)).find(exists) ??
+        files
+          .map((f) => (f.path.startsWith('Inquires/') ? fromPath(f.path) : null))
+          .find(Boolean) ??
+        null;
+    }
+    const named = m ? new RegExp(`(SHA|QT)[^/]*?(20)?${m[1]}[-_ ]0*${m[2]}(?![0-9])`, 'i') : null;
+    const legacyBy = new Map(archived.map((a) => [a.source_path, a]));
+    const picked = files.filter(
+      (f) =>
+        (folder && f.path.startsWith(`${folder}/`)) ||
+        legacyBy.has(f.path) ||
+        (named && !f.path.startsWith('Inquires/') && named.test(f.path.split('/').pop()!)),
+    );
+    const out = picked.map((f) => {
+      const a = legacyBy.get(f.path);
+      return {
+        ...f,
+        name: f.path.split('/').pop()!,
+        folder: f.path.slice(0, f.path.lastIndexOf('/')),
+        kind: a
+          ? ({
+              quotation: 'Quotation',
+              customer_po: 'Customer PO',
+              customer_invoice: 'Invoice',
+              supplier_po: 'Supplier PO',
+              costing_sheet: 'Master sheet (costing)',
+            }[a.document_type] ?? fileKind(f.path))
+          : fileKind(f.path),
+        legacy_id: a?.id ?? null,
+        legacy_number: a?.number ?? null,
+      };
+    });
+    // The master sheet: the archived costing workbook, else the latest QT workbook in the folder.
+    const sheet =
+      out.find((f) => f.kind === 'Master sheet (costing)') ??
+      out
+        .filter((f) => /\.(xlsx|xlsm|xls)$/i.test(f.name) && keyRx?.test(f.name))
+        .sort((a, b) => b.modified.localeCompare(a.modified))[0] ??
+      out
+        .filter((f) => /\.(xlsx|xlsm)$/i.test(f.name) && /qt-?\d/i.test(f.name))
+        .sort((a, b) => b.modified.localeCompare(a.modified))[0];
+    if (sheet) sheet.kind = 'Master sheet (costing)';
+    return {
+      number,
+      folder,
+      master_sheet: sheet?.path ?? null,
+      files: out.sort(
+        (a, b) => a.kind.localeCompare(b.kind) || b.modified.localeCompare(a.modified),
+      ),
+    };
+  }
+
+  /** Open one file of a project (any file in the source folder, for those who may read quotes). */
+  async projectFile(ctx: RequestContext, path: string) {
+    const perms = ctx.permissions ?? new Set<string>();
+    if (!perms.has('migration.read') && !perms.has(HISTORY_READ.quotation))
+      throw new ForbiddenException('You may not open project files');
+    const files = await this.sourceIndex();
+    if (!files.some((f) => f.path === path)) throw new NotFoundException('File not found');
+    return this.sourceFile(path);
+  }
+
   private readableTypes(ctx: RequestContext) {
     const perms = ctx.permissions ?? new Set<string>();
     return (Object.keys(HISTORY_READ) as LegacyDocumentType[]).filter(
@@ -809,7 +1055,7 @@ export class MigrationService {
   async leads(ctx: RequestContext) {
     const perms = ctx.permissions ?? new Set<string>();
     const out: {
-      source: 'legacy' | 'crm';
+      source: 'legacy' | 'crm' | 'tender';
       id: string;
       number: string;
       date: string | null;
@@ -819,6 +1065,7 @@ export class MigrationService {
       currency: string;
       outcome: 'won' | 'active' | 'lost';
       basis: string;
+      bids?: number;
     }[] = [];
     if (perms.has('migration.read') || perms.has(HISTORY_READ.quotation)) {
       const rows = await this.db
@@ -918,7 +1165,122 @@ export class MigrationService {
     }
     if (!out.length && !perms.has('crm.opportunities.read') && !perms.has(HISTORY_READ.quotation))
       throw new ForbiddenException('You may not view leads');
-    return out.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+    return (await this.countTendersOnce(ctx, out)).sort((a, b) =>
+      (b.date ?? '').localeCompare(a.date ?? ''),
+    );
+  }
+
+  /**
+   * Quotes to several integrators for one project are one lead: replace the
+   * bids of each tender by the tender, valued at its highest bid. A tender is
+   * won when a bid won, lost when it was closed or every bid is lost, else
+   * still active.
+   */
+  private async countTendersOnce<
+    L extends {
+      source: 'legacy' | 'crm' | 'tender';
+      id: string;
+      number: string;
+      date: string | null;
+      customer: string | null;
+      title: string | null;
+      value: number;
+      currency: string;
+      outcome: 'won' | 'active' | 'lost';
+      basis: string;
+      bids?: number;
+    },
+  >(ctx: RequestContext, leads: L[]): Promise<L[]> {
+    const bids = await this.db
+      .selectFrom('tender_bids as b')
+      .innerJoin('tenders as t', 't.id', 'b.tender_id')
+      .select([
+        't.id as tender_id',
+        't.number',
+        't.title',
+        't.end_client',
+        't.status',
+        sql<string>`to_char(t.created_at, 'YYYY-MM-DD')`.as('created'),
+        'b.integrator_name',
+        'b.legacy_quote_number',
+        'b.opportunity_id',
+        'b.value',
+        'b.currency',
+        sql<string | null>`to_char(b.bid_date, 'YYYY-MM-DD')`.as('bid_date'),
+        'b.outcome',
+        'b.is_likely',
+        'b.kind',
+      ])
+      .where('t.company_id', '=', ctx.companyId!)
+      .execute();
+    if (!bids.length) return leads;
+    const byTender = new Map<string, typeof bids>();
+    for (const b of bids) byTender.set(b.tender_id, [...(byTender.get(b.tender_id) ?? []), b]);
+    const member = new Map<string, string>(); // lead key -> tender id
+    const budgetary = new Set<string>(); // budget prices to the end client: no win or loss
+    for (const b of bids) {
+      const keys = [
+        b.legacy_quote_number && `legacy:${b.legacy_quote_number}`,
+        b.opportunity_id && `crm:${b.opportunity_id}`,
+      ].filter((k): k is string => !!k);
+      for (const k of keys) {
+        member.set(k, b.tender_id);
+        if (b.kind === 'budgetary') budgetary.add(k);
+      }
+    }
+    const keyOf = (l: L) => (l.source === 'legacy' ? `legacy:${l.number}` : `crm:${l.id}`);
+    const members = new Map<string, L[]>();
+    const rest: L[] = [];
+    for (const l of leads) {
+      const t = member.get(keyOf(l));
+      if (t) members.set(t, [...(members.get(t) ?? []), l]);
+      else rest.push(l);
+    }
+    for (const [tid, tb] of byTender) {
+      const t = tb[0]!;
+      const all = members.get(tid) ?? [];
+      const ms = all.filter((m) => !budgetary.has(keyOf(m)));
+      const winner = tb.find((b) => b.outcome === 'won');
+      const memberWon = ms.find((m) => m.outcome === 'won');
+      const outcome: L['outcome'] =
+        t.status === 'won' || winner || memberWon
+          ? 'won'
+          : t.status === 'lost' || t.status === 'cancelled'
+            ? 'lost'
+            : ms.length &&
+                ms.every((m) => m.outcome === 'lost') &&
+                tb.every(
+                  (b) =>
+                    b.kind === 'budgetary' ||
+                    b.outcome !== 'open' ||
+                    !!b.legacy_quote_number ||
+                    !!b.opportunity_id,
+                )
+              ? 'lost'
+              : 'active';
+      // Options and integrators count once: the winning value, else likely, else highest.
+      const top = inquiryValue(tb);
+      const dates = [...tb.map((b) => b.bid_date), ...all.map((m) => m.date)].filter(
+        (d): d is string => !!d,
+      );
+      rest.push({
+        source: 'tender',
+        id: tid,
+        number: t.number,
+        date: dates.sort()[0] ?? t.created,
+        customer: t.end_client ?? `${tb.length} integrators`,
+        title: t.title,
+        value: top.value,
+        currency: top.currency,
+        outcome,
+        basis:
+          outcome === 'won'
+            ? `tender, ${tb.length} bids: won by ${(winner ?? tb.find((b) => b.legacy_quote_number === memberWon?.number))?.integrator_name ?? memberWon?.customer ?? 'an integrator'}`
+            : `tender, ${tb.length} bids${t.status === 'open' ? '' : `: ${t.status}`}`,
+        bids: tb.length,
+      } as L);
+    }
+    return rest;
   }
 
   /**
@@ -935,6 +1297,8 @@ export class MigrationService {
       /** Link the document to an existing customer (customer-side documents). */
       customerId?: string | null;
       voided?: boolean;
+      /** Correct the document date (e.g. a file date read instead of the printed one). */
+      date?: string;
       outcomeNote?: string | null;
       title?: string | null;
       options?: CostingOptionInput[];
@@ -1006,6 +1370,13 @@ export class MigrationService {
         data.voided = b.voided;
         changed.push('voided');
       }
+      let documentDate = doc.document_date;
+      if (b.date !== undefined) {
+        data.date_as_read = data.date_as_read ?? data.date ?? doc.document_date ?? null;
+        data.date = b.date;
+        documentDate = b.date;
+        changed.push('date');
+      }
       if (b.title !== undefined) {
         data.title = b.title;
         changed.push('title');
@@ -1044,7 +1415,7 @@ export class MigrationService {
           company_id: doc.company_id,
           document_type: doc.document_type,
           number: doc.number,
-          document_date: doc.document_date,
+          document_date: documentDate,
           customer_id: customerId,
           supplier_id: doc.supplier_id,
           party_name: partyName,
