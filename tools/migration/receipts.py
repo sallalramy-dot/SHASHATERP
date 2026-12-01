@@ -11,9 +11,15 @@ Statement tabs overlap (a yearly statement and the full one list the same PO),
 so each PO is taken from one statement only: the newest file, and in it the
 last tab. Outward tabs (payments to suppliers, "OUT") are skipped.
 
+The receivables sheet (P-IN/Invoices/Invoices Numbers YY-YY.xlsx) lists per PO
+the total, the "Amount Receipt" to date and the balance, "As of" a date; the
+tab with the latest "As of" is read. Its lines are received-to-date per PO
+(replacePo), so they replace older statement figures for the same PO.
+
     python3 -I tools/migration/receipts.py "<OneDrive folder>" -o receipts.json
 """
 import argparse
+import datetime as dt
 import glob
 import json
 import os
@@ -80,6 +86,57 @@ def tab_receipts(path, rel, ws):
     return out
 
 
+AS_OF = re.compile(r'As of\s+([A-Za-z]+\s+\d{1,2},\s*\d{4})', re.I)
+
+
+def receivables(path, rel):
+    """Received-to-date per PO from the tab with the latest "As of" date."""
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    best = None
+    for ws in wb.worksheets:
+        rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        as_of, out, head = None, [], None
+        for r in rows:
+            cells = [str(c).strip() if c is not None else '' for c in r]
+            m = next((AS_OF.search(c) for c in cells if AS_OF.search(c)), None)
+            if m:
+                txt = re.sub(r'\s+', ' ', m[1].replace(',', ', ')).replace(' ,', ',')
+                for fmt in ('%B %d, %Y', '%b %d, %Y'):
+                    try:
+                        as_of = dt.datetime.strptime(txt, fmt).date().isoformat()
+                        break
+                    except ValueError:
+                        pass
+                continue
+            low = [c.lower() for c in cells]
+            if 'amount receipt' in low and 'po number' in low:
+                head = {k: low.index(v) for k, v in (('po', 'po number'), ('total', 'total amount'),
+                                                      ('received', 'amount receipt'), ('balance', 'balance'),
+                                                      ('project', 'project name')) if v in low}
+                head['status'] = head.get('project', 0) + 1
+                continue
+            if not head or not cells[0] or not re.fullmatch(r'\d+', cells[0].split('.')[0]):
+                continue
+            po = cells[head['po']].strip()
+            got = num(r[head['received']]) if head['received'] < len(r) else None
+            if not po or got is None or got <= 0:
+                continue
+            extra = [c for c in cells[head['status']:] if c and num(c) is None]
+            out.append({
+                'invoiceNumbers': [],
+                'poNumber': po,
+                'amount': f'{got:.2f}',
+                'asOf': as_of,
+                'sourcePath': rel,
+                'note': (f'Received to date on "{ws.title}"' + (f' as of {as_of}' if as_of else '') + ': '
+                         + ' · '.join(x for x in [cells[head['project']] if 'project' in head else ''] + extra if x))[:2000],
+                'replacePo': True,
+            })
+        if out and as_of and (best is None or as_of > best[0]):
+            best = (as_of, out)
+    return best[1] if best else []
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('root')
@@ -107,6 +164,9 @@ def main():
     receipts = [r for r in found if source[po_key(r)] == r['_rank']]
     for r in found:
         r.pop('_rank', None)
+    # Then the receivables sheet(s): received to date per PO, replacing the above.
+    for path in sorted(glob.glob(os.path.join(a.root, 'P-IN', 'Invoices', 'Invoices Numbers*.xlsx')), key=os.path.getmtime):
+        receipts += receivables(path, os.path.relpath(path, a.root).replace(os.sep, '/'))
     json.dump({'receipts': receipts}, open(a.out, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(json.dumps({'lines read': len(found), 'receipts': len(receipts),
                       'amount': round(sum(float(r['amount']) for r in receipts), 2)}, indent=1))

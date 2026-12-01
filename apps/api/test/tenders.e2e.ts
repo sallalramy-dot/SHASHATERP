@@ -254,6 +254,23 @@ describe('tenders (e2e)', () => {
       received: 42000,
       outstanding: 21000,
     });
+    // A receivables sheet gives the received-to-date per PO: it replaces earlier figures for it.
+    await admin
+      .post('/tenders/receipts')
+      .send({ poNumber: 'PO-7781', amount: '5000.00', sourcePath: 'P-IN/Old statement.xlsx' })
+      .expect(201);
+    await admin
+      .post('/tenders/receipts')
+      .send({
+        poNumber: 'PO: PO-7781',
+        amount: '50000.00',
+        asOf: '2026-11-30',
+        sourcePath: 'P-IN/Invoices/Receivables.xlsx',
+        replacePo: true,
+      })
+      .expect(201);
+    const latest = (await admin.get(`/tenders/${x.body.id}`).expect(200)).body.order_to_cash;
+    expect(latest.received).toBe(92000); // 42,000 on the invoice + 50,000 to date on the PO
     const cov = (await admin.get('/tenders/coverage').expect(200)).body;
     expect(cov.with_order).toBeGreaterThanOrEqual(1);
     expect(cov.invoiced).toBeGreaterThanOrEqual(63000);

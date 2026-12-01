@@ -93,7 +93,14 @@ export function invoiceKey(n: string) {
   const m = /(SHA-(?:P-)?INV)-?(\d\d)-0*(\d{1,4})/i.exec(n.replace(/\s+/g, ''));
   return m ? `${m[1]!.toUpperCase()}-${m[2]}-${m[3]!.padStart(3, '0')}` : n.trim().toUpperCase();
 }
-const poKey = (n: string) => n.replace(/[\s/_-]+/g, '').toUpperCase();
+/** A PO number compared loosely: "PO: PO25000048" = "PO25000048", "SC/2021/PRC/ PO-750" = "SC2021PRCPO750". */
+export const poKey = (n: string) =>
+  n
+    .toUpperCase()
+    .replace(/^\s*L?PO\s*(NUMBER)?\s*[:#]\s*/, '')
+    .replace(/[^A-Z0-9]/g, '');
+const PO_KEY_SQL = (x: ReturnType<typeof sql>) =>
+  sql`regexp_replace(regexp_replace(upper(${x}), '^\s*L?PO\s*(NUMBER)?\s*[:#]\s*', ''), '[^A-Z0-9]', '', 'g')`;
 
 export async function orderToCash(
   db: Kysely<DB>,
@@ -267,13 +274,7 @@ async function legacyDocs(
       eb.or([
         ...(quotes.length ? [eb(QUOTE_OF, 'in', quotes)] : []),
         ...(poRefs.length
-          ? [
-              eb(
-                sql`upper(regexp_replace(l.data->>'po_reference', '[\\s/_-]+', '', 'g'))`,
-                'in',
-                poRefs.map(poKey),
-              ),
-            ]
+          ? [eb(PO_KEY_SQL(sql`l.data->>'po_reference'`), 'in', poRefs.map(poKey))]
           : []),
       ]),
     )

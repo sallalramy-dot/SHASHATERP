@@ -13,7 +13,7 @@ import { DATABASE, Database } from '../../database/database';
 import type { DB } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
-import { invoiceKey, orderToCash, type O2cAccess } from './order-to-cash';
+import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
 
 export interface BidInput {
   customerId?: string | null;
@@ -729,6 +729,11 @@ export class TendersService {
       asOf?: string | null;
       sourcePath?: string | null;
       note?: string | null;
+      /**
+       * The amount is everything received on the PO to date (a receivables
+       * sheet): earlier figures for the same PO from other files are voided.
+       */
+      replacePo?: boolean;
     },
   ) {
     const p = ctx.permissions ?? new Set<string>();
@@ -750,6 +755,31 @@ export class TendersService {
           .where(sql<boolean>`po_number IS NOT DISTINCT FROM ${r.poNumber ?? null}`)
           .executeTakeFirst();
         if (dup) return { id: dup.id, duplicate: true };
+      }
+      if (r.replacePo && r.poNumber && poKey(r.poNumber)) {
+        const older = (
+          await trx
+            .selectFrom('legacy_receipts')
+            .select(['id', 'po_number'])
+            .where('company_id', '=', ctx.companyId!)
+            .where('voided', '=', false)
+            .where('po_number', 'is not', null)
+            .where(sql<boolean>`source_path IS DISTINCT FROM ${r.sourcePath ?? null}`)
+            .execute()
+        ).filter((o) => poKey(o.po_number!) === poKey(r.poNumber!));
+        if (older.length)
+          await trx
+            .updateTable('legacy_receipts')
+            .set({
+              voided: true,
+              note: sql`concat_ws(' · ', note, ${`Replaced by the received-to-date in ${r.sourcePath ?? 'a later entry'}${r.asOf ? ` as of ${r.asOf}` : ''}`}::text)`,
+            })
+            .where(
+              'id',
+              'in',
+              older.map((o) => o.id),
+            )
+            .execute();
       }
       const row = await trx
         .insertInto('legacy_receipts')

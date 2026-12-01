@@ -77,6 +77,7 @@ const receipt = z.object({
   asOf: z.string().date().nullable().optional(),
   sourcePath: text(1000),
   note: text(2000),
+  replacePo: z.boolean().optional(),
 });
 const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
 const close = z.object({
