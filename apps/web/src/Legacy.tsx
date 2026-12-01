@@ -1038,13 +1038,13 @@ const size = (b: number) =>
  * files named after the quote (delivery notes, completion certificates…) and
  * the archived POs and invoices. The master sheet comes first.
  */
-export function ProjectFiles({ id }: { id: string }) {
+export function ProjectFiles({ id, url }: { id?: string; url?: string }) {
   const { data, error, reload } = useApi<{
     number: string | null;
     folder: string | null;
     master_sheet: string | null;
     files: ProjectFile[];
-  }>(`/migration/history/${id}/files`);
+  }>(url ?? `/migration/history/${id}/files`);
   useOneDriveChanges((e) => {
     if (e.kind === 'file' && data?.folder && e.path.startsWith(`${data.folder}/`)) void reload();
   });

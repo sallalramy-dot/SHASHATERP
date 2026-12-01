@@ -851,13 +851,25 @@ export class MigrationService {
       doc.document_type === 'quotation' || doc.document_type === 'costing_sheet'
         ? doc.number
         : doc.project_ref;
+    return this.filesOf(ctx, number);
+  }
+
+  /** The files of an inquiry by its quote number (SHA-QT-YY-NNN), for the inquiry page. */
+  async inquiryFiles(ctx: RequestContext, number: string) {
+    if (!this.readableTypes(ctx).includes('quotation'))
+      throw new ForbiddenException('You may not view these documents');
+    return this.filesOf(ctx, number);
+  }
+
+  private async filesOf(ctx: RequestContext, number: string | null) {
+    const types = this.readableTypes(ctx);
     const m = /QT-(\d\d)-0*(\d{1,4})/i.exec(number ?? '');
     const files = await this.sourceIndex(ctx.companyId!);
     const archived = number
       ? await this.db
           .selectFrom('legacy_documents as l')
           .select(['l.id', 'l.document_type', 'l.number', 'l.source_path'])
-          .where('l.company_id', '=', doc.company_id)
+          .where('l.company_id', '=', ctx.companyId!)
           .where((eb) => eb.or([eb('l.project_ref', '=', number), eb('l.number', '=', number)]))
           .where('l.document_type', 'in', types)
           .where(({ not, exists, selectFrom }) =>

@@ -201,6 +201,24 @@ export class MigrationController {
     return this.migration.projectFiles(ctx, id);
   }
 
+  @Get('inquiry-files')
+  inquiryFiles(
+    @Ctx() ctx: RequestContext,
+    @Query(
+      zbody(
+        z.object({
+          number: z
+            .string()
+            .regex(/QT-\d\d-\d{3,4}/i)
+            .max(60),
+        }),
+      ),
+    )
+    q: { number: string },
+  ) {
+    return this.migration.inquiryFiles(ctx, q.number);
+  }
+
   @Get('project-file')
   async projectFile(
     @Ctx() ctx: RequestContext,

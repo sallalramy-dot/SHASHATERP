@@ -60,6 +60,23 @@ const listQuery = z.object({
     .transform((v) => v === 'true')
     .optional(),
   search: z.string().max(200).optional(),
+  stage: z
+    .enum(['quoted', 'ordered', 'partly_invoiced', 'invoiced', 'part_paid', 'paid', 'cancelled'])
+    .optional(),
+});
+const receipt = z.object({
+  invoiceNumbers: z.array(z.string().trim().min(3).max(40)).max(30).optional(),
+  poNumber: text(100),
+  projectRef: text(60),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,2})?$/),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+  receivedOn: z.string().date().nullable().optional(),
+  asOf: z.string().date().nullable().optional(),
+  sourcePath: text(1000),
+  note: text(2000),
 });
 const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
 const close = z.object({
@@ -75,6 +92,25 @@ export class TendersController {
   @Get('tenders')
   list(@Ctx() ctx: RequestContext, @Query(zbody(listQuery)) q: z.infer<typeof listQuery>) {
     return this.tenders.list(ctx, q);
+  }
+
+  @Get('tenders/coverage')
+  coverage(@Ctx() ctx: RequestContext) {
+    return this.tenders.coverage(ctx);
+  }
+
+  @Post('tenders/receipts')
+  addReceipt(@Ctx() ctx: RequestContext, @Body(zbody(receipt)) b: z.infer<typeof receipt>) {
+    return this.tenders.addReceipt(ctx, b);
+  }
+
+  @Post('tenders/receipts/:id/void')
+  voidReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ reason: z.string().trim().min(1).max(500) }))) b: { reason: string },
+  ) {
+    return this.tenders.voidReceipt(ctx, id, b.reason);
   }
 
   @Get('tenders/integrators')

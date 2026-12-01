@@ -144,6 +144,112 @@ describe('tenders (e2e)', () => {
     expect(asBid.body.value).toBe(500000);
   });
 
+  it('matches an inquiry to its PO, invoices and payments received', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const doc = (v: Record<string, unknown>) =>
+      t.db
+        .insertInto('legacy_documents')
+        .values({
+          company_id: t.companyId,
+          data: JSON.stringify({}),
+          source_path: `P-IN/${String(v.number)}.pdf`,
+          ...(v as { document_type: 'quotation'; number: string }),
+        })
+        .execute();
+    await doc({
+      document_type: 'quotation',
+      number: 'SHA-QT-24-950',
+      project_ref: 'SHA-QT-24-950',
+      party_name: 'Omega Signs',
+      net_amount: '100000.00',
+      total_amount: '105000.00',
+    });
+    await doc({
+      document_type: 'customer_po',
+      number: 'PO-7781',
+      project_ref: 'SHA-QT-24-950',
+      net_amount: '100000.00',
+      total_amount: '105000.00',
+    });
+    await doc({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-24-031',
+      project_ref: 'SHA-QT-24-950',
+      net_amount: '40000.00',
+      total_amount: '42000.00',
+    });
+    // Filed without the quote number, but it quotes the PO.
+    await doc({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-24-032',
+      net_amount: '20000.00',
+      total_amount: '21000.00',
+      data: JSON.stringify({ po_reference: 'PO 7781' }),
+    });
+    const x = await admin
+      .post('/tenders')
+      .send({
+        title: 'Lobby LED',
+        projectRef: 'SHA-QT-24-950',
+        bids: [{ legacyQuoteNumber: 'SHA-QT-24-950' }],
+      })
+      .expect(201);
+    const o = x.body.order_to_cash;
+    expect(o.orders.map((d: { number: string }) => d.number)).toEqual(['PO-7781']);
+    expect(o.invoices.map((d: { number: string }) => d.number).sort()).toEqual([
+      'SHA-INV-24-031',
+      'SHA-INV-24-032',
+    ]);
+    expect(o).toMatchObject({
+      ordered: 100000,
+      invoiced: 63000,
+      received: 0,
+      outstanding: 63000,
+      to_invoice: 40000,
+      payment_recorded: false,
+      stage: 'partly_invoiced',
+      ordered_quotes: ['SHA-QT-24-950'],
+    });
+
+    const line = {
+      invoiceNumbers: ['SHA-INV-24-31'],
+      amount: '42000.00',
+      asOf: '2024-06-11',
+      sourcePath: 'P-IN/Statement.xlsx',
+    };
+    await admin.post('/tenders/receipts').send(line).expect(201);
+    const again = await admin.post('/tenders/receipts').send(line).expect(201);
+    expect(again.body.duplicate).toBe(true); // the same statement line once
+    const r2 = await admin
+      .post('/tenders/receipts')
+      .send({ poNumber: 'PO-7781', amount: '1000.00', note: 'Cheque' })
+      .expect(201);
+    const after = (await admin.get(`/tenders/${x.body.id}`).expect(200)).body.order_to_cash;
+    expect(after).toMatchObject({ received: 43000, outstanding: 20000, payment_recorded: true });
+    expect(
+      after.invoices.find((d: { number: string }) => d.number === 'SHA-INV-24-031').received,
+    ).toBe(42000);
+    await admin
+      .post(`/tenders/receipts/${r2.body.id}/void`)
+      .send({ reason: 'Entered twice' })
+      .expect(201);
+    const list = (await admin.get('/tenders?stage=part_paid').expect(200)).body;
+    expect(list.find((r: { id: string }) => r.id === x.body.id)).toMatchObject({
+      received: 42000,
+      outstanding: 21000,
+    });
+    const cov = (await admin.get('/tenders/coverage').expect(200)).body;
+    expect(cov.with_order).toBeGreaterThanOrEqual(1);
+    expect(cov.invoiced).toBeGreaterThanOrEqual(63000);
+
+    // People without finance access see no invoices or payments.
+    const sales = await as(t, SALES);
+    await sales.post('/tenders/receipts').send(line).expect(403);
+    const seen = (await sales.get(`/tenders/${x.body.id}`).expect(200)).body.order_to_cash;
+    expect(seen.invoices).toEqual([]);
+    expect(seen.received).toBe(0);
+  });
+
   it('flags inquiries for review and finds them by integrator', async () => {
     const sales = await as(t, SALES);
     const x = await sales

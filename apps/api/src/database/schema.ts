@@ -2650,6 +2650,23 @@ export interface TendersTable {
   updated_at: Timestamp;
 }
 
+export interface LegacyReceiptsTable {
+  id: Generated<string>;
+  company_id: string;
+  invoice_numbers: Generated<string[]>;
+  po_number: string | null;
+  project_ref: string | null;
+  amount: string;
+  currency: Generated<string>;
+  received_on: DateNullable;
+  as_of: DateNullable;
+  source_path: string | null;
+  note: string | null;
+  voided: Generated<boolean>;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
 export interface OnedriveSourcesTable {
   id: Generated<string>;
   company_id: string;
@@ -2846,6 +2863,7 @@ export interface DB {
   record_comments: RecordCommentsTable;
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
+  legacy_receipts: LegacyReceiptsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;
