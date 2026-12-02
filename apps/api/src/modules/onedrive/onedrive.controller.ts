@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Post, Query, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  HttpCode,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import {
@@ -37,6 +46,18 @@ export class OneDriveController {
   @RequirePermissions('migration.read')
   sync(@Ctx() ctx: RequestContext) {
     return this.onedrive.syncNow(ctx);
+  }
+
+  /** One file of the folder, to open it in the ERP's spreadsheet (same readers as project files). */
+  @Get('item')
+  item(
+    @Ctx() ctx: RequestContext,
+    @Query(zbody(z.object({ path: z.string().min(1).max(1000) }))) q: { path: string },
+  ) {
+    const perms = ctx.permissions ?? new Set<string>();
+    if (!perms.has('migration.read') && !perms.has('sales.quotations.read'))
+      throw new ForbiddenException('You may not open project files');
+    return this.onedrive.item(ctx.companyId!, q.path);
   }
 
   /** What changed in OneDrive since `since`: open pages poll this to refresh themselves. */

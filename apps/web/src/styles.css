@@ -3565,3 +3565,24 @@ a.back:hover {
 .opp-value > span:first-child {
   white-space: nowrap;
 }
+
+/* The ERP's own spreadsheet (a OneDrive workbook) */
+.sheet-page .toolbar h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-frame {
+  position: relative;
+  height: calc(100vh - 190px);
+  min-height: 420px;
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+/* Sheets are added and renamed in Excel itself, so no "add sheet" button here. */
+.sheet-frame .fortune-sheettab-button {
+  display: none;
+}

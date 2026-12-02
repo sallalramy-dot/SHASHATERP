@@ -40,3 +40,31 @@ not depend on any computer's synced folder.
    `ONEDRIVE_CLIENT_SECRET` (in Azure: Key Vault reference). Restart the API.
 
 Writing back to Excel is not built; it would need `Files.ReadWrite.All`.
+
+## The spreadsheet inside the ERP
+
+"Open sheet" (on a costing sheet, a project's master sheet and each workbook in
+the project files) opens the OneDrive workbook as a real spreadsheet inside the
+ERP: every tab, merged cells, fonts, fills, borders, number formats, column
+widths, frozen panes and images.
+
+- **Read-only** until the person clicks **Sign in with Microsoft to edit**.
+- **Editing** goes straight into the OneDrive file through Excel itself
+  (Microsoft Graph workbook API, a persistent workbook session): values,
+  formulas, bold/italic/underline/strike, font size and colour, fill,
+  alignment, wrap, and inserting or deleting rows and columns. Excel
+  recalculates, and the sheet takes Excel's results back after each save.
+  People with the file open in Excel online see the change at once, and
+  OneDrive's version history records who changed what.
+- **Live:** a save made elsewhere shows up in the open sheet within seconds.
+- Adding, renaming or deleting tabs, merging cells and charts stay in Excel.
+- Old `.xls` files open in Excel online instead (Graph cannot edit them).
+
+Microsoft only allows the workbook API with a person's own sign-in, so the
+app registration needs, once:
+
+1. **Authentication → Add a platform → Single-page application**, redirect URI
+   `<ERP address>/msal-redirect.html` (on the laptop:
+   `http://localhost:5173/msal-redirect.html`).
+2. **API permissions → Microsoft Graph → Delegated → Files.ReadWrite.All**,
+   then **Grant admin consent**.

@@ -846,6 +846,37 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
     return new Map(rows.filter((r) => r.web_url).map((r) => [r.path, r.web_url!]));
   }
 
+  /**
+   * The OneDrive item behind a file of the folder, for editing it in the ERP's
+   * spreadsheet: the browser writes to it through Excel with the person's own
+   * Microsoft sign-in, so the app registration's ids go with it (not secret).
+   */
+  async item(companyId: string, path: string) {
+    const row = await this.db
+      .selectFrom('onedrive_items as i')
+      .innerJoin('onedrive_sources as s', 's.id', 'i.source_id')
+      .select(['i.item_id', 's.drive_id', 'i.web_url', 'i.ctag', 'i.modified_at', 'i.size'])
+      .where('s.company_id', '=', companyId)
+      .where('i.path', '=', path)
+      .where('i.is_folder', '=', false)
+      .executeTakeFirst();
+    if (!row)
+      throw new NotFoundException(`The file is not in the connected OneDrive folder: ${path}`);
+    return {
+      path,
+      name: path.split('/').pop()!,
+      drive_id: row.drive_id,
+      item_id: row.item_id,
+      web_url: row.web_url,
+      ctag: row.ctag,
+      modified_at: row.modified_at,
+      size: Number(row.size ?? 0),
+      microsoft: this.config.ONEDRIVE_CLIENT_ID
+        ? { tenant_id: this.config.ONEDRIVE_TENANT_ID!, client_id: this.config.ONEDRIVE_CLIENT_ID }
+        : null,
+    };
+  }
+
   /** One file's content from OneDrive. */
   async open(companyId: string, path: string) {
     const row = await this.db

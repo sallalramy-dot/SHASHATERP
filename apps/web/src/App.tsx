@@ -48,6 +48,7 @@ const Pipeline = lazyScreen(() => import('./Pipeline'), 'Pipeline');
 const Tenders = lazyScreen(() => import('./Tenders'), 'Tenders');
 const TenderPage = lazyScreen(() => import('./Tenders'), 'TenderPage');
 const Policies = lazyScreen(() => import('./Policies'), 'Policies');
+const SheetPage = lazyScreen(() => import('./ExcelSheet'), 'SheetPage');
 const LegacyDocumentPage = lazyScreen(() => import('./Legacy'), 'LegacyDocumentPage');
 const LegacyDocuments = lazyScreen(() => import('./Migration'), 'LegacyDocuments');
 const MigrationBatchPage = lazyScreen(() => import('./Migration'), 'MigrationBatchPage');
@@ -458,7 +459,7 @@ export function App() {
     // Workbooks check access against the record they belong to (on the server).
     // A legacy document checks its own type's permission on the server.
     if (
-      !['home', 'workbooks', 'proposals', 'legacy'].includes(section) &&
+      !['home', 'workbooks', 'proposals', 'legacy', 'sheet'].includes(section) &&
       !allowed.includes(section)
     )
       return <p className="error">{t('You do not have access to this page.')}</p>;
@@ -481,6 +482,8 @@ export function App() {
         );
       case 'legacy':
         return id ? <LegacyDocumentPage id={id} /> : null;
+      case 'sheet':
+        return <SheetPage key={window.location.hash} />;
       case 'legacy-documents':
         return <LegacyDocuments />;
       case 'policies':

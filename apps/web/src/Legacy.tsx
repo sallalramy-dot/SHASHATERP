@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from './api';
 import { TrnValue } from './Trn';
-import { OpenInExcel, useOneDriveChanges } from './OneDrive';
+import { OpenInExcel, isSheet, sheetHref, useOneDriveChanges } from './OneDrive';
 import { toast } from './feedback';
 import {
   ErrorText,
@@ -487,7 +487,7 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         <dt>Original file</dt>
         <dd>
           {d.source_web_url && isWorkbook(d.source_path) && (
-            <OpenInExcel webUrl={d.source_web_url} />
+            <OpenInExcel webUrl={d.source_web_url} path={d.source_path} />
           )}{' '}
           <OpenFile path={`/migration/history/${d.id}/file`} />{' '}
           <span className="muted">{d.source_path}</span>
@@ -497,7 +497,9 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         <>
           <h3>
             Costing sheet{' '}
-            {costing.source_web_url && <OpenInExcel webUrl={costing.source_web_url} />}{' '}
+            {costing.source_web_url && (
+              <OpenInExcel webUrl={costing.source_web_url} path={costing.source_path} />
+            )}{' '}
             {costing !== d && <OpenFile path={`/migration/history/${costing.id}/file`} />}
           </h3>
           {text(costing.data.excel_saved_at) && (
@@ -1069,7 +1071,8 @@ export function ProjectFiles({ id }: { id: string }) {
       {sheet && (
         <p>
           <strong>Master sheet:</strong> {sheet.name}{' '}
-          {sheet.web_url && <OpenInExcel webUrl={sheet.web_url} />} <OpenFile path={open(sheet)} />{' '}
+          {sheet.web_url && <OpenInExcel webUrl={sheet.web_url} path={sheet.path} />}{' '}
+          <OpenFile path={open(sheet)} />{' '}
           <span className="muted">updated {date(sheet.modified)}</span>
         </p>
       )}
@@ -1109,10 +1112,8 @@ export function ProjectFiles({ id }: { id: string }) {
               <td>{date(f.modified)}</td>
               <td className="num">{size(f.size)}</td>
               <td>
-                {f.web_url && isWorkbook(f.path) ? (
-                  <a href={f.web_url} target="_blank" rel="noopener noreferrer">
-                    Excel
-                  </a>
+                {isSheet(f.path) ? (
+                  <a href={sheetHref(f.path)}>Open sheet</a>
                 ) : (
                   <OpenFile path={open(f)} />
                 )}

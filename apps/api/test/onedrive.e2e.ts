@@ -247,6 +247,20 @@ describe('OneDrive live sync (e2e)', () => {
     expect(file.headers['content-type']).toContain('spreadsheetml');
   });
 
+  it('gives the in-ERP spreadsheet the workbook it edits in Excel', async () => {
+    const admin = await as(t, ADMIN);
+    const res = await admin.get(`/onedrive/item?path=${encodeURIComponent(FILE)}`).expect(200);
+    expect(res.body).toMatchObject({
+      path: FILE,
+      name: 'QT-901 Quote.xlsx',
+      drive_id: 'D1',
+      item_id: 'F1',
+      microsoft: { tenant_id: 'tenant', client_id: 'client' },
+    });
+    expect(res.body.web_url).toContain('sharepoint.com');
+    await admin.get('/onedrive/item?path=Inquires/missing.xlsx').expect(404);
+  });
+
   it('follows a renamed inquiry folder and forgets a deleted file', async () => {
     const admin = await as(t, ADMIN);
     pendingDelta = [
