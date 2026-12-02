@@ -80,6 +80,13 @@ describe('go-live of pre-ERP records (e2e)', () => {
         bids: [
           { customerId: omega, legacyQuoteNumber: 'SHA-QT-25-961', bidDate: '2025-02-01' },
           {
+            customerId: omega,
+            legacyQuoteNumber: 'SHA-QT-25-961',
+            optionLabel: 'B',
+            value: '230000.00',
+            bidDate: '2025-02-01',
+          },
+          {
             customerId: beta,
             legacyQuoteNumber: 'SHA-QT-25-962',
             value: '190000.00',

@@ -440,14 +440,16 @@ export class GoLiveService {
             .returning('id')
             .executeTakeFirstOrThrow();
           opportunityId = opp.id;
-          for (const b of g) {
-            await promote('tender_bid', b.id, 'opportunity', opp.id);
+          for (const b of g) await promote('tender_bid', b.id, 'opportunity', opp.id);
+          // One bid per opportunity (the options of a quote share it through the quotation).
+          const lead =
+            g.find((b) => b.id === t.winner_bid_id) ?? g.find((b) => b.is_likely) ?? g[0];
+          if (lead)
             await trx
               .updateTable('tender_bids')
               .set({ opportunity_id: opp.id })
-              .where('id', '=', b.id)
+              .where('id', '=', lead.id)
               .execute();
-          }
         }
 
         // Quotation: the live one with that number, else made from the bid.
