@@ -2728,6 +2728,24 @@ export interface OnedriveItemsTable {
   synced_ctag: string | null;
 }
 
+export interface MigrationPromotionsTable {
+  id: Generated<string>;
+  company_id: string;
+  source_type: 'tender' | 'tender_bid' | 'legacy_document' | 'legacy_receipt' | 'cutover';
+  source_id: string;
+  target_type:
+    | 'opportunity'
+    | 'quotation'
+    | 'sales_order'
+    | 'project'
+    | 'customer_invoice'
+    | 'payment'
+    | 'journal';
+  target_id: string;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
 export interface TenderBidsTable {
   id: Generated<string>;
   company_id: string;
@@ -2893,6 +2911,7 @@ export interface DB {
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
   legacy_receipts: LegacyReceiptsTable;
+  migration_promotions: MigrationPromotionsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;

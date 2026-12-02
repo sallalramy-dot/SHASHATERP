@@ -20,6 +20,8 @@ import {
 
 export interface LegacyDoc {
   revision: number;
+  /** The live document it became at go-live, if any. */
+  promoted_id?: string | null;
   id: string;
   document_type: string;
   number: string;
@@ -54,7 +56,8 @@ export const openRow = (row: { id: string }, live: (id: string) => string) =>
  */
 export function useLegacyRows<T>(type: string, toRow: (d: LegacyDoc) => T): T[] {
   const docs = useApi<LegacyDoc[]>(`/migration/history?type=${type}`);
-  return docs.error || !docs.data ? [] : docs.data.map(toRow);
+  // A document converted at go-live is listed as its live self.
+  return docs.error || !docs.data ? [] : docs.data.filter((d) => !d.promoted_id).map(toRow);
 }
 
 /** Live rows followed by the legacy ones, once the live rows have loaded. */

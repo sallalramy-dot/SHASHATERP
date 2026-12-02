@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { Ctx, RequestContext } from '../../common/auth-context';
 import { zbody } from '../../common/zod-validation.pipe';
 import { TendersService } from './tenders.service';
+import { GoLiveService } from './go-live.service';
 
 const text = (max = 300) => z.string().trim().max(max).nullable().optional();
 const bid = z.object({
@@ -88,7 +89,32 @@ const close = z.object({
 /** Tenders and their integrator bids. Readable with the pipeline or quotations. */
 @Controller()
 export class TendersController {
-  constructor(private readonly tenders: TendersService) {}
+  constructor(
+    private readonly tenders: TendersService,
+    private readonly goLive: GoLiveService,
+  ) {}
+
+  /**
+   * Make the pre-ERP inquiries from `from` on live ERP documents, with open
+   * receivables as opening balances at `cutover`. dryRun reports without
+   * changing anything.
+   */
+  @Post('tenders/go-live')
+  runGoLive(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          from: z.string().date(),
+          cutover: z.string().date().nullable().optional(),
+          dryRun: z.boolean(),
+        }),
+      ),
+    )
+    b: { from: string; cutover?: string | null; dryRun: boolean },
+  ) {
+    return this.goLive.run(ctx, b);
+  }
 
   @Get('tenders')
   list(@Ctx() ctx: RequestContext, @Query(zbody(listQuery)) q: z.infer<typeof listQuery>) {

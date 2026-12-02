@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
 import { TendersController } from './tenders.controller';
 import { TendersService } from './tenders.service';
+import { GoLiveService } from './go-live.service';
 
 @Module({
   controllers: [TendersController],
-  providers: [TendersService],
+  providers: [TendersService, GoLiveService],
   exports: [TendersService],
 })
 export class TendersModule {}

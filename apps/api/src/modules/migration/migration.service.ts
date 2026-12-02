@@ -1520,6 +1520,15 @@ export class MigrationService {
       .leftJoin('suppliers as s', 's.id', 'l.supplier_id')
       .selectAll('l')
       .select(['c.name as customer_name', 's.name as supplier_name'])
+      // Converted to a live document at go-live: the live lists show that one instead.
+      .select(
+        sql<string | null>`(SELECT p.target_id FROM migration_promotions p
+           WHERE p.company_id = l.company_id AND p.source_type = 'legacy_document'
+             AND p.source_id = ANY (SELECT x.id FROM legacy_documents x
+                                     WHERE x.company_id = l.company_id
+                                       AND x.document_type = l.document_type AND x.number = l.number)
+           LIMIT 1)`.as('promoted_id'),
+      )
       .where('l.company_id', '=', companyId)
       // Only the latest revision of each number.
       .where(({ not, exists, selectFrom }) =>
