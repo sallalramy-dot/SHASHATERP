@@ -1451,3 +1451,9 @@ label.check {
     padding-inline: 2px 6px;
   }
 }
+
+/* Document numbers (SHA-QT-26-008) never break across lines. */
+table.dt td:first-child b,
+table.dt td.sel + td b {
+  white-space: nowrap;
+}
