@@ -381,6 +381,20 @@ export class SalesController {
     return this.orders.get(ctx, id);
   }
 
+  @Get('sales-orders/:id/acknowledgement')
+  @RequirePermissions('sales.orders.read')
+  async acknowledgement(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } = await this.orders.acknowledgementPdf(ctx, id);
+    res.setHeader('content-type', 'application/pdf');
+    res.setHeader('content-disposition', `inline; filename="${fileName}"`);
+    res.setHeader('cache-control', 'no-store');
+    res.end(buffer);
+  }
+
   @Patch('sales-orders/:id')
   @RequirePermissions('sales.orders.manage')
   updateOrder(

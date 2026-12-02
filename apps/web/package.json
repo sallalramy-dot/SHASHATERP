@@ -7,10 +7,13 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "echo \"(web: no tests yet)\""
+    "test": "echo \"(web: no tests yet)\"",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@azure/msal-browser": "^4.30.0",
+    "@fortune-sheet/core": "1.0.4",
+    "@fortune-sheet/react": "1.0.4",
     "@shashat/shared": "workspace:*",
     "exceljs": "4.4.0",
     "qrcode": "1.5.4",
@@ -18,6 +21,7 @@
     "react-dom": "^19.1.10"
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@types/qrcode": "1.5.5",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { SalesOrderDeliveries } from './Deliveries';
+import { EmailButton } from './EmailDocument';
 import { api } from './api';
 import {
   Card,
@@ -10,6 +12,7 @@ import {
   Link,
   money,
   num,
+  openPdf,
   pct,
   post,
   Status,
@@ -63,6 +66,7 @@ interface Order extends OrderRow {
   cost_total?: string;
   margin_pct?: string;
   notes: string | null;
+  acknowledged_at: string | null;
   lines: {
     id: string;
     line_no: number;
@@ -204,7 +208,7 @@ export function SalesOrderPage({
   canProject: boolean;
   canInvoice: boolean;
 }) {
-  const { data: o, error, setData } = useApi<Order>(`/sales-orders/${id}`);
+  const { data: o, error, setData, reload } = useApi<Order>(`/sales-orders/${id}`);
   const [message, setMessage] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const action = useAction();
@@ -249,6 +253,21 @@ export function SalesOrderPage({
           ))}
         {canManage && !editing && o.status !== 'cancelled' && o.status !== 'completed' && (
           <button onClick={() => setEditing(true)}>Edit PO details</button>
+        )}
+        <button
+          disabled={action.busy}
+          onClick={() => action.run(() => openPdf(`/sales-orders/${id}/acknowledgement`))}
+        >
+          {t('Order acknowledgement')}
+        </button>
+        {canManage && o.status !== 'cancelled' && (
+          <EmailButton
+            type="sales_order"
+            id={id}
+            primary={!o.acknowledged_at}
+            label={o.acknowledged_at ? t('Email OA again') : t('Email OA to customer')}
+            onSent={() => void reload()}
+          />
         )}
         {canReserve && ['confirmed', 'in_progress'].includes(o.status) && (
           <button
@@ -354,6 +373,14 @@ export function SalesOrderPage({
               {o.customer_po_number ?? '–'}
               {o.customer_po_date && ` of ${date(o.customer_po_date)}`}
             </dd>
+            <dt>{t('Acknowledged')}</dt>
+            <dd>
+              {o.acknowledged_at ? (
+                date(o.acknowledged_at)
+              ) : (
+                <span className="muted">{t('Not yet sent to the customer')}</span>
+              )}
+            </dd>
             <dt>Order date</dt>
             <dd>{date(o.order_date)}</dd>
             <dt>Requested delivery</dt>
@@ -448,6 +475,7 @@ export function SalesOrderPage({
           )}
         </div>
       </Card>
+      <SalesOrderDeliveries salesOrderId={id} />
       <RecordTimeline entityType="sales_order" entityId={id} />
     </section>
   );

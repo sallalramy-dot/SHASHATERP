@@ -10,7 +10,10 @@ import {
   Put,
   Query,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
@@ -18,6 +21,7 @@ import { zbody } from '../../common/zod-validation.pipe';
 import { Inject } from '@nestjs/common';
 import { DATABASE, Database } from '../../database/database';
 import { day, num, positive, text } from '../procurement/procurement.controller';
+import type { UploadedFile as UploadedFileType } from '../documents/documents.service';
 import { AdjustmentsService } from './adjustments.service';
 import { type Label, payloads, zpl } from './labels';
 import { ReceiptsService } from './receipts.service';
@@ -102,6 +106,7 @@ const issueBody = z.object({
   salesOrderId: uuid.nullable().optional(),
   projectReference: text(100),
   issuedTo: text(200),
+  deliveryAddress: text(1000),
   notes: text(2000),
   lines: z
     .array(
@@ -109,6 +114,14 @@ const issueBody = z.object({
     )
     .min(1)
     .max(500),
+});
+// Signed delivery notes are photos or scans; the configured limit is checked in the service.
+const podUpload = FileInterceptor('file', {
+  limits: { fileSize: Number(process.env.DOCUMENT_MAX_BYTES ?? 50 * 1024 * 1024) + 1, files: 1 },
+});
+const podBody = z.object({
+  receivedByName: z.string().trim().min(1).max(200),
+  receivedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date as YYYY-MM-DD'),
 });
 const reserveBody = z.object({
   productId: uuid,
@@ -538,14 +551,43 @@ export class InventoryController {
 
   @Get('goods-issues')
   @RequirePermissions('inventory.stock.read')
-  listIssues(@Ctx() ctx: RequestContext) {
-    return this.stock.listIssues(ctx);
+  listIssues(@Ctx() ctx: RequestContext, @Query('salesOrderId') salesOrderId?: string) {
+    return this.stock.listIssues(ctx, {
+      salesOrderId:
+        salesOrderId && /^[0-9a-f-]{36}$/i.test(salesOrderId) ? salesOrderId : undefined,
+    });
   }
 
   @Get('goods-issues/:id')
   @RequirePermissions('inventory.stock.read')
   getIssue(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.stock.issueDoc(ctx, id);
+  }
+
+  @Get('goods-issues/:id/delivery-note')
+  @RequirePermissions('inventory.stock.read')
+  async deliveryNote(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } = await this.stock.deliveryNotePdf(ctx, id);
+    res.setHeader('content-type', 'application/pdf');
+    res.setHeader('content-disposition', `inline; filename="${fileName}"`);
+    res.setHeader('cache-control', 'no-store');
+    res.end(buffer);
+  }
+
+  @Post('goods-issues/:id/proof-of-delivery')
+  @RequirePermissions('inventory.movements.manage', 'documents.upload')
+  @UseInterceptors(podUpload)
+  proofOfDelivery(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: UploadedFileType | undefined,
+    @Body(zbody(podBody)) body: z.infer<typeof podBody>,
+  ) {
+    return this.stock.recordProofOfDelivery(ctx, id, file, body);
   }
 
   @Post('goods-issues')

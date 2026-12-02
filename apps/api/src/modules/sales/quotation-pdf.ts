@@ -142,6 +142,8 @@ export function renderQuotationPdf(data: PdfData): Promise<Buffer> {
   const range = doc.bufferedPageRange();
   for (let p = range.start; p < range.start + range.count; p++) {
     doc.switchToPage(p);
+    // The footer sits inside the bottom margin; without this PDFKit adds a blank page.
+    doc.page.margins.bottom = 0;
     const bottom = doc.page.height - 30;
     doc
       .fontSize(7.5)

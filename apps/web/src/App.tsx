@@ -48,6 +48,7 @@ const Pipeline = lazyScreen(() => import('./Pipeline'), 'Pipeline');
 const Tenders = lazyScreen(() => import('./Tenders'), 'Tenders');
 const TenderPage = lazyScreen(() => import('./Tenders'), 'TenderPage');
 const Policies = lazyScreen(() => import('./Policies'), 'Policies');
+const SheetPage = lazyScreen(() => import('./ExcelSheet'), 'SheetPage');
 const LegacyDocumentPage = lazyScreen(() => import('./Legacy'), 'LegacyDocumentPage');
 const LegacyDocuments = lazyScreen(() => import('./Migration'), 'LegacyDocuments');
 const MigrationBatchPage = lazyScreen(() => import('./Migration'), 'MigrationBatchPage');
@@ -183,9 +184,22 @@ export function App() {
   };
   const [navOpen, setNavOpen] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [launcher, setLauncher] = useState(false);
+  const [account, setAccount] = useState(false);
+  const [areaMenu, setAreaMenu] = useState(false);
+  const [lastArea, setLastAreaState] = useState(() => localStorage.getItem('erp.area') ?? '');
+  const setLastArea = (v: string) => {
+    localStorage.setItem('erp.area', v);
+    setLastAreaState(v);
+  };
   const [inboxCount, setInboxCount] = useState(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLauncher(false);
+        setAreaMenu(false);
+        setAccount(false);
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPalette((v) => !v);
@@ -194,7 +208,12 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  useEffect(() => setNavOpen(false), [route]);
+  useEffect(() => {
+    setNavOpen(false);
+    setLauncher(false);
+    setAreaMenu(false);
+    setAccount(false);
+  }, [route]);
 
   const load = useCallback(async () => {
     if (!(await hasToken())) return;
@@ -458,7 +477,7 @@ export function App() {
     // Workbooks check access against the record they belong to (on the server).
     // A legacy document checks its own type's permission on the server.
     if (
-      !['home', 'workbooks', 'proposals', 'legacy'].includes(section) &&
+      !['home', 'workbooks', 'proposals', 'legacy', 'sheet'].includes(section) &&
       !allowed.includes(section)
     )
       return <p className="error">{t('You do not have access to this page.')}</p>;
@@ -481,6 +500,8 @@ export function App() {
         );
       case 'legacy':
         return id ? <LegacyDocumentPage id={id} /> : null;
+      case 'sheet':
+        return <SheetPage key={window.location.hash} />;
       case 'legacy-documents':
         return <LegacyDocuments />;
       case 'policies':
@@ -784,160 +805,348 @@ export function App() {
     .slice(0, 2)
     .join('')
     .toUpperCase();
-  const navLink = (m: (typeof visible)[number]) => (
+  const zone = (z: Module['zone']) => visible.filter((m) => m.zone === z);
+  // Business areas (Sales, Purchasing, Finance …) are switched like Dynamics 365
+  // areas: the site map shows the pages of one area at a time.
+  const areas = visible.filter((m) => m.zone !== 'work');
+  const area =
+    (current && current.zone !== 'work' ? current : undefined) ??
+    areas.find((m) => m.key === lastArea) ??
+    areas[0];
+  const pageLink = (i: NavItem, icon: IconName, badge?: number) => (
     <a
-      key={m.key}
-      href={`#/${m.items[0]!.path}`}
-      className={current?.key === m.key ? 'active' : ''}
-      aria-current={current?.key === m.key ? 'page' : undefined}
-      title={rail ? t(m.label) : undefined}
+      key={i.path}
+      href={`#/${i.path}`}
+      className={section === i.path ? 'active' : ''}
+      aria-current={section === i.path ? 'page' : undefined}
+      title={rail ? t(i.label) : undefined}
       onClick={() => setNavOpen(false)}
     >
-      <Icon name={m.icon} className={m.icon === 'sales' ? 'flip' : undefined} />
-      <span className="nav-label">{t(m.label)}</span>
-      {!!m.badge && <span className="badge">{m.badge}</span>}
+      <Icon name={icon} className={icon === 'sales' ? 'flip' : undefined} />
+      <span className="nav-label">{t(i.label)}</span>
+      {!!badge && <span className="badge">{badge}</span>}
     </a>
   );
-  const zone = (z: Module['zone']) => visible.filter((m) => m.zone === z);
+  const signOut = () => {
+    setDevToken(null);
+    setMe(null);
+    if (signIn.mode === 'entra') void signOutOfMicrosoft();
+  };
 
   return (
     <div className={`shell${rail ? ' rail' : ''}${navOpen ? ' open' : ''}`}>
-      <aside className="sidenav">
-        <a className="brandmark" href="#/home" aria-label={`SHASHAT ${t('Home')}`}>
-          <img
-            className="wordmark"
-            src="/brand/shashat-logo-white.png"
-            alt="SHASHAT, Illuminating the future"
-            width="190"
-            height="50"
-          />
-          <img
-            className="mark"
-            src="/brand/shashat-mark-white.png"
-            alt="SHASHAT"
-            width="40"
-            height="40"
-          />
-          <span className="product">{t('Enterprise platform')}</span>
-        </a>
-        {me.companies.length > 1 && (
-          <label className="company">
-            {t('Company')}
-            <select
-              value={company?.id}
-              onChange={(e) => {
-                setCompany(e.target.value);
-                void load();
-              }}
-            >
-              {me.companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.code} · {c.legal_name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <nav aria-label={t('Modules')}>
-          {zone('work').map(navLink)}
-          {zone('modules').length > 0 &&
-            (rail ? <div className="divider" /> : <div className="group">{t('Modules')}</div>)}
-          {zone('modules').map(navLink)}
-          {zone('control').length > 0 &&
-            (rail ? <div className="divider" /> : <div className="group">{t('Control')}</div>)}
-          {zone('control').map(navLink)}
-        </nav>
+      <header className="appbar">
         <button
           type="button"
-          className="collapse"
-          onClick={() => setRail(!rail)}
-          aria-label={rail ? t('Expand menu') : t('Collapse menu')}
+          className="appbar-btn menu"
+          aria-label={t('Open menu')}
+          onClick={() => setNavOpen(true)}
         >
-          <Icon name={rail ? 'expand' : 'collapse'} className="flip" />
-          <span className="nav-label">{t('Collapse menu')}</span>
+          <Icon name="menu" />
         </button>
-      </aside>
-      <div className="scrim" onClick={() => setNavOpen(false)} />
-      <div className="workspace">
-        <header className="topbar">
+        <button
+          type="button"
+          className="appbar-btn waffle"
+          aria-label={t('All modules')}
+          title={t('All modules')}
+          aria-expanded={launcher}
+          onClick={() => setLauncher(!launcher)}
+        >
+          <Icon name="waffle" size={16} />
+        </button>
+        <a className="appname" href="#/home" aria-label={`SHASHAT ${t('Home')}`}>
+          <img src="/brand/shashat-mark-white.png" alt="" width="22" height="22" />
+          <b>SHASHAT</b>
+          <span className="product">ERP</span>
+        </a>
+        {current && current.zone !== 'work' && (
+          <span className="appbar-area">{t(current.label)}</span>
+        )}
+        <span className="grow" />
+        <button type="button" className="searchbox" onClick={() => setPalette(true)}>
+          <Icon name="search" size={16} />
+          <span>{t('Search')}</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <span className="grow" />
+        {can('approvals.requests.act') && (
+          <a
+            className="appbar-btn"
+            href="#/inbox"
+            aria-label={t('My approvals')}
+            title={t('My approvals')}
+          >
+            <Icon name="bell" />
+            {!!inboxCount && <span className="dot-count">{inboxCount}</span>}
+          </a>
+        )}
+        <button
+          type="button"
+          className="appbar-btn"
+          aria-label={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+          title={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
+          onClick={() => setPrefs({ lang, theme: theme === 'dark' ? 'light' : 'dark' })}
+        >
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+        </button>
+        <button
+          type="button"
+          className="appbar-btn lang"
+          lang={lang === 'ar' ? 'en' : 'ar'}
+          onClick={() => setPrefs({ theme, lang: lang === 'ar' ? 'en' : 'ar' })}
+        >
+          {lang === 'ar' ? 'EN' : 'ع'}
+        </button>
+        <div className="pop-wrap">
           <button
             type="button"
-            className="icon ghost menu"
-            aria-label={t('Open menu')}
-            onClick={() => setNavOpen(true)}
+            className="appbar-btn account"
+            aria-label={me.user.displayName}
+            title={me.user.displayName}
+            aria-expanded={account}
+            onClick={() => setAccount(!account)}
+          >
+            <span className="avatar">{initials}</span>
+          </button>
+          {account && (
+            <>
+              <div className="click-away" onClick={() => setAccount(false)} />
+              <div className="account-card" role="dialog" aria-label={me.user.displayName}>
+                <div className="account-head">
+                  <span className="avatar lg">{initials}</span>
+                  <div>
+                    <b>{me.user.displayName}</b>
+                    <small>{me.user.email}</small>
+                    <small>{company?.legal_name}</small>
+                  </div>
+                </div>
+                {me.companies.length > 1 && (
+                  <label className="field">
+                    <span>{t('Company')}</span>
+                    <select
+                      value={company?.id}
+                      onChange={(e) => {
+                        setCompany(e.target.value);
+                        setAccount(false);
+                        void load();
+                      }}
+                    >
+                      {me.companies.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} · {c.legal_name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button type="button" className="link" onClick={signOut}>
+                  <Icon name="logout" className="flip" size={16} /> {t('Sign out')}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </header>
+      <div className="frame">
+        <aside className="sitemap">
+          <button
+            type="button"
+            className="nav-toggle"
+            onClick={() => setRail(!rail)}
+            aria-label={rail ? t('Expand menu') : t('Collapse menu')}
+            title={rail ? t('Expand menu') : t('Collapse menu')}
           >
             <Icon name="menu" />
           </button>
-          <button type="button" className="searchbox" onClick={() => setPalette(true)}>
-            <Icon name="search" />
-            <span>{t('Search customers, quotes, orders, or jump to a page')}</span>
-            <kbd>Ctrl K</kbd>
-          </button>
-          <span className="grow" />
-          <button
-            type="button"
-            className="icon"
-            aria-label={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
-            title={theme === 'dark' ? t('Switch to light theme') : t('Switch to dark theme')}
-            onClick={() => setPrefs({ lang, theme: theme === 'dark' ? 'light' : 'dark' })}
-          >
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
-          </button>
-          <button
-            type="button"
-            lang={lang === 'ar' ? 'en' : 'ar'}
-            onClick={() => setPrefs({ theme, lang: lang === 'ar' ? 'en' : 'ar' })}
-          >
-            {lang === 'ar' ? 'English' : 'عربي'}
-          </button>
-          <div className="me">
-            <span className="avatar" aria-hidden="true">
-              {initials}
-            </span>
-            <span className="who">
-              <b>{me.user.displayName}</b>
-              <small>{company?.code}</small>
-            </span>
-          </div>
-          <button
-            type="button"
-            className="icon ghost"
-            aria-label={t('Sign out')}
-            title={t('Sign out')}
-            onClick={() => {
-              setDevToken(null);
-              setMe(null);
-              if (signIn.mode === 'entra') void signOutOfMicrosoft();
-            }}
-          >
-            <Icon name="logout" className="flip" />
-          </button>
-        </header>
-        {current && current.items.length > 1 && (
-          <div className="module-head">
-            <nav className="module-tabs" aria-label={t(current.label)}>
-              {current.items.map((i) => (
-                <a
-                  key={i.path}
-                  href={`#/${i.path}`}
-                  className={section === i.path ? 'active' : ''}
-                  aria-current={section === i.path ? 'page' : undefined}
-                >
-                  {t(i.label)}
-                </a>
-              ))}
-            </nav>
-          </div>
-        )}
-        <main key={`${company?.id}-${lang}`}>
-          <Suspense fallback={<PageLoading />}>{screen()}</Suspense>
-        </main>
+          <nav aria-label={t('Site map')}>
+            {zone('work').map((m) => pageLink(m.items[0]!, m.icon, m.badge))}
+            {area && (
+              <>
+                {rail ? <div className="divider" /> : <div className="group">{t(area.label)}</div>}
+                {area.items.map((i) => pageLink(i, pageIcon[i.path] ?? area.icon))}
+              </>
+            )}
+          </nav>
+          {area && (
+            <div className="area-switch">
+              {areaMenu && (
+                <>
+                  <div className="click-away" onClick={() => setAreaMenu(false)} />
+                  <div className="area-menu" role="menu">
+                    {areas.map((m) => (
+                      <a
+                        key={m.key}
+                        role="menuitem"
+                        href={`#/${m.items[0]!.path}`}
+                        className={m.key === area.key ? 'active' : ''}
+                        onClick={() => {
+                          setLastArea(m.key);
+                          setAreaMenu(false);
+                          setNavOpen(false);
+                        }}
+                      >
+                        <span className={`area-tile tile-${m.key}`}>
+                          <Icon
+                            name={m.icon}
+                            size={14}
+                            className={m.icon === 'sales' ? 'flip' : undefined}
+                          />
+                        </span>
+                        <span className="nav-label">{t(m.label)}</span>
+                        {m.key === area.key && <Icon name="check" size={16} />}
+                      </a>
+                    ))}
+                  </div>
+                </>
+              )}
+              <button
+                type="button"
+                className="area-btn"
+                aria-haspopup="menu"
+                aria-expanded={areaMenu}
+                title={rail ? t('Change area') : undefined}
+                onClick={() => setAreaMenu(!areaMenu)}
+              >
+                <span className={`area-tile tile-${area.key}`}>
+                  <Icon
+                    name={area.icon}
+                    size={14}
+                    className={area.icon === 'sales' ? 'flip' : undefined}
+                  />
+                </span>
+                <span className="nav-label">{t(area.label)}</span>
+                <Icon name="updown" size={16} />
+              </button>
+            </div>
+          )}
+        </aside>
+        <div className="scrim" onClick={() => setNavOpen(false)} />
+        <div className="workspace">
+          <main key={`${company?.id}-${lang}`}>
+            <Suspense fallback={<PageLoading />}>{screen()}</Suspense>
+          </main>
+        </div>
       </div>
+      {launcher && (
+        <div className="launcher-backdrop" onClick={() => setLauncher(false)}>
+          <div
+            className="launcher"
+            role="dialog"
+            aria-label={t('All modules')}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="launcher-head">
+              <h3>{t('All modules')}</h3>
+              <button
+                type="button"
+                className="icon ghost"
+                aria-label={t('Close')}
+                onClick={() => setLauncher(false)}
+              >
+                <Icon name="x" />
+              </button>
+            </div>
+            <div className="launcher-grid">
+              {areas.map((m) => (
+                <section key={m.key}>
+                  <a
+                    className="launcher-area"
+                    href={`#/${m.items[0]!.path}`}
+                    onClick={() => {
+                      setLastArea(m.key);
+                      setLauncher(false);
+                    }}
+                  >
+                    <span className={`area-tile tile-${m.key}`}>
+                      <Icon
+                        name={m.icon}
+                        size={16}
+                        className={m.icon === 'sales' ? 'flip' : undefined}
+                      />
+                    </span>
+                    {t(m.label)}
+                  </a>
+                  {m.items.length > 1 && (
+                    <ul>
+                      {m.items.map((i) => (
+                        <li key={i.path}>
+                          <a
+                            href={`#/${i.path}`}
+                            onClick={() => {
+                              setLastArea(m.key);
+                              setLauncher(false);
+                            }}
+                          >
+                            {t(i.label)}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       {palette && <CommandBar commands={commands} can={can} onClose={() => setPalette(false)} />}
       <FeedbackHost />
     </div>
   );
 }
+
+/** Site-map icon of each page (Dynamics 365 shows one per sub-area). */
+const pageIcon: Record<string, IconName> = {
+  pipeline: 'sales',
+  tenders: 'clipboard',
+  customers: 'building',
+  quotations: 'doc',
+  'sales-orders': 'list',
+  products: 'engineering',
+  'purchase-requisitions': 'clipboard',
+  rfqs: 'chat',
+  'purchase-orders': 'purchasing',
+  suppliers: 'building',
+  stock: 'stores',
+  'goods-receipts': 'truck',
+  'stock-movements': 'swap',
+  'stock-adjustments': 'admin',
+  'stock-counts': 'list',
+  warehouses: 'building',
+  projects: 'projects',
+  finance: 'chart',
+  invoices: 'receipt',
+  bills: 'receipt',
+  payments: 'finance',
+  journals: 'list',
+  banking: 'bank',
+  assets: 'stores',
+  vat: 'percent',
+  'fx-rates': 'swap',
+  'finance-reports': 'chart',
+  'finance-settings': 'settings',
+  employees: 'people',
+  'leave-desk': 'calendar',
+  payroll: 'finance',
+  'hr-settings': 'settings',
+  'service-tickets': 'chat',
+  'installed-base': 'stores',
+  rmas: 'undo',
+  'sla-report': 'chart',
+  equipment: 'maintenance',
+  'work-orders': 'clipboard',
+  reliability: 'chart',
+  governance: 'governance',
+  sod: 'people',
+  'access-reviews': 'approvals',
+  jobs: 'calendar',
+  users: 'people',
+  company: 'building',
+  'sales-settings': 'settings',
+  'proposal-templates': 'doc',
+  policies: 'approvals',
+  migration: 'upload',
+};
 
 function SignIn({
   config,

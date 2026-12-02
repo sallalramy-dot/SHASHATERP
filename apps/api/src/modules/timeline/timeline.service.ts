@@ -63,6 +63,12 @@ export const TIMELINE_ENTITIES = {
     read: 'engineering.products.read',
     path: '/products',
   },
+  goods_issue: {
+    table: 'goods_issues',
+    label: 'number',
+    read: 'inventory.stock.read',
+    path: '/goods-issues',
+  },
   service_ticket: {
     table: 'service_tickets',
     label: 'number',

@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { signedInAccount, signIn, type MicrosoftApp } from './excel/graphEdit';
+import { writeCostingToExcel, type LayoutTab, type Option } from './excel/costingWriteBack';
 import { api } from './api';
 import { TrnValue } from './Trn';
-import { OpenInExcel, useOneDriveChanges } from './OneDrive';
+import { OpenInExcel, isSheet, sheetHref, useOneDriveChanges } from './OneDrive';
 import { toast } from './feedback';
 import {
   ErrorText,
@@ -487,7 +489,7 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         <dt>Original file</dt>
         <dd>
           {d.source_web_url && isWorkbook(d.source_path) && (
-            <OpenInExcel webUrl={d.source_web_url} />
+            <OpenInExcel webUrl={d.source_web_url} path={d.source_path} />
           )}{' '}
           <OpenFile path={`/migration/history/${d.id}/file`} />{' '}
           <span className="muted">{d.source_path}</span>
@@ -497,14 +499,17 @@ export function LegacyDocumentPage({ id }: { id: string }) {
         <>
           <h3>
             Costing sheet{' '}
-            {costing.source_web_url && <OpenInExcel webUrl={costing.source_web_url} />}{' '}
+            {costing.source_web_url && (
+              <OpenInExcel webUrl={costing.source_web_url} path={costing.source_path} />
+            )}{' '}
             {costing !== d && <OpenFile path={`/migration/history/${costing.id}/file`} />}
           </h3>
           {text(costing.data.excel_saved_at) && (
             <p className="muted">
               Follows the Excel workbook: last saved there {date(text(costing.data.excel_saved_at))}{' '}
-              (revision {costing.revision}). Edit it in Excel; an edit made here is kept as a
-              revision, but the next save in Excel replaces it.
+              (revision {costing.revision}). Edit it here or in the sheet: an edit saved here is
+              written into the workbook too, and each save in the sheet or Excel comes back as the
+              next revision.
             </p>
           )}
           <CostingEditable doc={costing} />
@@ -680,12 +685,59 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
   const [draft, setDraft] = useState<EditOption[] | null>(null);
   const [note, setNote] = useState('');
   const action = useAction();
+  const excel = useExcelLink(doc.source_path, !!draft);
+  const save = async () => {
+    const options = draft!.map((o) => ({
+      ...o,
+      lines: o.lines.map(({ _src: _, ...l }) => l),
+    }));
+    const row = await api<{ id: string }>(`/migration/history/${doc.id}/revise`, {
+      method: 'POST',
+      body: JSON.stringify({ options, note: note || 'Costing edited' }),
+    });
+    // Same edit into the Excel workbook, so the quotation stays one in both places.
+    if (excel.file && excel.account) {
+      try {
+        const layout = await api<{ tabs: LayoutTab[] }>(
+          `/onedrive/costing-layout?path=${encodeURIComponent(doc.source_path)}`,
+        );
+        const res = await writeCostingToExcel(
+          excel.file.microsoft!,
+          excel.file,
+          layout.tabs,
+          (doc.data.options as Option[] | undefined) ?? [],
+          draft as unknown as Option[],
+        );
+        if (res.skipped.length)
+          toast(`Saved in the ERP. Not written to Excel: ${res.skipped.join('; ')}`, 'bad');
+        else toast('Saved in the ERP and in the Excel workbook');
+      } catch (e) {
+        toast(
+          `Saved in the ERP, but the Excel workbook was not updated: ${(e as Error).message}`,
+          'bad',
+        );
+      }
+    } else if (excel.file) {
+      toast(
+        'Saved in the ERP only. Sign in with Microsoft on this screen to also update the Excel workbook.',
+        'bad',
+      );
+    }
+    setDraft(null);
+    go(`/legacy/${row.id}`);
+  };
   if (!draft)
     return (
       <>
         <button
           onClick={() =>
-            setDraft(structuredClone((doc.data.options as EditOption[] | undefined) ?? []))
+            setDraft(
+              structuredClone((doc.data.options as EditOption[] | undefined) ?? []).map((o) => ({
+                ...o,
+                // Remember each line's place in the workbook, to write the edit back there.
+                lines: o.lines.map((l, i) => ({ ...l, _src: i })),
+              })),
+            )
           }
         >
           Edit costing
@@ -838,20 +890,71 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
           value={note}
           onChange={(e) => setNote(e.target.value)}
         />
-        <button
-          className="primary"
-          disabled={action.busy}
-          onClick={() =>
-            action.run(() => revise(doc.id, { options: draft, note: note || 'Costing edited' }))
-          }
-        >
-          Save costing
+        <button className="primary" disabled={action.busy} onClick={() => action.run(save)}>
+          {excel.account ? 'Save costing in the ERP and Excel' : 'Save costing'}
         </button>
         <button onClick={() => setDraft(null)}>Cancel</button>
       </div>
+      {excel.file?.microsoft && !excel.account && (
+        <p className="muted">
+          This costing is also the Excel workbook in OneDrive.{' '}
+          <button className="link" onClick={() => void excel.signIn()}>
+            Sign in with Microsoft
+          </button>{' '}
+          so that saving here updates the workbook too. Otherwise the next save in Excel replaces
+          this edit.
+        </p>
+      )}
+      {excel.account && (
+        <p className="muted">
+          Saving also writes the changes into the Excel workbook (as {excel.account}); Excel
+          recalculates and the ERP follows its figures.
+        </p>
+      )}
       <ErrorText error={action.error} />
     </div>
   );
+}
+
+interface ExcelFile {
+  drive_id: string;
+  item_id: string;
+  microsoft: MicrosoftApp | null;
+}
+
+/** The OneDrive workbook behind a document, and whether the person is signed in to edit it. */
+function useExcelLink(path: string, active: boolean) {
+  const [file, setFile] = useState<ExcelFile | null>(null);
+  const [account, setAccount] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active || !isSheet(path)) return;
+    let live = true;
+    api<ExcelFile>(`/onedrive/item?path=${encodeURIComponent(path)}`)
+      .then(async (f) => {
+        if (!live) return;
+        setFile(f);
+        if (f.microsoft) {
+          const a = await signedInAccount(f.microsoft);
+          if (live) setAccount(a?.username ?? null);
+        }
+      })
+      .catch(() => undefined); // Not in OneDrive: the ERP edit stands alone.
+    return () => {
+      live = false;
+    };
+  }, [path, active]);
+  return {
+    file,
+    account,
+    signIn: async () => {
+      if (!file?.microsoft) return;
+      try {
+        setAccount((await signIn(file.microsoft)).username);
+      } catch (e) {
+        toast((e as Error).message, 'bad');
+      }
+    },
+  };
 }
 
 /** Mark a legacy document cancelled, or remove a wrong or duplicate one from the lists. */
@@ -1069,7 +1172,8 @@ export function ProjectFiles({ id, url }: { id?: string; url?: string }) {
       {sheet && (
         <p>
           <strong>Master sheet:</strong> {sheet.name}{' '}
-          {sheet.web_url && <OpenInExcel webUrl={sheet.web_url} />} <OpenFile path={open(sheet)} />{' '}
+          {sheet.web_url && <OpenInExcel webUrl={sheet.web_url} path={sheet.path} />}{' '}
+          <OpenFile path={open(sheet)} />{' '}
           <span className="muted">updated {date(sheet.modified)}</span>
         </p>
       )}
@@ -1109,10 +1213,8 @@ export function ProjectFiles({ id, url }: { id?: string; url?: string }) {
               <td>{date(f.modified)}</td>
               <td className="num">{size(f.size)}</td>
               <td>
-                {f.web_url && isWorkbook(f.path) ? (
-                  <a href={f.web_url} target="_blank" rel="noopener noreferrer">
-                    Excel
-                  </a>
+                {isSheet(f.path) ? (
+                  <a href={sheetHref(f.path)}>Open sheet</a>
                 ) : (
                   <OpenFile path={open(f)} />
                 )}

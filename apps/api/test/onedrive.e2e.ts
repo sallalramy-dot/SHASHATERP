@@ -247,6 +247,37 @@ describe('OneDrive live sync (e2e)', () => {
     expect(file.headers['content-type']).toContain('spreadsheetml');
   });
 
+  it('gives the in-ERP spreadsheet the workbook it edits in Excel', async () => {
+    const admin = await as(t, ADMIN);
+    const res = await admin.get(`/onedrive/item?path=${encodeURIComponent(FILE)}`).expect(200);
+    expect(res.body).toMatchObject({
+      path: FILE,
+      name: 'QT-901 Quote.xlsx',
+      drive_id: 'D1',
+      item_id: 'F1',
+      microsoft: { tenant_id: 'tenant', client_id: 'client' },
+    });
+    expect(res.body.web_url).toContain('sharepoint.com');
+    await admin.get('/onedrive/item?path=Inquires/missing.xlsx').expect(404);
+  });
+
+  it('tells the costing screen where each line sits, to write an ERP edit back into Excel', async () => {
+    const admin = await as(t, ADMIN);
+    const res = await admin
+      .get(`/onedrive/costing-layout?path=${encodeURIComponent(FILE)}`)
+      .expect(200);
+    expect(res.body.tabs).toEqual([
+      {
+        tab: 'Option A',
+        header_row: 1,
+        columns: expect.objectContaining({ model: 0, quantity: 2, unit_cost: 3, margin: 4 }),
+        lines: [{ row: 2, model: 'P10', description: 'LED panel', formulas: ['total_aed'] }],
+        end_row: 4,
+        usd_rate_cell: { row: 7, col: 0 },
+      },
+    ]);
+  });
+
   it('follows a renamed inquiry folder and forgets a deleted file', async () => {
     const admin = await as(t, ADMIN);
     pendingDelta = [

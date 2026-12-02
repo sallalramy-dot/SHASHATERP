@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "db:migrate": "tsx src/database/migrate.cli.ts",
     "db:seed": "tsx src/database/seed.cli.ts",
+    "db:reset-e2e": "tsx src/database/reset-e2e.cli.ts",
     "test": "jest --runInBand"
   },
   "dependencies": {

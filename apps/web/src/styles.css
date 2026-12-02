@@ -3117,6 +3117,22 @@ tr.clickable {
   cursor: pointer;
 }
 
+/* Document buttons inside a table row (delivery notes). */
+.buttons.inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+ul.plain {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+ul.plain li {
+  padding: 2px 0;
+}
+
 /* ==========================================================================
    UI pass 2 (Nov 2026): layout fixes, brief, summaries, board.
    ========================================================================== */
@@ -3548,4 +3564,25 @@ a.back:hover {
 
 .opp-value > span:first-child {
   white-space: nowrap;
+}
+
+/* The ERP's own spreadsheet (a OneDrive workbook) */
+.sheet-page .toolbar h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheet-frame {
+  position: relative;
+  height: calc(100vh - 190px);
+  min-height: 420px;
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+/* Sheets are added and renamed in Excel itself, so no "add sheet" button here. */
+.sheet-frame .fortune-sheettab-button {
+  display: none;
 }

@@ -79,9 +79,17 @@ const schema = z
     /**
      * console: print emails to the log. smtp: send through an SMTP server
      * (locally Mailpit from docker-compose, which shows every email at
-     * http://localhost:8025 without delivering it). none: drop (tests).
+     * http://localhost:8025 without delivering it). graph: send through
+     * Microsoft 365 (Graph sendMail) from GRAPH_SENDER_MAILBOX. none: drop
+     * (tests).
      */
-    EMAIL_DRIVER: z.enum(['console', 'smtp', 'none']).default('console'),
+    EMAIL_DRIVER: z.enum(['console', 'smtp', 'graph', 'none']).default('console'),
+    /** Shared mailbox the ERP sends customer and supplier emails from. */
+    GRAPH_SENDER_MAILBOX: z.string().email().optional(),
+    /** App registration with Mail.Send. Falls back to the ONEDRIVE_* settings. */
+    GRAPH_TENANT_ID: z.string().optional(),
+    GRAPH_CLIENT_ID: z.string().optional(),
+    GRAPH_CLIENT_SECRET: z.string().optional(),
     SMTP_HOST: z.string().default('localhost'),
     SMTP_PORT: z.coerce.number().int().positive().default(1025),
     SMTP_SECURE: z

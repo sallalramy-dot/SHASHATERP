@@ -50,22 +50,44 @@ export function useOneDriveChanges(onEvent: (e: OneDriveEvent) => void) {
   }, []);
 }
 
+/** The ERP's own spreadsheet page for a OneDrive workbook. */
+/** Workbooks the ERP's spreadsheet opens and Excel can edit through Microsoft Graph (not old .xls). */
+export const isSheet = (path: string | null | undefined) => !!path && /\.xls[xm]$/i.test(path);
+
+export const sheetHref = (path: string) => `#/sheet?path=${encodeURIComponent(path)}`;
+
 /**
- * Opens a OneDrive file in Excel online (a new tab), with a second link for
- * the Excel desktop app. Edits saved there come back into the ERP by themselves.
+ * Opens a OneDrive workbook as a real spreadsheet inside the ERP (when its
+ * OneDrive path is known), with links to Excel online and the Excel desktop
+ * app. Edits made anywhere come back into the ERP by themselves.
  */
 export function OpenInExcel({
   webUrl,
-  label = 'Open in Excel',
+  path,
+  label = 'Open sheet',
 }: {
   webUrl: string;
+  path?: string | null;
   label?: string;
 }) {
   return (
     <span className="open-excel">
-      <a className="excel-button" href={webUrl} target="_blank" rel="noopener noreferrer">
-        {label}
-      </a>{' '}
+      {isSheet(path) ? (
+        <>
+          <a className="excel-button" href={sheetHref(path!)}>
+            {label}
+          </a>{' '}
+          <a className="link muted" href={webUrl} target="_blank" rel="noopener noreferrer">
+            Excel online
+          </a>{' '}
+        </>
+      ) : (
+        <>
+          <a className="excel-button" href={webUrl} target="_blank" rel="noopener noreferrer">
+            Open in Excel
+          </a>{' '}
+        </>
+      )}
       <a
         className="link muted"
         href={`ms-excel:ofe|u|${webUrl}`}
