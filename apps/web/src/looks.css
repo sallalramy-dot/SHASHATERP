@@ -1,0 +1,657 @@
+/*
+ * Alternative looks, to compare styles before choosing one.
+ * Chosen in the account menu and kept per browser (html[data-look]).
+ *   d365  – Dynamics 365 / Fluent (default, fluent.css)
+ *   odoo  – Odoo-style: plum top bar with the area's menus, control panel,
+ *           form "sheet", underline inputs, Bootstrap-like tabs
+ *   fiori – SAP Fiori (Horizon) style: white shell bar, page tabs under it,
+ *           rounded cards, "Label:" fields, plain coloured statuses
+ * Only colours, shapes and the navigation pattern change; screens are the same.
+ */
+
+/* Both page menus are hidden unless a look shows them. */
+.appbar-menu,
+.spacebar {
+  display: none;
+}
+
+/* =====================================================================
+ * Odoo-style
+ * ===================================================================== */
+:root[data-look='odoo'] {
+  --font:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'IBM Plex Sans Arabic', 'Noto Sans', sans-serif;
+  --bg: #f9fafb;
+  --surface: #ffffff;
+  --surface-2: #f8f9fa;
+  --surface-3: #e9ecef;
+  --border: #dee2e6;
+  --border-strong: #ced4da;
+  --input-line: #ced4da;
+  --text: #374151;
+  --text-2: #4b5563;
+  --muted: #6b7280;
+  --primary: #017e84;
+  --primary-hover: #01656a;
+  --primary-soft: #e6f2f3;
+  --primary-soft-2: #cce5e6;
+  --btn-primary: #714b67;
+  --btn-primary-hover: #5f3f57;
+  --focus: #714b67;
+  --appbar: #714b67;
+  --appbar-hover: #5f3f57;
+  --appbar-pressed: #4e3448;
+  --radius: 4px;
+  --radius-sm: 3px;
+  --shadow: none;
+  --shadow-md: 0 2px 6px rgb(0 0 0 / 12%);
+  --row-pad: 7px;
+}
+:root[data-look='odoo'][data-theme='dark'] {
+  --bg: #1b1d26;
+  --surface: #262a36;
+  --surface-2: #2b2f3c;
+  --surface-3: #323745;
+  --border: #3c4150;
+  --border-strong: #4a5063;
+  --input-line: #5b6276;
+  --text: #e4e4e4;
+  --text-2: #c9cbd1;
+  --muted: #9aa0ad;
+  --primary: #3fb9bf;
+  --primary-soft: #133a3c;
+  --primary-soft-2: #1a4a4d;
+  --btn-primary: #8f6a85;
+  --btn-primary-hover: #a17b97;
+  --appbar: #3d2938;
+  --appbar-hover: #4e3448;
+}
+:root[data-look='odoo'] .sitemap,
+:root[data-look='odoo'] .appbar .searchbox span,
+:root[data-look='odoo'] .appbar .searchbox kbd,
+:root[data-look='odoo'] .appname .product {
+  display: none;
+}
+:root[data-look='odoo'] .appbar {
+  height: 46px;
+}
+:root[data-look='odoo'] .appbar-btn {
+  height: 46px;
+  min-height: 46px;
+  width: 42px;
+}
+:root[data-look='odoo'] .appbar .searchbox {
+  flex: 0 0 42px;
+  height: 46px;
+  justify-content: center;
+  background: transparent;
+  color: #fff;
+  border-radius: 0;
+}
+:root[data-look='odoo'] .appbar .searchbox:hover {
+  background: var(--appbar-hover);
+}
+:root[data-look='odoo'] .appname {
+  font-size: 15px;
+}
+:root[data-look='odoo'] .appname img {
+  display: none;
+}
+:root[data-look='odoo'] .appbar-area {
+  border: 0;
+  padding-inline: 4px 8px;
+  font-size: 15px;
+}
+:root[data-look='odoo'] .appbar-menu {
+  display: flex;
+  align-items: stretch;
+  height: 46px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+:root[data-look='odoo'] .appbar-menu a {
+  display: flex;
+  align-items: center;
+  padding: 0 11px;
+  color: rgb(255 255 255 / 90%);
+  font-size: 14px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+:root[data-look='odoo'] .appbar-menu a:hover,
+:root[data-look='odoo'] .appbar-menu a.active {
+  background: var(--appbar-hover);
+  color: #fff;
+}
+:root[data-look='odoo'] .appbar .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  background: #017e84;
+}
+:root[data-look='odoo'] main {
+  padding: 0 0 40px;
+}
+:root[data-look='odoo'] .page {
+  gap: 0;
+}
+/* Control panel: full-width white strip with breadcrumb title and buttons. */
+:root[data-look='odoo'] .toolbar:has(> h2),
+:root[data-look='odoo'] .dt-head,
+:root[data-look='odoo'] .home-head,
+:root[data-look='odoo'] main > h2:first-child,
+:root[data-look='odoo'] main > :first-child > h2:first-child {
+  margin: 0 0 16px;
+  padding: 10px 16px;
+  min-height: 56px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+:root[data-look='odoo'] .toolbar:has(> a.back) {
+  margin: 0;
+  padding: 8px 16px 0;
+  background: var(--surface);
+}
+:root[data-look='odoo'] .toolbar:has(> a.back) + .toolbar {
+  padding-top: 2px;
+}
+:root[data-look='odoo'] .toolbar.sticky {
+  top: 46px;
+  padding: 8px 16px;
+}
+:root[data-look='odoo'] .toolbar:has(> h2) h2,
+:root[data-look='odoo'] .dt-head h2,
+:root[data-look='odoo'] .home-head h1 {
+  font-size: 18px;
+  font-weight: 500;
+}
+:root[data-look='odoo'] .toolbar:has(> h2) > button:not(.primary),
+:root[data-look='odoo'] .toolbar:has(> h2) > span > button:not(.primary),
+:root[data-look='odoo'] .dt-head > button:not(.primary),
+:root[data-look='odoo'] .dt-head > span > button:not(.primary) {
+  background: var(--surface-3);
+  border-color: transparent;
+  font-weight: 500;
+}
+:root[data-look='odoo'] .toolbar:has(> h2) > button svg,
+:root[data-look='odoo'] .dt-head > button:not(.primary) svg,
+:root[data-look='odoo'] .dt-bar svg,
+:root[data-look='odoo'] .card-head button svg {
+  color: inherit;
+}
+:root[data-look='odoo'] main > :not(.page):not(.datatable):not(.toolbar):not(h2),
+:root[data-look='odoo'] .page > :not(.toolbar),
+:root[data-look='odoo'] .datatable > :not(.dt-head) {
+  margin-inline: 16px;
+}
+/* Form "sheet": one white sheet, sections divided by a rule. */
+:root[data-look='odoo'] .card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+  padding: 16px 24px 20px;
+  margin-bottom: 16px;
+}
+:root[data-look='odoo'] .card-head h3 {
+  font-size: 16px;
+  font-weight: 600;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  flex: 1 1 auto;
+}
+:root[data-look='odoo'] .grid > .field > span,
+:root[data-look='odoo'] .field > span {
+  color: var(--text);
+  font-weight: 600;
+}
+:root[data-look='odoo'] input:not([type='checkbox']):not([type='radio']),
+:root[data-look='odoo'] select,
+:root[data-look='odoo'] textarea {
+  border: 0;
+  border-bottom: 1px solid var(--input-line);
+  border-radius: 0;
+  background: transparent;
+  padding-inline: 2px;
+}
+:root[data-look='odoo'] :is(input, select, textarea):focus {
+  border-bottom-color: var(--primary);
+  box-shadow: 0 1px 0 var(--primary);
+}
+:root[data-look='odoo'] .dt-search,
+:root[data-look='odoo'] .appbar .searchbox {
+  border-radius: 0;
+}
+:root[data-look='odoo'] .dt-search {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+:root[data-look='odoo'] button {
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+}
+:root[data-look='odoo'] button.primary {
+  background: var(--btn-primary);
+}
+/* Notebook tabs (bordered, Bootstrap-like). */
+:root[data-look='odoo'] .tabs button,
+:root[data-look='odoo'] .tabs button.active {
+  margin-bottom: -1px;
+  border: 1px solid transparent;
+  border-radius: 4px 4px 0 0;
+  font-weight: 500;
+}
+:root[data-look='odoo'] .tabs button.active {
+  background: var(--surface);
+  border-color: var(--border) var(--border) var(--surface);
+  color: var(--text);
+}
+:root[data-look='odoo'] .tabs button::after,
+:root[data-look='odoo'] .segmented button::after,
+:root[data-look='odoo'] .view-chip::after {
+  display: none;
+}
+/* Search-panel filters as facets. */
+:root[data-look='odoo'] .views,
+:root[data-look='odoo'] .dt-bar,
+:root[data-look='odoo'] .chips {
+  box-shadow: none;
+  clip-path: none;
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+}
+:root[data-look='odoo'] .views {
+  gap: 4px;
+  padding-bottom: 4px;
+}
+:root[data-look='odoo'] .view-chip,
+:root[data-look='odoo'] .view-chip.on {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 3px;
+  font-size: 13px;
+}
+:root[data-look='odoo'] .view-chip.on {
+  background: var(--primary-soft-2);
+  color: var(--text);
+  font-weight: 500;
+}
+:root[data-look='odoo'] .dt-scroll,
+:root[data-look='odoo'] .datatable > .dt-head + .dt-scroll {
+  border: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  clip-path: none;
+}
+:root[data-look='odoo'] th,
+:root[data-look='odoo'] table.dt thead th {
+  background: var(--surface);
+  font-weight: 700;
+  font-size: 13px;
+  border-bottom: 2px solid var(--border);
+}
+:root[data-look='odoo'] table.dt tr.click td:first-child b,
+:root[data-look='odoo'] table.dt tr.click td.sel + td b {
+  color: var(--text);
+}
+:root[data-look='odoo'] .status {
+  border: 0;
+  border-radius: 999px;
+  padding: 1px 9px;
+  font-weight: 500;
+}
+:root[data-look='odoo'] .record-summary,
+:root[data-look='odoo'] .kpi,
+:root[data-look='odoo'] a.kpi,
+:root[data-look='odoo'] .brief {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: none;
+}
+
+/* =====================================================================
+ * SAP Fiori (Horizon) style
+ * ===================================================================== */
+:root[data-look='fiori'] {
+  --font: '72', '72full', 'Segoe UI', Arial, Helvetica, 'IBM Plex Sans Arabic', sans-serif;
+  --bg: #f5f6f7;
+  --surface: #ffffff;
+  --surface-2: #f7f9fa;
+  --surface-3: #eaecee;
+  --border: #e5e5e5;
+  --border-strong: #c3cbd3;
+  --input-line: #556b82;
+  --text: #1d2d3e;
+  --text-2: #32363a;
+  --muted: #556b82;
+  --faint: #8396a8;
+  --primary: #0064d9;
+  --primary-hover: #0057bd;
+  --primary-soft: #ebf8ff;
+  --primary-soft-2: #d1efff;
+  --btn-primary: #0070f2;
+  --btn-primary-hover: #0064d9;
+  --focus: #0032a5;
+  --ok: #256f3a;
+  --ok-text: #256f3a;
+  --warn: #e76500;
+  --warn-text: #c35500;
+  --bad: #aa0808;
+  --bad-text: #aa0808;
+  --info-text: #0064d9;
+  --appbar: #ffffff;
+  --appbar-hover: #eaecee;
+  --appbar-pressed: #dee2e5;
+  --appbar-text: #1d2d3e;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow: 0 0 2px rgb(34 53 72 / 10%), 0 2px 4px rgb(34 53 72 / 8%);
+  --shadow-md: 0 0 4px rgb(34 53 72 / 10%), 0 8px 16px rgb(34 53 72 / 12%);
+  --row-pad: 11px;
+}
+:root[data-look='fiori'][data-theme='dark'] {
+  --bg: #12171c;
+  --surface: #1d232a;
+  --surface-2: #222a31;
+  --surface-3: #2a333c;
+  --border: #34404b;
+  --border-strong: #4c5a67;
+  --input-line: #8396a8;
+  --text: #eaecee;
+  --text-2: #d7dce1;
+  --muted: #a9b4be;
+  --primary: #4db1ff;
+  --primary-soft: #0f2a44;
+  --primary-soft-2: #13385c;
+  --btn-primary: #0070f2;
+  --btn-primary-hover: #1a80f5;
+  --ok-text: #5dc122;
+  --warn-text: #ff8c00;
+  --bad-text: #ff5d5d;
+  --info-text: #4db1ff;
+  --appbar: #1d232a;
+  --appbar-hover: #2a333c;
+  --appbar-text: #eaecee;
+}
+:root[data-look='fiori'] .sitemap,
+:root[data-look='fiori'] .appbar-btn.waffle {
+  display: none;
+}
+:root[data-look='fiori'] .appbar {
+  height: 52px;
+  padding-inline: 12px;
+  gap: 6px;
+  box-shadow:
+    0 0 2px rgb(34 53 72 / 20%),
+    0 2px 4px rgb(34 53 72 / 10%);
+  z-index: 31;
+}
+:root[data-look='fiori'] .appname,
+:root[data-look='fiori'] .appname:hover {
+  color: var(--appbar-text);
+  font-size: 15px;
+}
+:root[data-look='fiori'] .appname img {
+  filter: brightness(0) saturate(100%) invert(14%) sepia(23%) saturate(1500%) hue-rotate(185deg);
+}
+:root[data-look='fiori'][data-theme='dark'] .appname img {
+  filter: none;
+}
+:root[data-look='fiori'] .appbar-area {
+  border-color: var(--border-strong);
+  font-weight: 400;
+}
+:root[data-look='fiori'] .appbar-btn {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  color: var(--appbar-text);
+}
+:root[data-look='fiori'] .appbar-btn:hover {
+  background: var(--appbar-hover);
+  color: var(--appbar-text);
+}
+:root[data-look='fiori'] .appbar .searchbox {
+  min-height: 36px;
+  border-radius: 18px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+}
+:root[data-look='fiori'] .appbar .searchbox:hover {
+  background: var(--surface-2);
+  border-color: var(--input-line);
+}
+:root[data-look='fiori'] .appbar .avatar {
+  background: #0070f2;
+}
+:root[data-look='fiori'] .account-card {
+  top: 50px;
+  border-radius: 12px;
+}
+/* Space bar: the area's pages as tabs under the shell bar. */
+:root[data-look='fiori'] .spacebar {
+  position: sticky;
+  top: 52px;
+  z-index: 29;
+  display: flex;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-look='fiori'] .spacebar a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--text);
+  font-size: 14px;
+  white-space: nowrap;
+  text-decoration: none;
+}
+:root[data-look='fiori'] .spacebar a:hover {
+  color: var(--primary);
+}
+:root[data-look='fiori'] .spacebar a.active {
+  color: var(--primary);
+  font-weight: 700;
+}
+:root[data-look='fiori'] .spacebar a.active::after {
+  content: '';
+  position: absolute;
+  inset-inline: 8px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--primary);
+}
+:root[data-look='fiori'] main {
+  padding: 16px 32px 48px;
+}
+/* Dynamic page header: title on the canvas, actions on the right. */
+:root[data-look='fiori'] .toolbar:has(> h2),
+:root[data-look='fiori'] .dt-head,
+:root[data-look='fiori'] .home-head,
+:root[data-look='fiori'] main > h2:first-child,
+:root[data-look='fiori'] main > :first-child > h2:first-child {
+  min-height: 56px;
+  margin-bottom: 16px;
+  padding: 8px 16px 8px 20px;
+  padding-inline: 20px 12px;
+  border-radius: var(--radius);
+}
+:root[data-look='fiori'] .toolbar.sticky {
+  top: 104px;
+}
+:root[data-look='fiori'] .bulkbar {
+  top: 104px;
+}
+:root[data-look='fiori'] .toolbar:has(> h2) h2,
+:root[data-look='fiori'] .dt-head h2,
+:root[data-look='fiori'] .home-head h1 {
+  font-size: 20px;
+  font-weight: 700;
+}
+:root[data-look='fiori'] button {
+  min-height: 36px;
+  border-radius: 8px;
+  border-color: #bcc3ca;
+  color: var(--primary);
+  font-weight: 600;
+}
+:root[data-look='fiori'] button.primary {
+  background: var(--btn-primary);
+  color: #fff;
+}
+:root[data-look='fiori'] .toolbar:has(> h2) > button:not(.primary),
+:root[data-look='fiori'] .toolbar:has(> h2) > span > button:not(.primary),
+:root[data-look='fiori'] .dt-head > button:not(.primary),
+:root[data-look='fiori'] .dt-head > span > button:not(.primary),
+:root[data-look='fiori'] .dt-bar > button,
+:root[data-look='fiori'] .card-head button:not(.primary) {
+  color: var(--primary);
+  font-weight: 600;
+}
+:root[data-look='fiori'] input:not([type='checkbox']):not([type='radio']),
+:root[data-look='fiori'] select,
+:root[data-look='fiori'] textarea {
+  min-height: 36px;
+  border: 1px solid var(--input-line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: none;
+}
+:root[data-look='fiori'] :is(input, select, textarea):hover {
+  border-color: var(--primary);
+  background: var(--surface-2);
+}
+:root[data-look='fiori'] :is(input, select, textarea):focus {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+:root[data-look='fiori'] .dt-search {
+  min-height: 36px;
+  border-radius: 18px;
+  border: 1px solid var(--input-line);
+}
+:root[data-look='fiori'] .dt-search input {
+  outline: 0 !important;
+}
+/* Forms: label above with a colon, Fiori style. */
+:root[data-look='fiori'] .grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 14px 24px;
+}
+:root[data-look='fiori'] .grid > .field {
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+}
+:root[data-look='fiori'] .grid > .field > :not(span):not(input):not(select):not(textarea) {
+  grid-column: auto;
+}
+:root[data-look='fiori'] .field > span {
+  color: var(--muted);
+  font-size: 14px;
+}
+:root[data-look='fiori'] .field > span::after {
+  content: ':';
+}
+:root[data-look='fiori'] .card {
+  padding: 16px 24px 24px;
+  margin-bottom: 16px;
+}
+:root[data-look='fiori'] .card-head h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+/* Icon tab bar for record tabs and views. */
+:root[data-look='fiori'] .tabs button,
+:root[data-look='fiori'] .tabs button.active,
+:root[data-look='fiori'] .view-chip,
+:root[data-look='fiori'] .view-chip.on,
+:root[data-look='fiori'] .segmented button {
+  color: var(--text);
+  font-weight: 400;
+}
+:root[data-look='fiori'] .tabs button.active,
+:root[data-look='fiori'] .view-chip.on,
+:root[data-look='fiori'] .segmented button[aria-pressed='true'] {
+  color: var(--primary);
+  font-weight: 700;
+}
+:root[data-look='fiori'] .views {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+:root[data-look='fiori'] .dt-scroll {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+:root[data-look='fiori'] th,
+:root[data-look='fiori'] table.dt thead th {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 14px;
+}
+:root[data-look='fiori'] .th-sort {
+  color: var(--muted);
+  font-weight: 400;
+  min-height: 44px;
+}
+:root[data-look='fiori'] table.dt tr.click td:first-child b,
+:root[data-look='fiori'] table.dt tr.click td.sel + td b {
+  color: var(--text);
+  font-weight: 700;
+}
+:root[data-look='fiori'] tr.click:hover td,
+:root[data-look='fiori'] table.dt tbody tr:hover td {
+  background: var(--surface-2);
+}
+/* Object status: coloured text, no chip. */
+:root[data-look='fiori'] .status {
+  padding: 0;
+  border: 0;
+  background: transparent !important;
+  font-size: 14px;
+  font-weight: 400;
+}
+:root[data-look='fiori'] .status::before {
+  display: none;
+}
+:root[data-look='fiori'] .record-summary dt {
+  font-size: 14px;
+}
+:root[data-look='fiori'] .record-summary dd.num {
+  font-size: 20px;
+}
+:root[data-look='fiori'] .kpi .kpi-value {
+  font-weight: 300;
+  font-size: 32px;
+}
+:root[data-look='fiori'] .kpi,
+:root[data-look='fiori'] a.kpi {
+  border-radius: 16px;
+}
+@media (max-width: 900px) {
+  :root[data-look='odoo'] .appbar-menu,
+  :root[data-look='odoo'] .appbar-area {
+    display: none;
+  }
+  :root[data-look='odoo'] .sitemap,
+  :root[data-look='fiori'] .sitemap {
+    display: flex;
+  }
+  :root[data-look='fiori'] .spacebar {
+    padding: 0 8px;
+  }
+  :root[data-look='fiori'] main {
+    padding: 12px 12px 40px;
+  }
+}

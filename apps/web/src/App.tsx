@@ -122,6 +122,8 @@ const ReceiptPage = lazyScreen(() => import('./Stores'), 'ReceiptPage');
 const StockPage = lazyScreen(() => import('./Stores'), 'StockPage');
 const WarehousesPage = lazyScreen(() => import('./Stores'), 'WarehousesPage');
 
+type Look = 'd365' | 'odoo' | 'fiori';
+
 interface Company {
   id: string;
   code: string;
@@ -187,6 +189,18 @@ export function App() {
   const [launcher, setLauncher] = useState(false);
   const [account, setAccount] = useState(false);
   const [areaMenu, setAreaMenu] = useState(false);
+  // Overall look, to compare styles: Dynamics 365 (default), Odoo-style or SAP Fiori-style.
+  const [look, setLookState] = useState<Look>(() => {
+    const v = localStorage.getItem('erp.look');
+    return v === 'odoo' || v === 'fiori' ? v : 'd365';
+  });
+  const setLook = (v: Look) => {
+    localStorage.setItem('erp.look', v);
+    setLookState(v);
+  };
+  useEffect(() => {
+    document.documentElement.dataset.look = look;
+  }, [look]);
   const [lastArea, setLastAreaState] = useState(() => localStorage.getItem('erp.area') ?? '');
   const setLastArea = (v: string) => {
     localStorage.setItem('erp.area', v);
@@ -827,6 +841,21 @@ export function App() {
       {!!badge && <span className="badge">{badge}</span>}
     </a>
   );
+  const pageMenu = (cls: string) =>
+    area && (
+      <nav className={cls} aria-label={t(area.label)}>
+        {area.items.map((i) => (
+          <a
+            key={i.path}
+            href={`#/${i.path}`}
+            className={section === i.path ? 'active' : ''}
+            aria-current={section === i.path ? 'page' : undefined}
+          >
+            {t(i.label)}
+          </a>
+        ))}
+      </nav>
+    );
   const signOut = () => {
     setDevToken(null);
     setMe(null);
@@ -862,6 +891,7 @@ export function App() {
         {current && current.zone !== 'work' && (
           <span className="appbar-area">{t(current.label)}</span>
         )}
+        {pageMenu('appbar-menu')}
         <span className="grow" />
         <button type="button" className="searchbox" onClick={() => setPalette(true)}>
           <Icon name="search" size={16} />
@@ -939,6 +969,14 @@ export function App() {
                     </select>
                   </label>
                 )}
+                <label className="field">
+                  <span>{t('Look')}</span>
+                  <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
+                    <option value="d365">{t('Dynamics 365 style')}</option>
+                    <option value="odoo">{t('Odoo style')}</option>
+                    <option value="fiori">{t('SAP Fiori style')}</option>
+                  </select>
+                </label>
                 <button type="button" className="link" onClick={signOut}>
                   <Icon name="logout" className="flip" size={16} /> {t('Sign out')}
                 </button>
@@ -947,6 +985,7 @@ export function App() {
           )}
         </div>
       </header>
+      {pageMenu('spacebar')}
       <div className="frame">
         <aside className="sitemap">
           <button

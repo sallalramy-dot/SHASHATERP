@@ -20,6 +20,8 @@
         var th = localStorage.getItem('erp.theme');
         if (!th) th = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
         document.documentElement.dataset.theme = th;
+        var lk = localStorage.getItem('erp.look');
+        document.documentElement.dataset.look = lk === 'odoo' || lk === 'fiori' ? lk : 'd365';
         if (localStorage.getItem('erp.lang') === 'ar') {
           document.documentElement.lang = 'ar';
           document.documentElement.dir = 'rtl';
