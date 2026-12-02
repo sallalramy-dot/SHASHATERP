@@ -14,7 +14,7 @@ import { APP_CONFIG, type AppConfig } from '../../config/config';
 import { DATABASE, Database } from '../../database/database';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
-import { readCostingWorkbook } from '../migration/costing-workbook';
+import { readCostingLayout, readCostingWorkbook } from '../migration/costing-workbook';
 import { DriveItem, GraphClient, GraphError } from './graph.client';
 
 const SELECT =
@@ -642,9 +642,11 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       excel_flags: flags,
       edited_by: null,
       edited_at: null,
-      edit_note: erpEdit
-        ? `Saved in Excel; replaces the ERP edit of revision ${doc!.revision}`
-        : 'Saved in Excel',
+      edit_note: !erpEdit
+        ? 'Saved in Excel'
+        : sameInputs(prevOptions, options)
+          ? `Saved in Excel, with the ERP edit of revision ${doc!.revision}`
+          : `Saved in Excel; replaces the ERP edit of revision ${doc!.revision}`,
     };
     const row = await this.db.transaction().execute(async (trx) => {
       await sql`SELECT pg_advisory_xact_lock(hashtext(${`legacy:${s.company_id}:costing_sheet:${number}`}))`.execute(
@@ -846,7 +848,45 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
     return new Map(rows.filter((r) => r.web_url).map((r) => [r.path, r.web_url!]));
   }
 
+  /**
+   * The OneDrive item behind a file of the folder, for editing it in the ERP's
+   * spreadsheet: the browser writes to it through Excel with the person's own
+   * Microsoft sign-in, so the app registration's ids go with it (not secret).
+   */
+  async item(companyId: string, path: string) {
+    const row = await this.db
+      .selectFrom('onedrive_items as i')
+      .innerJoin('onedrive_sources as s', 's.id', 'i.source_id')
+      .select(['i.item_id', 's.drive_id', 'i.web_url', 'i.ctag', 'i.modified_at', 'i.size'])
+      .where('s.company_id', '=', companyId)
+      .where('i.path', '=', path)
+      .where('i.is_folder', '=', false)
+      .executeTakeFirst();
+    if (!row)
+      throw new NotFoundException(`The file is not in the connected OneDrive folder: ${path}`);
+    return {
+      path,
+      name: path.split('/').pop()!,
+      drive_id: row.drive_id,
+      item_id: row.item_id,
+      web_url: row.web_url,
+      ctag: row.ctag,
+      modified_at: row.modified_at,
+      size: Number(row.size ?? 0),
+      microsoft: this.config.ONEDRIVE_CLIENT_ID
+        ? { tenant_id: this.config.ONEDRIVE_TENANT_ID!, client_id: this.config.ONEDRIVE_CLIENT_ID }
+        : null,
+    };
+  }
+
   /** One file's content from OneDrive. */
+  /** Where a costing workbook's lines sit now, so the ERP can write an edit into them. */
+  async costingLayout(companyId: string, path: string) {
+    const f = await this.item(companyId, path);
+    const buf = await this.client().download(f.drive_id, f.item_id);
+    return { path, ctag: f.ctag, tabs: await readCostingLayout(buf) };
+  }
+
   async open(companyId: string, path: string) {
     const row = await this.db
       .selectFrom('onedrive_items as i')
@@ -866,6 +906,23 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       name: path.split('/').pop()!,
     };
   }
+}
+
+/** Whether the workbook now holds the inputs of an ERP edit (it was written back into Excel). */
+function sameInputs(before: unknown[], after: unknown[]) {
+  const keys = ['model', 'quantity', 'unit_cost', 'supplier_discount', 'shipping_pct', 'margin'];
+  const pick = (opts: unknown[]) =>
+    JSON.stringify(
+      (opts as { tab?: string; lines?: Record<string, unknown>[] }[]).map((o) => [
+        o.tab,
+        (o.lines ?? []).map((l) =>
+          keys.map((k) =>
+            typeof l[k] === 'number' ? Math.round(Number(l[k]) * 1e4) : (l[k] ?? null),
+          ),
+        ),
+      ]),
+    );
+  return pick(before) === pick(after);
 }
 
 function toRow(it: DriveItem, parentId: string, path: string) {
