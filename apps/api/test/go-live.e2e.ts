@@ -43,6 +43,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       ['SHA-QT-25-962', '2025-02-02'],
       ['SHA-QT-26-970', '2026-11-01'],
       ['SHA-QT-24-900', '2024-03-01'],
+      ['SHA-QT-25-980', '2025-06-01'],
     ])
       await ins({ document_type: 'quotation', number, project_ref: number, document_date: date });
     await ins({
@@ -133,6 +134,21 @@ describe('go-live of pre-ERP records (e2e)', () => {
       })
       .expect(201);
 
+    // Quoted in 2025, no PO a year later: lost.
+    await admin
+      .post('/tenders')
+      .send({
+        title: 'Mall kiosk',
+        bids: [
+          {
+            customerId: beta,
+            legacyQuoteNumber: 'SHA-QT-25-980',
+            value: '9000.00',
+            bidDate: '2025-06-01',
+          },
+        ],
+      })
+      .expect(201);
     const body = { from: '2025-01-01', cutover: '2026-11-30' };
     const dry = (
       await admin
@@ -141,10 +157,11 @@ describe('go-live of pre-ERP records (e2e)', () => {
         .expect(201)
     ).body;
     expect(dry.totals).toMatchObject({
-      inquiries: 2,
+      inquiries: 3,
       won: 1,
       open: 1,
-      quotations: 3,
+      lost: 1,
+      quotations: 4,
       invoices: 2,
       receipts: 2,
       open_receivable: 55000,
@@ -183,6 +200,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
     expect(quotes.map((q) => [q.number, q.status])).toEqual([
       ['SHA-QT-25-961', 'accepted'],
       ['SHA-QT-25-962', 'declined'],
+      ['SHA-QT-25-980', 'declined'],
       ['SHA-QT-26-970', 'sent'],
     ]);
     const so = await t.db

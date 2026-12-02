@@ -365,6 +365,7 @@ export class GoLiveService {
       }
       row.customer = winnerCustomer ? (customers.get(winnerCustomer) ?? null) : null;
 
+      const outcomes: Outcome[] = [];
       let winQuote: {
         id: string;
         number: string;
@@ -557,6 +558,7 @@ export class GoLiveService {
           if (lq) await promote('legacy_document', lq.id, 'quotation', q.id);
         }
         row.quotations.push(number);
+        outcomes.push(outcome);
         if (isWinner)
           winQuote = {
             id: quoteId,
@@ -568,6 +570,9 @@ export class GoLiveService {
             net: options.find((o) => o.bid?.id === t.winner_bid_id)?.net ?? top,
           };
       }
+
+      // An inquiry nobody won is lost once each of its quotes is (no PO within a year).
+      if (!won && outcomes.length && outcomes.every((o) => o === 'lost')) row.outcome = 'lost';
 
       if (won && winQuote) {
         const net = m2(
@@ -809,7 +814,14 @@ export class GoLiveService {
           }
           bankId ??= await this.bankAccount(trx, ctx);
           const named = r.invoice_numbers.map((n) => inv.get(invoiceKey(n))).filter((x) => !!x);
-          const customer = named[0]?.customer ?? winQuote.customer;
+          // Paid by whoever the project's invoices are addressed to (the bid's
+          // customer record can be a duplicate of the invoice's).
+          const byDate = [...inv.values()].sort((a, b) => a.date.localeCompare(b.date));
+          const customer =
+            named[0]?.customer ??
+            byDate.find((x) => x.total.gt(x.paid))?.customer ??
+            byDate[0]?.customer ??
+            winQuote.customer;
           const others = [...inv.values()]
             .filter((x) => x.customer === customer && !named.includes(x))
             .sort((a, b) => a.date.localeCompare(b.date));
