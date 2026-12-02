@@ -2678,6 +2678,23 @@ export interface TendersTable {
   updated_at: Timestamp;
 }
 
+export interface LegacyReceiptsTable {
+  id: Generated<string>;
+  company_id: string;
+  invoice_numbers: Generated<string[]>;
+  po_number: string | null;
+  project_ref: string | null;
+  amount: string;
+  currency: Generated<string>;
+  received_on: DateNullable;
+  as_of: DateNullable;
+  source_path: string | null;
+  note: string | null;
+  voided: Generated<boolean>;
+  created_by: string | null;
+  created_at: Timestamp;
+}
+
 export interface OnedriveSourcesTable {
   id: Generated<string>;
   company_id: string;
@@ -2709,6 +2726,24 @@ export interface OnedriveItemsTable {
   ctag: string | null;
   web_url: string | null;
   synced_ctag: string | null;
+}
+
+export interface MigrationPromotionsTable {
+  id: Generated<string>;
+  company_id: string;
+  source_type: 'tender' | 'tender_bid' | 'legacy_document' | 'legacy_receipt' | 'cutover';
+  source_id: string;
+  target_type:
+    | 'opportunity'
+    | 'quotation'
+    | 'sales_order'
+    | 'project'
+    | 'customer_invoice'
+    | 'payment'
+    | 'journal';
+  target_id: string;
+  created_by: string | null;
+  created_at: Timestamp;
 }
 
 export interface TenderBidsTable {
@@ -2875,6 +2910,8 @@ export interface DB {
   outbound_emails: OutboundEmailsTable;
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
+  legacy_receipts: LegacyReceiptsTable;
+  migration_promotions: MigrationPromotionsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;

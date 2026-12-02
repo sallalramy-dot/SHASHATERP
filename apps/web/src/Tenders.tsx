@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
-import { OpenFile } from './Legacy';
+import { OpenFile, ProjectFiles } from './Legacy';
 import { date, ErrorText, go, Link, money, Status, useAction, useApi } from './ui';
 
 interface TenderRow {
@@ -22,6 +22,89 @@ interface TenderRow {
   value: number;
   currency: string;
   weighted: number;
+  stage: Stage;
+  ordered: number;
+  invoiced: number;
+  received: number;
+  outstanding: number;
+  to_invoice: number;
+  payment_recorded: boolean;
+}
+
+type Stage =
+  'quoted' | 'ordered' | 'partly_invoiced' | 'invoiced' | 'part_paid' | 'paid' | 'cancelled';
+
+const STAGE_LABEL: Record<Stage, string> = {
+  quoted: 'Quoted',
+  ordered: 'Ordered, not invoiced',
+  partly_invoiced: 'Partly invoiced',
+  invoiced: 'Invoiced, not paid',
+  part_paid: 'Part paid',
+  paid: 'Paid',
+  cancelled: 'Order cancelled',
+};
+
+interface O2cDoc {
+  id: string;
+  type: 'customer_po' | 'customer_invoice';
+  number: string;
+  date: string | null;
+  quote: string | null;
+  party: string | null;
+  net: number | null;
+  total: number | null;
+  amount_unread: boolean;
+  currency: string;
+  cancelled: boolean;
+  po_reference: string | null;
+  source_path: string;
+  received?: number;
+}
+
+interface O2c {
+  quote_numbers: string[];
+  orders: O2cDoc[];
+  invoices: O2cDoc[];
+  receipts: {
+    id: string;
+    invoice_numbers: string[];
+    po_number: string | null;
+    amount: number;
+    currency: string;
+    received_on: string | null;
+    as_of: string | null;
+    source_path: string | null;
+    note: string | null;
+  }[];
+  ordered: number;
+  invoiced_net: number;
+  invoiced: number;
+  received: number;
+  outstanding: number;
+  to_invoice: number;
+  payment_recorded: boolean;
+  ordered_quotes: string[];
+  stage: Stage;
+}
+
+interface Coverage {
+  inquiries: number;
+  stages: Record<Stage, number>;
+  with_order: number;
+  with_invoice: number;
+  invoiced_without_payment_record: number;
+  ordered: number;
+  invoiced: number;
+  received: number;
+  outstanding: number;
+  to_invoice: number;
+  receipts_unmatched?: {
+    id: string;
+    invoice_numbers: string[];
+    po_number: string | null;
+    amount: number;
+    note: string | null;
+  }[];
 }
 
 interface Bid {
@@ -54,6 +137,7 @@ interface Tender extends Omit<TenderRow, 'bids' | 'integrators' | 'winner' | 'fi
   master_sheet_path: string | null;
   winner_bid_id: string | null;
   bids: Bid[];
+  order_to_cash: O2c;
 }
 
 interface IntegratorRow {
@@ -84,8 +168,10 @@ export function Tenders() {
   const [status, setStatus] = useState<string>('open');
   const [review, setReview] = useState(false);
   const [search, setSearch] = useState('');
+  const [stage, setStage] = useState<Stage | ''>('');
   const qs = new URLSearchParams();
   if (status) qs.set('status', status);
+  if (stage) qs.set('stage', stage);
   if (review) qs.set('needsReview', 'true');
   if (search.trim()) qs.set('search', search.trim());
   const { data, error } = useApi<TenderRow[]>(`/tenders?${qs.toString()}`);
@@ -118,6 +204,7 @@ export function Tenders() {
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
+      <CoverageStrip stage={stage} onStage={setStage} />
       <ErrorText error={error} />
       {data && (
         <p className="muted">
@@ -142,6 +229,7 @@ export function Tenders() {
             <th>Status</th>
             <th className="num">Value</th>
             <th className="num">Weighted</th>
+            <th>Order to cash</th>
           </tr>
         </thead>
         <tbody>
@@ -171,11 +259,329 @@ export function Tenders() {
               </td>
               <td className="num">{money(r.value, r.currency)}</td>
               <td className="num">{money(r.weighted, r.currency)}</td>
+              <td>
+                {r.stage === 'quoted' ? (
+                  <span className="muted">No order on file</span>
+                ) : (
+                  <>
+                    <Status value={STAGE_LABEL[r.stage]} />
+                    {r.ordered > 0 && <div className="muted">PO {money(r.ordered, 'AED')}</div>}
+                    {r.invoiced > 0 && (
+                      <div className="muted">
+                        Invoiced {money(r.invoiced, 'AED')}
+                        {r.payment_recorded
+                          ? ` · received ${money(r.received, 'AED')}`
+                          : ' · no payment record'}
+                      </div>
+                    )}
+                    {r.invoiced > 0 && r.outstanding > 1 && (
+                      <div>Outstanding {money(r.outstanding, 'AED')}</div>
+                    )}
+                    {r.to_invoice > 1 && (
+                      <div className="muted">To invoice {money(r.to_invoice, 'AED')}</div>
+                    )}
+                  </>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
       <IntegratorReport />
+    </section>
+  );
+}
+
+/** How far the inquiries are matched to orders, invoices and payments; click a stage to filter. */
+function CoverageStrip({
+  stage,
+  onStage,
+}: {
+  stage: Stage | '';
+  onStage: (s: Stage | '') => void;
+}) {
+  const { data, reload } = useApi<Coverage>('/tenders/coverage');
+  const action = useAction();
+  const [refs, setRefs] = useState<Record<string, string>>({});
+  if (!data) return null;
+  const file = (id: string) =>
+    action.run(async () => {
+      await api(`/tenders/receipts/${id}/link`, {
+        method: 'POST',
+        body: JSON.stringify({ projectRef: refs[id]!.trim() }),
+      });
+      await reload();
+    });
+  const unmatched = data.receipts_unmatched ?? [];
+  return (
+    <div className="card wide">
+      <div className="card-head">
+        <h3 className="grow">Order to cash</h3>
+        <span className="muted">
+          {data.inquiries} inquiries · {data.with_order} with a PO · {data.with_invoice} invoiced
+        </span>
+      </div>
+      <div className="toolbar">
+        <button className={stage === '' ? 'primary' : ''} onClick={() => onStage('')}>
+          All stages
+        </button>
+        {(Object.keys(STAGE_LABEL) as Stage[]).map((k) => (
+          <button key={k} className={stage === k ? 'primary' : ''} onClick={() => onStage(k)}>
+            {STAGE_LABEL[k]} · {data.stages[k] ?? 0}
+          </button>
+        ))}
+      </div>
+      <p className="muted">
+        Ordered {money(data.ordered, 'AED')} · invoiced {money(data.invoiced, 'AED')} incl. VAT ·
+        received {money(data.received, 'AED')} · outstanding {money(data.outstanding, 'AED')} ·
+        still to invoice {money(data.to_invoice, 'AED')} net.
+        {data.invoiced_without_payment_record > 0 &&
+          ` ${data.invoiced_without_payment_record} invoiced inquiries have no payment record yet: record what was received on the inquiry.`}
+      </p>
+      {unmatched.length > 0 && (
+        <details>
+          <summary>
+            {unmatched.length} payments are not linked to an inquiry (
+            {money(
+              unmatched.reduce((n, r) => n + r.amount, 0),
+              'AED',
+            )}
+            ): file each under its quotation
+          </summary>
+          <ErrorText error={action.error} />
+          <table>
+            <thead>
+              <tr>
+                <th>PO / invoices</th>
+                <th>Received</th>
+                <th>Note</th>
+                <th>Quotation</th>
+              </tr>
+            </thead>
+            <tbody>
+              {unmatched.map((r) => (
+                <tr key={r.id}>
+                  <td>{[r.po_number, ...r.invoice_numbers].filter(Boolean).join(' · ')}</td>
+                  <td>{money(r.amount, 'AED')}</td>
+                  <td className="muted">{r.note}</td>
+                  <td>
+                    <input
+                      placeholder="SHA-QT-25-552"
+                      value={refs[r.id] ?? ''}
+                      onChange={(e) => setRefs({ ...refs, [r.id]: e.target.value })}
+                    />{' '}
+                    <button
+                      disabled={
+                        action.busy || !/^SHA-QT-\d\d-\d{3,4}$/i.test(refs[r.id]?.trim() ?? '')
+                      }
+                      onClick={() => void file(r.id)}
+                    >
+                      File
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** The customer POs, invoices and payments of one inquiry. */
+function OrderToCash({
+  o,
+  canEdit,
+  onChanged,
+}: {
+  o: O2c;
+  canEdit: boolean;
+  onChanged: () => void;
+}) {
+  const action = useAction();
+  const [f, setF] = useState({ invoice: '', amount: '', date: '', note: '' });
+  const record = () =>
+    action.run(async () => {
+      await api('/tenders/receipts', {
+        method: 'POST',
+        body: JSON.stringify({
+          invoiceNumbers: f.invoice ? [f.invoice] : [],
+          poNumber: f.invoice ? null : (o.orders[0]?.number ?? null),
+          projectRef: f.invoice || o.orders[0] ? null : (o.quote_numbers[0] ?? null),
+          amount: Number(f.amount).toFixed(2),
+          receivedOn: f.date || null,
+          note: f.note || null,
+        }),
+      });
+      setF({ invoice: '', amount: '', date: '', note: '' });
+      onChanged();
+    });
+  const voidIt = (id: string) => {
+    const reason = window.prompt('Why remove this payment?');
+    if (reason)
+      void action.run(async () => {
+        await api(`/tenders/receipts/${id}/void`, {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        });
+        onChanged();
+      });
+  };
+  const doc = (d: O2cDoc) => (
+    <tr key={d.id} className={d.cancelled ? 'muted' : ''}>
+      <td>
+        <Link to={`/legacy/${d.id}`}>{d.number}</Link>
+        {d.cancelled && <span className="tag">Cancelled</span>}
+        {d.amount_unread && (
+          <span
+            className="tag"
+            title="The amounts read from the scan don't add up: open the document"
+          >
+            Amount unread
+          </span>
+        )}
+        <div className="muted">
+          {date(d.date)}
+          {d.quote && ` · on ${d.quote}`}
+          {d.po_reference && ` · PO ${d.po_reference}`}
+        </div>
+      </td>
+      <td className="num">{money(d.net, d.currency)}</td>
+      <td className="num">{money(d.total, d.currency)}</td>
+      {d.type === 'customer_invoice' && (
+        <td className="num">{o.payment_recorded ? money(d.received ?? 0, d.currency) : '–'}</td>
+      )}
+    </tr>
+  );
+  return (
+    <section className="card wide">
+      <div className="card-head">
+        <h3 className="grow">Order to cash</h3>
+        <Status value={STAGE_LABEL[o.stage]} />
+      </div>
+      <p className="muted">
+        Quote numbers: {o.quote_numbers.join(', ') || '–'}
+        {o.ordered_quotes.length > 0 && ` · ordered on ${o.ordered_quotes.join(', ')}`}
+      </p>
+      <dl className="facts">
+        <dt>Ordered (net)</dt>
+        <dd>{money(o.ordered, 'AED')}</dd>
+        <dt>Invoiced</dt>
+        <dd>
+          {money(o.invoiced, 'AED')} <span className="muted">incl. VAT</span>
+        </dd>
+        <dt>Received</dt>
+        <dd>
+          {o.payment_recorded ? money(o.received, 'AED') : <span className="muted">No record</span>}
+        </dd>
+        <dt>Outstanding</dt>
+        <dd>{o.invoiced > 0 ? money(o.outstanding, 'AED') : '–'}</dd>
+        <dt>Still to invoice</dt>
+        <dd>{o.to_invoice > 1 ? money(o.to_invoice, 'AED') : '–'}</dd>
+      </dl>
+      {o.orders.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Customer PO</th>
+              <th className="num">Net</th>
+              <th className="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>{o.orders.map(doc)}</tbody>
+        </table>
+      )}
+      {o.invoices.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Invoice</th>
+              <th className="num">Net</th>
+              <th className="num">Total</th>
+              <th className="num">Received</th>
+            </tr>
+          </thead>
+          <tbody>{o.invoices.map(doc)}</tbody>
+        </table>
+      )}
+      {!o.orders.length && !o.invoices.length && (
+        <p className="muted">
+          No customer PO or invoice is filed under this inquiry&apos;s quotes.
+        </p>
+      )}
+      {o.receipts.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Payment received</th>
+              <th>For</th>
+              <th className="num">Amount</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {o.receipts.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  {r.received_on ? date(r.received_on) : r.as_of ? `by ${date(r.as_of)}` : '–'}
+                  <div className="muted">
+                    {r.source_path
+                      ? `From ${r.source_path.split('/').pop()}`
+                      : 'Entered in the ERP'}
+                    {r.note && ` · ${r.note}`}
+                  </div>
+                </td>
+                <td>{[...r.invoice_numbers, r.po_number].filter(Boolean).join(', ')}</td>
+                <td className="num">{money(r.amount, r.currency)}</td>
+                <td>
+                  {canEdit && (
+                    <button className="link" onClick={() => voidIt(r.id)}>
+                      ✕
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {canEdit && (o.invoices.length > 0 || o.orders.length > 0) && (
+        <div className="toolbar">
+          <select value={f.invoice} onChange={(e) => setF({ ...f, invoice: e.target.value })}>
+            <option value="">{o.orders.length ? 'Against the PO' : 'Against the inquiry'}</option>
+            {o.invoices
+              .filter((d) => !d.cancelled)
+              .map((d) => (
+                <option key={d.id} value={d.number}>
+                  {d.number}
+                </option>
+              ))}
+          </select>
+          <input
+            className="num"
+            style={{ width: 130 }}
+            placeholder="Amount received"
+            value={f.amount}
+            onChange={(e) => setF({ ...f, amount: e.target.value })}
+          />
+          <input
+            type="date"
+            value={f.date}
+            onChange={(e) => setF({ ...f, date: e.target.value })}
+          />
+          <input
+            className="grow"
+            placeholder="Note (cheque, transfer…)"
+            value={f.note}
+            onChange={(e) => setF({ ...f, note: e.target.value })}
+          />
+          <button disabled={!(Number(f.amount) > 0) || action.busy} onClick={() => void record()}>
+            Record payment
+          </button>
+        </div>
+      )}
+      <ErrorText error={action.error} />
     </section>
   );
 }
@@ -505,6 +911,15 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
         ))}
       </div>
       {canEdit && t.status === 'open' && <AddBid onAdd={(b) => call('/bids', b)} />}
+      <OrderToCash o={t.order_to_cash} canEdit={canEdit} onChanged={() => setRev((r) => r + 1)} />
+      {t.order_to_cash.quote_numbers[0] && (
+        <section className="card wide">
+          <h3>Project files</h3>
+          <ProjectFiles
+            url={`/migration/inquiry-files?number=${encodeURIComponent(t.order_to_cash.quote_numbers[0])}`}
+          />
+        </section>
+      )}
       {canEdit && (
         <div className="toolbar">
           {t.status === 'open' ? (

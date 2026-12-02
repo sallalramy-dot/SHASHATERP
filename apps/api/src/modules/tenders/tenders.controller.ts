@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { Ctx, RequestContext } from '../../common/auth-context';
 import { zbody } from '../../common/zod-validation.pipe';
 import { TendersService } from './tenders.service';
+import { GoLiveService } from './go-live.service';
 
 const text = (max = 300) => z.string().trim().max(max).nullable().optional();
 const bid = z.object({
@@ -60,6 +61,24 @@ const listQuery = z.object({
     .transform((v) => v === 'true')
     .optional(),
   search: z.string().max(200).optional(),
+  stage: z
+    .enum(['quoted', 'ordered', 'partly_invoiced', 'invoiced', 'part_paid', 'paid', 'cancelled'])
+    .optional(),
+});
+const receipt = z.object({
+  invoiceNumbers: z.array(z.string().trim().min(3).max(40)).max(30).optional(),
+  poNumber: text(100),
+  projectRef: text(60),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,2})?$/),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+  receivedOn: z.string().date().nullable().optional(),
+  asOf: z.string().date().nullable().optional(),
+  sourcePath: text(1000),
+  note: text(2000),
+  replacePo: z.boolean().optional(),
 });
 const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
 const close = z.object({
@@ -70,11 +89,75 @@ const close = z.object({
 /** Tenders and their integrator bids. Readable with the pipeline or quotations. */
 @Controller()
 export class TendersController {
-  constructor(private readonly tenders: TendersService) {}
+  constructor(
+    private readonly tenders: TendersService,
+    private readonly goLive: GoLiveService,
+  ) {}
+
+  /**
+   * Make the pre-ERP inquiries from `from` on live ERP documents, with open
+   * receivables as opening balances at `cutover`. dryRun reports without
+   * changing anything.
+   */
+  @Post('tenders/go-live')
+  runGoLive(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          from: z.string().date(),
+          cutover: z.string().date().nullable().optional(),
+          dryRun: z.boolean(),
+        }),
+      ),
+    )
+    b: { from: string; cutover?: string | null; dryRun: boolean },
+  ) {
+    return this.goLive.run(ctx, b);
+  }
 
   @Get('tenders')
   list(@Ctx() ctx: RequestContext, @Query(zbody(listQuery)) q: z.infer<typeof listQuery>) {
     return this.tenders.list(ctx, q);
+  }
+
+  @Get('tenders/coverage')
+  coverage(@Ctx() ctx: RequestContext) {
+    return this.tenders.coverage(ctx);
+  }
+
+  @Post('tenders/receipts')
+  addReceipt(@Ctx() ctx: RequestContext, @Body(zbody(receipt)) b: z.infer<typeof receipt>) {
+    return this.tenders.addReceipt(ctx, b);
+  }
+
+  @Post('tenders/receipts/:id/void')
+  voidReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ reason: z.string().trim().min(1).max(500) }))) b: { reason: string },
+  ) {
+    return this.tenders.voidReceipt(ctx, id, b.reason);
+  }
+
+  @Post('tenders/receipts/:id/link')
+  linkReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          projectRef: z
+            .string()
+            .trim()
+            .regex(/^SHA-QT-\d\d-\d{3,4}$/i),
+          note: z.string().trim().max(500).nullable().optional(),
+        }),
+      ),
+    )
+    b: { projectRef: string; note?: string | null },
+  ) {
+    return this.tenders.linkReceipt(ctx, id, b.projectRef, b.note);
   }
 
   @Get('tenders/integrators')

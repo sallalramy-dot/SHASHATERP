@@ -13,6 +13,7 @@ import { DATABASE, Database } from '../../database/database';
 import type { DB } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
 
 export interface BidInput {
   customerId?: string | null;
@@ -106,7 +107,7 @@ export class TendersService {
 
   async list(
     ctx: RequestContext,
-    f: { status?: string; needsReview?: boolean; search?: string } = {},
+    f: { status?: string; needsReview?: boolean; search?: string; stage?: string } = {},
   ) {
     this.assert(ctx, READ);
     let q = this.db
@@ -178,6 +179,8 @@ export class TendersService {
         'kind',
         'customer_id',
         'integrator_name',
+        'quote_number',
+        'legacy_quote_number',
       ])
       .where(
         'tender_id',
@@ -185,11 +188,24 @@ export class TendersService {
         rows.map((r) => r.id),
       )
       .execute();
-    return rows.map((r) => {
+    const o2c = await this.o2cFor(
+      ctx,
+      rows.map((r) => ({ id: r.id, project_ref: r.project_ref })),
+      bids,
+    );
+    const out = rows.map((r) => {
       const mine = bids.filter((b) => b.tender_id === r.id);
       const v = inquiryValue(mine);
+      const c = o2c.get(r.id);
       return {
         ...r,
+        stage: c?.stage ?? 'quoted',
+        ordered: c?.ordered ?? 0,
+        invoiced: c?.invoiced ?? 0,
+        received: c?.received ?? 0,
+        outstanding: c?.outstanding ?? 0,
+        to_invoice: c?.to_invoice ?? 0,
+        payment_recorded: c?.payment_recorded ?? false,
         integrator_count: new Set(mine.filter((b) => b.kind !== 'budgetary').map(integratorKey))
           .size,
         budgetary: mine.filter((b) => b.kind === 'budgetary').length,
@@ -199,6 +215,7 @@ export class TendersService {
           r.status === 'won' ? v.value : r.status === 'open' ? (v.value * r.probability) / 100 : 0,
       };
     });
+    return f.stage ? out.filter((r) => r.stage === f.stage) : out;
   }
 
   /** The tender with its bids side by side, and what is on file for each. */
@@ -213,9 +230,17 @@ export class TendersService {
     if (!t) throw new NotFoundException('Tender not found');
     const bids = await this.bids(this.db, t.id);
     const v = inquiryValue(bids);
+    const o2c = (
+      await this.o2cFor(
+        ctx,
+        [t],
+        bids.map((b) => ({ ...b, tender_id: t.id })),
+      )
+    ).get(t.id)!;
     return {
       ...t,
       bids,
+      order_to_cash: o2c,
       value: v.value,
       currency: v.currency,
       integrator_count: new Set(bids.filter((b) => b.kind !== 'budgetary').map(integratorKey)).size,
@@ -598,6 +623,268 @@ export class TendersService {
       });
     });
     return this.get(ctx, id);
+  }
+
+  private access(ctx: RequestContext): O2cAccess {
+    const p = ctx.permissions ?? new Set<string>();
+    return {
+      orders: p.has('migration.read') || p.has('sales.orders.read'),
+      invoices: p.has('migration.read') || p.has('finance.read'),
+    };
+  }
+
+  /** Order to cash of each tender: its own project ref and every bid's quote number. */
+  private o2cFor(
+    ctx: RequestContext,
+    tenders: { id: string; project_ref: string | null }[],
+    bids: { tender_id: string; quote_number: string | null; legacy_quote_number: string | null }[],
+  ) {
+    return orderToCash(
+      this.db,
+      ctx.companyId!,
+      tenders.map((t) => ({
+        id: t.id,
+        numbers: [
+          t.project_ref,
+          ...bids
+            .filter((b) => b.tender_id === t.id)
+            .flatMap((b) => [b.quote_number, b.legacy_quote_number]),
+        ].filter((n): n is string => !!n),
+      })),
+      this.access(ctx),
+    );
+  }
+
+  /**
+   * How far the inquiries are matched: how many have an order, invoices and a
+   * payment record, with the totals invoiced, received and outstanding.
+   */
+  async coverage(ctx: RequestContext) {
+    const rows = await this.list(ctx, {});
+    // Payments on file that no inquiry picked up (their invoice or PO is not filed under a quote).
+    let unmatched: {
+      id: string;
+      invoice_numbers: string[];
+      po_number: string | null;
+      amount: string;
+      note: string | null;
+    }[] = [];
+    if (this.access(ctx).invoices) {
+      const bids = await this.db
+        .selectFrom('tender_bids')
+        .select(['tender_id', 'quote_number', 'legacy_quote_number'])
+        .where('company_id', '=', ctx.companyId!)
+        .execute();
+      const o2c = await this.o2cFor(ctx, rows, bids);
+      const used = new Set([...o2c.values()].flatMap((c) => c.receipts.map((r) => r.id)));
+      unmatched = (
+        await this.db
+          .selectFrom('legacy_receipts')
+          .select(['id', 'invoice_numbers', 'po_number', 'amount', 'note'])
+          .where('company_id', '=', ctx.companyId!)
+          .where('voided', '=', false)
+          .execute()
+      ).filter((r) => !used.has(r.id));
+    }
+    const by = (k: string) => rows.filter((r) => r.stage === k).length;
+    const sum = (f: (r: (typeof rows)[number]) => number) =>
+      Math.round(rows.reduce((s, r) => s + f(r), 0) * 100) / 100;
+    return {
+      inquiries: rows.length,
+      stages: {
+        quoted: by('quoted'),
+        ordered: by('ordered'),
+        partly_invoiced: by('partly_invoiced'),
+        invoiced: by('invoiced'),
+        part_paid: by('part_paid'),
+        paid: by('paid'),
+        cancelled: by('cancelled'),
+      },
+      with_order: rows.filter((r) => r.ordered > 0).length,
+      with_invoice: rows.filter((r) => r.invoiced > 0).length,
+      invoiced_without_payment_record: rows.filter((r) => r.invoiced > 0 && !r.payment_recorded)
+        .length,
+      ordered: sum((r) => r.ordered),
+      invoiced: sum((r) => r.invoiced),
+      received: sum((r) => r.received),
+      outstanding: sum((r) => (r.invoiced > 0 ? r.outstanding : 0)),
+      to_invoice: sum((r) => r.to_invoice),
+      receipts_unmatched: unmatched.map((r) => ({ ...r, amount: Number(r.amount) })),
+    };
+  }
+
+  /**
+   * Record a payment received on pre-ERP invoices or a customer PO (from a
+   * statement of account, or by hand). The same statement line is not
+   * recorded twice.
+   */
+  async addReceipt(
+    ctx: RequestContext,
+    r: {
+      invoiceNumbers?: string[];
+      poNumber?: string | null;
+      projectRef?: string | null;
+      amount: string;
+      currency?: string;
+      receivedOn?: string | null;
+      asOf?: string | null;
+      sourcePath?: string | null;
+      note?: string | null;
+      /**
+       * The amount is everything received on the PO to date (a receivables
+       * sheet): earlier figures for the same PO from other files are voided.
+       */
+      replacePo?: boolean;
+    },
+  ) {
+    const p = ctx.permissions ?? new Set<string>();
+    if (!p.has('finance.payments.manage') && !p.has('migration.review'))
+      throw new ForbiddenException('You may not record payments');
+    const invoices = [...new Set((r.invoiceNumbers ?? []).map(invoiceKey))];
+    if (!invoices.length && !r.poNumber && !r.projectRef)
+      throw new BadRequestException('Name the invoice(s), the PO or the quotation it pays');
+    return this.db.transaction().execute(async (trx) => {
+      if (r.sourcePath) {
+        const dup = await trx
+          .selectFrom('legacy_receipts')
+          .select('id')
+          .where('company_id', '=', ctx.companyId!)
+          .where('voided', '=', false)
+          .where('source_path', '=', r.sourcePath)
+          .where('amount', '=', r.amount)
+          .where(sql<boolean>`invoice_numbers = ${sql.val(invoices)}::text[]`)
+          .where(sql<boolean>`po_number IS NOT DISTINCT FROM ${r.poNumber ?? null}`)
+          .executeTakeFirst();
+        if (dup) return { id: dup.id, duplicate: true };
+      }
+      if (r.replacePo && r.poNumber && poKey(r.poNumber)) {
+        const older = (
+          await trx
+            .selectFrom('legacy_receipts')
+            .select(['id', 'po_number'])
+            .where('company_id', '=', ctx.companyId!)
+            .where('voided', '=', false)
+            .where('po_number', 'is not', null)
+            .where(sql<boolean>`source_path IS DISTINCT FROM ${r.sourcePath ?? null}`)
+            .execute()
+        ).filter((o) => poKey(o.po_number!) === poKey(r.poNumber!));
+        if (older.length)
+          await trx
+            .updateTable('legacy_receipts')
+            .set({
+              voided: true,
+              note: sql`concat_ws(' · ', note, ${`Replaced by the received-to-date in ${r.sourcePath ?? 'a later entry'}${r.asOf ? ` as of ${r.asOf}` : ''}`}::text)`,
+            })
+            .where(
+              'id',
+              'in',
+              older.map((o) => o.id),
+            )
+            .execute();
+      }
+      const row = await trx
+        .insertInto('legacy_receipts')
+        .values({
+          company_id: ctx.companyId!,
+          invoice_numbers: invoices,
+          po_number: r.poNumber ?? null,
+          project_ref: r.projectRef ?? null,
+          amount: r.amount,
+          currency: r.currency ?? 'AED',
+          received_on: r.receivedOn ?? null,
+          as_of: r.asOf ?? null,
+          source_path: r.sourcePath ?? null,
+          note: r.note ?? null,
+          created_by: ctx.user!.id,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'legacy.receipt_recorded',
+        entityType: 'legacy_receipt',
+        entityId: row.id,
+        after: { ...r, invoiceNumbers: invoices },
+      });
+      return { id: row.id, duplicate: false };
+    });
+  }
+
+  async voidReceipt(ctx: RequestContext, id: string, reason: string) {
+    const p = ctx.permissions ?? new Set<string>();
+    if (!p.has('finance.payments.manage') && !p.has('migration.review'))
+      throw new ForbiddenException('You may not change payments');
+    await this.db.transaction().execute(async (trx) => {
+      const res = await trx
+        .updateTable('legacy_receipts')
+        .set({ voided: true, note: sql`concat_ws(' · ', note, ${`Voided: ${reason}`}::text)` })
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', '=', id)
+        .where('voided', '=', false)
+        .executeTakeFirst();
+      if (!Number(res.numUpdatedRows)) throw new NotFoundException('Receipt not found');
+      await this.audit.record(trx, ctx, {
+        action: 'legacy.receipt_voided',
+        entityType: 'legacy_receipt',
+        entityId: id,
+        after: { reason },
+      });
+    });
+    return { ok: true };
+  }
+
+  /**
+   * File a payment under the quotation it pays (a receivables line named by
+   * project or by a PO that was never filed). The line is kept: it is voided
+   * and recorded again with the quotation, so the change stays on record.
+   */
+  async linkReceipt(ctx: RequestContext, id: string, projectRef: string, note?: string | null) {
+    const p = ctx.permissions ?? new Set<string>();
+    if (!p.has('finance.payments.manage') && !p.has('migration.review'))
+      throw new ForbiddenException('You may not change payments');
+    const ref = projectRef.trim().toUpperCase();
+    return this.db.transaction().execute(async (trx) => {
+      const r = await trx
+        .selectFrom('legacy_receipts')
+        .selectAll()
+        .where('company_id', '=', ctx.companyId!)
+        .where('id', '=', id)
+        .where('voided', '=', false)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!r) throw new NotFoundException('Receipt not found');
+      if (r.project_ref?.toUpperCase() === ref) return { id: r.id, unchanged: true };
+      const why = `Filed under ${ref}${note ? `: ${note}` : ''}`;
+      await trx
+        .updateTable('legacy_receipts')
+        .set({ voided: true, note: sql`concat_ws(' · ', note, ${`Moved: ${why}`}::text)` })
+        .where('id', '=', r.id)
+        .execute();
+      const row = await trx
+        .insertInto('legacy_receipts')
+        .values({
+          company_id: r.company_id,
+          invoice_numbers: r.invoice_numbers,
+          po_number: r.po_number,
+          project_ref: ref,
+          amount: r.amount,
+          currency: r.currency,
+          received_on: r.received_on,
+          as_of: r.as_of,
+          source_path: r.source_path,
+          note: [r.note, why].filter(Boolean).join(' · ').slice(0, 2000),
+          created_by: ctx.user!.id,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'legacy.receipt_linked',
+        entityType: 'legacy_receipt',
+        entityId: row.id,
+        before: { id: r.id, project_ref: r.project_ref },
+        after: { project_ref: ref, note: note ?? null },
+      });
+      return { id: row.id, unchanged: false };
+    });
   }
 
   /** Mark a quote as budgetary (to the end client) or as a real bid. */
