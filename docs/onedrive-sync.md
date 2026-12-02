@@ -76,8 +76,8 @@ spreadsheet (inside the ERP or in Excel), and both stay one quotation:
 
 - **Spreadsheet → ERP:** each save in the sheet or Excel comes back as the
   next revision of the costing sheet within seconds.
-- **ERP → spreadsheet:** with the person signed in with Microsoft, *Save
-  costing* also writes the edit into the workbook through Excel: changed
+- **ERP → spreadsheet:** with the person signed in with Microsoft, _Save
+  costing_ also writes the edit into the workbook through Excel: changed
   inputs (model, description, quantity, unit cost, discount, shipping,
   margin, USD rate) into their cells, removed lines deleted, new lines
   inserted inside the line block with the formulas of the line above. Excel
