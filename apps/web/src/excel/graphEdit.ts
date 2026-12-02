@@ -244,6 +244,23 @@ export class GraphWorkbook {
     });
   }
 
+  /** One row's cells (columns 0..lastCol) as R1C1 formulas, constants as they are. */
+  async rowR1C1(sheet: string, r: number, lastCol: number) {
+    const res = await this.call<{ formulasR1C1: unknown[][] }>(
+      `${this.range(sheet, `A${r + 1}:${a1(r, lastCol)}`)}?$select=formulasR1C1`,
+    );
+    return res.formulasR1C1[0] ?? [];
+  }
+
+  /** Write rows of R1C1 formulas/constants starting at row r, column A. */
+  setRowsR1C1(sheet: string, r: number, rows: unknown[][]) {
+    const lastCol = Math.max(...rows.map((x) => x.length)) - 1;
+    return this.call(this.range(sheet, `A${r + 1}:${a1(r + rows.length - 1, lastCol)}`), {
+      method: 'PATCH',
+      body: JSON.stringify({ formulasR1C1: rows }),
+    });
+  }
+
   /** The sheet's used range as Excel now has it: values, formulas and the text Excel shows. */
   usedRange(sheet: string) {
     return this.call<RangeData>(

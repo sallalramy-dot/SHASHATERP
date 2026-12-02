@@ -48,6 +48,18 @@ export class OneDriveController {
     return this.onedrive.syncNow(ctx);
   }
 
+  /** Where a costing workbook's lines sit, to write an edit made in the ERP back into Excel. */
+  @Get('costing-layout')
+  costingLayout(
+    @Ctx() ctx: RequestContext,
+    @Query(zbody(z.object({ path: z.string().min(1).max(1000) }))) q: { path: string },
+  ) {
+    const perms = ctx.permissions ?? new Set<string>();
+    if (!perms.has('migration.read') && !perms.has('sales.quotations.read'))
+      throw new ForbiddenException('You may not open project files');
+    return this.onedrive.costingLayout(ctx.companyId!, q.path);
+  }
+
   /** One file of the folder, to open it in the ERP's spreadsheet (same readers as project files). */
   @Get('item')
   item(

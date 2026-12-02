@@ -68,3 +68,23 @@ app registration needs, once:
    `http://localhost:5173/msal-redirect.html`).
 2. **API permissions → Microsoft Graph → Delegated → Files.ReadWrite.All**,
    then **Grant admin consent**.
+
+## One quotation, edited in either place
+
+A costing sheet can be edited on the ERP's costing screen or in the
+spreadsheet (inside the ERP or in Excel), and both stay one quotation:
+
+- **Spreadsheet → ERP:** each save in the sheet or Excel comes back as the
+  next revision of the costing sheet within seconds.
+- **ERP → spreadsheet:** with the person signed in with Microsoft, *Save
+  costing* also writes the edit into the workbook through Excel: changed
+  inputs (model, description, quantity, unit cost, discount, shipping,
+  margin, USD rate) into their cells, removed lines deleted, new lines
+  inserted inside the line block with the formulas of the line above. Excel
+  recalculates and its saved figures come back as the next revision ("Saved
+  in Excel, with the ERP edit of revision N"). Cells that are formulas in
+  Excel are left to Excel and reported. If the workbook was changed since the
+  revision being edited, nothing is written and the person is told to make
+  the edit in the sheet.
+- Without the Microsoft sign-in the edit is saved in the ERP only, and the
+  screen says so.

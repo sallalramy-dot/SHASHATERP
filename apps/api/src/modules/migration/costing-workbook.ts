@@ -132,8 +132,8 @@ function headerMap(row: Row) {
   return cols;
 }
 
-/** First number to the right of (or below) a cell whose text matches label. */
-function labelValue(rows: Row[], label: RegExp, below = false) {
+/** Where the first number to the right of (or below) a cell whose text matches label sits. */
+function labelCell(rows: Row[], label: RegExp, below = false): [number, number] | null {
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
     for (let c = 0; c < row.length; c++) {
@@ -141,16 +141,19 @@ function labelValue(rows: Row[], label: RegExp, below = false) {
       if (typeof v === 'string' && label.test(v)) {
         if (below && r + 1 < rows.length) {
           const x = c < rows[r + 1]!.length ? num(rows[r + 1]![c]) : null;
-          if (x !== null) return x;
+          if (x !== null) return [r + 1, c];
         }
-        for (const w of row.slice(c + 1)) {
-          const x = num(w);
-          if (x !== null) return x;
-        }
+        for (let d = c + 1; d < row.length; d++) if (num(row[d]!) !== null) return [r, d];
       }
     }
   }
   return null;
+}
+
+/** First number to the right of (or below) a cell whose text matches label. */
+function labelValue(rows: Row[], label: RegExp, below = false) {
+  const at = labelCell(rows, label, below);
+  return at ? num(rows[at[0]]![at[1]]) : null;
 }
 
 export interface CostingTab {
@@ -165,7 +168,20 @@ export interface CostingTab {
   [k: string]: unknown;
 }
 
-function costingTab(ws: ExcelJS.Worksheet): CostingTab | null {
+/** Where a costing tab's figures sit in the sheet, to write ERP edits back into it. */
+export interface CostingLayout {
+  tab: string;
+  /** Excel row numbers (from 1) and column indexes (from 0). */
+  header_row: number;
+  columns: Record<string, number>;
+  /** The row of each line the ERP reads, in the ERP's order; formulas: fields computed by Excel. */
+  lines: { row: number; model: string | null; description: string | null; formulas: string[] }[];
+  /** The first row below the lines (the totals block). */
+  end_row: number;
+  usd_rate_cell: { row: number; col: number } | null;
+}
+
+function costingTab(ws: ExcelJS.Worksheet, layout?: CostingLayout[]): CostingTab | null {
   const rows = sheetRows(ws);
   const head = rows
     .slice(0, 15)
@@ -177,6 +193,7 @@ function costingTab(ws: ExcelJS.Worksheet): CostingTab | null {
   const cols = headerMap(rows[head]!);
   if (!('quantity' in cols) || !('unit_cost' in cols || 'total_cost' in cols)) return null;
   const lines: Record<string, unknown>[] = [];
+  const at: CostingLayout['lines'] = [];
   let end = rows.length;
   for (let i = head + 1; i < rows.length; i++) {
     const r = rows[i]!;
@@ -199,6 +216,14 @@ function costingTab(ws: ExcelJS.Worksheet): CostingTab | null {
       continue;
     if (/special project discount/i.test(String(line.description || line.model)))
       line.discount_line = true;
+    at.push({
+      row: i + 1,
+      model: (line.model as string | null) ?? null,
+      description: (line.description as string | null) ?? null,
+      formulas: Object.entries(cols)
+        .filter(([, c]) => ws.getCell(i + 1, c + 1).type === ExcelJS.ValueType.Formula)
+        .map(([f]) => f),
+    });
     lines.push(Object.fromEntries(Object.entries(line).filter(([, v]) => v !== null)));
   }
   const tail = rows.slice(end);
@@ -214,6 +239,17 @@ function costingTab(ws: ExcelJS.Worksheet): CostingTab | null {
     .filter((r) => /warranty/i.test(joinRow(r)) && r.some((v) => !!num(v)))
     .map((r) => joinRow(r).slice(0, 200));
   const sheet: CostingTab = { tab: ws.name, lines };
+  if (layout && lines.length) {
+    const rate = labelCell(tail, /usd exchange rate/i, true);
+    layout.push({
+      tab: ws.name,
+      header_row: head + 1,
+      columns: cols,
+      lines: at,
+      end_row: end + 1,
+      usd_rate_cell: rate ? { row: end + rate[0] + 1, col: rate[1] } : null,
+    });
+  }
   for (const [k, v] of Object.entries(summary)) if (v !== null) sheet[k] = v;
   if (extra.length) sheet.notes = extra;
   return sheet;
@@ -320,4 +356,19 @@ export async function readCostingWorkbook(
     line_count: options.reduce((n, o) => n + o.lines.length, 0),
     flags,
   };
+}
+
+/** Where each costing tab's lines and inputs sit, for writing ERP edits into the workbook. */
+export async function readCostingLayout(buffer: Buffer | ArrayBuffer): Promise<CostingLayout[]> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer as ArrayBuffer);
+  const out: CostingLayout[] = [];
+  for (const ws of wb.worksheets) {
+    try {
+      costingTab(ws, out);
+    } catch {
+      // A tab the reader cannot follow is simply not written to.
+    }
+  }
+  return out;
 }
