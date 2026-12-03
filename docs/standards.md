@@ -210,5 +210,10 @@ Rami: the store is inside the factory; SHASHAT has demo and rental units.
   which customer, condition) is known. A unit out on rental moves to the
   customer's site location and back.
 - Rental agreement: `SHA-RNT-<YY>-<DEAL>-<NNN>`, same pattern as section 1.
-- Whether demo/rental units are stock or fixed assets (depreciated) is for
-  the auditor to confirm.
+- Default: demo and rental units are fixed assets (depreciated), as a
+  setting that can be switched to inventory.
+
+## Open for the auditor/accountant before go-live
+
+Rami does not want to involve them yet; nothing is blocked. The review
+doc lists the questions (chart, VAT, designated zones, demo/rental units).
