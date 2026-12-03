@@ -151,4 +151,6 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - Category and unit of measure are fixed lists (pcs, m, m², set, lot, hour,
   day).
 
-Open: whether the part number prints on quotations.
+- The part number prints on quotations next to the model name (agreed).
+
+Area 4 agreed 2026-12-03.
