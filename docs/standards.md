@@ -175,3 +175,21 @@ the ERP's starter chart is the standard, with these additions.
   maintenance, other). Profit by product family, project/deal and
   department comes from dimensions on each posting, not extra accounts.
 - Before go-live the external accountant/auditor reviews the chart once.
+
+## 6. VAT codes (agreed 2026-12-03)
+
+- Codes as in the ERP: SR, ZR, EX, OS (sales); SR-P, RC-P, IM-P, ZR-P, OS-P
+  (purchases).
+- The ERP proposes the code instead of the user choosing: SR for a UAE
+  mainland customer, ZR for an export with proof of export, IM-P on import
+  bills, SR-P on local purchases.
+- Designated-zone sales (Rami: be prepared). A customer delivery address
+  can be flagged as inside a designated zone (FTA list, e.g. JAFZA, KIZAD).
+  Goods delivered there can be outside the scope of VAT (OS); services are
+  still 5% (SR); a free zone that is not a designated zone is treated like
+  the mainland. The ERP proposes OS on goods lines and SR on service lines
+  and asks for the evidence: the customer's zone licence and the delivery
+  note signed at the zone address. The accountant confirms the first such
+  invoice.
+- The accountant (VAT) and auditor (corporate tax) review the chart and
+  codes before go-live.
