@@ -132,20 +132,21 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - Bought-in items: brand + manufacturer part number, unique together; this
   is what prints on quotations.
 - SHASHAT's own products have a SHASHAT part number (Rami):
-  `<FAMILY>-<NNNN>-<REV>`, e.g. `LL-0012-A`. The model name
+  `<FAMILY>-<NNNN>-<REV>`, e.g. `LAWN-0012-A`. The model name
   (LawnLED-P1.8S-IN-COB-H) stays as the sales name. The revision letter
   moves A → B on an engineering change. Sub-assemblies and modules get part
   numbers too.
-- Families are an extendable list in settings (Rami may add new series):
+- Family codes are 4 letters, readable as the series name (Rami: SAHM,
+  not SH). Families are an extendable list in settings (Rami may add new series):
 
   | Family | Product line                            |
   | ------ | --------------------------------------- |
-  | LL     | LawnLED: LED displays                   |
-  | SH     | SAHM: video wall controllers and IP KVM |
-  | BV     | BarqVMS: software                       |
-  | BC     | BarqCMS: software                       |
+  | LAWN   | LawnLED: LED displays                   |
+  | SAHM   | SAHM: video wall controllers and IP KVM |
+  | BVMS   | BarqVMS: software                       |
+  | BCMS   | BarqCMS: software                       |
 
-- Software part numbers name the licence type (e.g. `BV-0001` server
+- Software part numbers name the licence type (e.g. `BVMS-0001` server
   licence); the software version (2.0) is a field, not a revision letter.
 - Category and unit of measure are fixed lists (pcs, m, m², set, lot, hour,
   day).
