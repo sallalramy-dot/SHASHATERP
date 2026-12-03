@@ -210,6 +210,16 @@ Rami: the store is inside the factory; SHASHAT has demo and rental units.
   which customer, condition) is known. A unit out on rental moves to the
   customer's site location and back.
 - Rental agreement: `SHA-RNT-<YY>-<DEAL>-<NNN>`, same pattern as section 1.
+- Rental is its own deal type (agreed). SHASHAT's LED rental is event-style
+  (Rami): priced per day, no deposit, SHASHAT usually operates the screens.
+  - Quote = units x days x daily rate + crew/operator days + setup and
+    dismantle + transport.
+  - Units are reserved by date range, so the same unit can't be booked
+    twice; the calendar shows what's free.
+  - Flow: quote, confirm, reserve units, dispatch (units move to the event
+    site), event, return check (condition, missing parts), invoice.
+  - One invoice per rental, not monthly. Proposed: payment in advance or
+    before the event for one-off customers, since there is no deposit.
 - Default: demo and rental units are fixed assets (depreciated), as a
   setting that can be switched to inventory.
 
