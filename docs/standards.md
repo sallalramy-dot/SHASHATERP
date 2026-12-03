@@ -124,3 +124,30 @@ Numbers stay short and only identify (deal + sequence). Everything else
   installation; otherwise the project skips it.
 - BoQ / BoM is prepared by the pre-sales engineers before the quote, under
   the deal. Stage 2 after award covers submittals and final engineering.
+
+## 4. Product codes (agreed in part, 2026-12-03)
+
+- Every item has an ERP item code `SHA-ITM-00001` (never restarts, never
+  changes). Stock, BoMs and costing link to it.
+- Bought-in items: brand + manufacturer part number, unique together; this
+  is what prints on quotations.
+- SHASHAT's own products have a SHASHAT part number (Rami):
+  `<FAMILY>-<NNNN>-<REV>`, e.g. `LL-0012-A`. The model name
+  (LawnLED-P1.8S-IN-COB-H) stays as the sales name. The revision letter
+  moves A → B on an engineering change. Sub-assemblies and modules get part
+  numbers too.
+- Families are an extendable list in settings (Rami may add new series):
+
+  | Family | Product line                            |
+  | ------ | --------------------------------------- |
+  | LL     | LawnLED: LED displays                   |
+  | SH     | SAHM: video wall controllers and IP KVM |
+  | BV     | BarqVMS: software                       |
+  | BC     | BarqCMS: software                       |
+
+- Software part numbers name the licence type (e.g. `BV-0001` server
+  licence); the software version (2.0) is a field, not a revision letter.
+- Category and unit of measure are fixed lists (pcs, m, m², set, lot, hour,
+  day).
+
+Open: whether the part number prints on quotations.
