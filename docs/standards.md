@@ -34,4 +34,16 @@ Unchanged:
   changes (QT-20-339 … QT-26-690). Agreed 2026-11-30.
 - Tender `SHA-TND-<YY>-<NNN>`, restarts every year.
 
+## 1a. Deal ID and quotations under a deal (proposed 2026-12-03, awaiting Rami)
+
+Rami: one deal ID per end-user requirement. Under it SHASHAT issues several
+quotations, for several options and to several bidders (integrators).
+
+- Deal ID: own running number that never restarts; continues the quotation
+  counter (next 691) so it never clashes with archived quote numbers.
+  Replaces the separate tender number (SHA-TND).
+- Quotation: `SHA-QT-<YY>-<DEAL>-<bidder letter><option>`, e.g.
+  `SHA-QT-26-691-B2` (integrator B, option 2); revision adds `-R1`.
+- Archived quotes keep their printed numbers; each counts as its own deal.
+
 Open: sales order format (proposed `SHA-SO-<YY>-<DEAL>-<NNN>`, same pattern).
