@@ -851,13 +851,25 @@ export class MigrationService {
       doc.document_type === 'quotation' || doc.document_type === 'costing_sheet'
         ? doc.number
         : doc.project_ref;
+    return this.filesOf(ctx, number);
+  }
+
+  /** The files of an inquiry by its quote number (SHA-QT-YY-NNN), for the inquiry page. */
+  async inquiryFiles(ctx: RequestContext, number: string) {
+    if (!this.readableTypes(ctx).includes('quotation'))
+      throw new ForbiddenException('You may not view these documents');
+    return this.filesOf(ctx, number);
+  }
+
+  private async filesOf(ctx: RequestContext, number: string | null) {
+    const types = this.readableTypes(ctx);
     const m = /QT-(\d\d)-0*(\d{1,4})/i.exec(number ?? '');
     const files = await this.sourceIndex(ctx.companyId!);
     const archived = number
       ? await this.db
           .selectFrom('legacy_documents as l')
           .select(['l.id', 'l.document_type', 'l.number', 'l.source_path'])
-          .where('l.company_id', '=', doc.company_id)
+          .where('l.company_id', '=', ctx.companyId!)
           .where((eb) => eb.or([eb('l.project_ref', '=', number), eb('l.number', '=', number)]))
           .where('l.document_type', 'in', types)
           .where(({ not, exists, selectFrom }) =>
@@ -1323,6 +1335,8 @@ export class MigrationService {
       date?: string;
       outcomeNote?: string | null;
       title?: string | null;
+      /** File a customer PO or invoice under the quotation it belongs to. */
+      quotation?: string | null;
       options?: CostingOptionInput[];
       note?: string | null;
     },
@@ -1403,6 +1417,16 @@ export class MigrationService {
         data.title = b.title;
         changed.push('title');
       }
+      let projectRef = doc.project_ref;
+      if (b.quotation !== undefined) {
+        if (doc.document_type !== 'customer_po' && doc.document_type !== 'customer_invoice')
+          throw new BadRequestException('Only a customer PO or invoice is filed under a quotation');
+        if (!('quotation_as_read' in data)) data.quotation_as_read = data.quotation ?? null;
+        if (!('project_ref_as_read' in data)) data.project_ref_as_read = doc.project_ref;
+        data.quotation = b.quotation ? b.quotation.toUpperCase() : null;
+        projectRef = data.quotation as string | null;
+        changed.push('quotation');
+      }
       if (b.options !== undefined) {
         if (doc.document_type !== 'costing_sheet')
           throw new BadRequestException('Only a costing sheet has costing lines');
@@ -1441,7 +1465,7 @@ export class MigrationService {
           customer_id: customerId,
           supplier_id: doc.supplier_id,
           party_name: partyName,
-          project_ref: doc.project_ref,
+          project_ref: projectRef,
           currency: doc.currency,
           net_amount: doc.document_type === 'costing_sheet' ? amount(data.net) : doc.net_amount,
           vat_amount: doc.vat_amount,
@@ -1496,6 +1520,15 @@ export class MigrationService {
       .leftJoin('suppliers as s', 's.id', 'l.supplier_id')
       .selectAll('l')
       .select(['c.name as customer_name', 's.name as supplier_name'])
+      // Converted to a live document at go-live: the live lists show that one instead.
+      .select(
+        sql<string | null>`(SELECT p.target_id FROM migration_promotions p
+           WHERE p.company_id = l.company_id AND p.source_type = 'legacy_document'
+             AND p.source_id = ANY (SELECT x.id FROM legacy_documents x
+                                     WHERE x.company_id = l.company_id
+                                       AND x.document_type = l.document_type AND x.number = l.number)
+           LIMIT 1)`.as('promoted_id'),
+      )
       .where('l.company_id', '=', companyId)
       // Only the latest revision of each number.
       .where(({ not, exists, selectFrom }) =>
