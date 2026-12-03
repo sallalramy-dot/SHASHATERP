@@ -154,3 +154,24 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - The part number prints on quotations next to the model name (agreed).
 
 Area 4 agreed 2026-12-03.
+
+## 5. Chart of accounts (agreed 2026-12-03)
+
+SHASHAT has no existing chart (only the receivables sheet and invoices), so
+the ERP's starter chart is the standard, with these additions.
+
+- 4-digit codes: 1xxx assets, 2xxx liabilities, 3xxx equity, 4xxx revenue,
+  5xxx cost of sales, 6xxx operating expenses, 7xxx tax.
+- Added:
+  - 1130+ one account per bank and currency (e.g. ADIB AED, ADIB USD)
+  - 1210 Retention receivable
+  - 1220 Unbilled revenue (contract asset)
+  - 1470 Deferred tax asset
+  - 2410 Billing in advance (contract liability)
+  - 2600 Corporate tax payable
+  - 2650 Deferred tax liability
+  - 7100 Corporate tax expense, 7200 Deferred tax expense
+- Revenue stays a few accounts (systems and projects, services and
+  maintenance, other). Profit by product family, project/deal and
+  department comes from dimensions on each posting, not extra accounts.
+- Before go-live the external accountant/auditor reviews the chart once.
