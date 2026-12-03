@@ -40,7 +40,7 @@ describe('commercial modules (e2e)', () => {
           vatTrn: '100000000000003',
         })
         .expect(201);
-      expect(c.body.code).toBe('CUS-00001');
+      expect(c.body.code).toBe('SHA-CUS-0001');
       customerId = c.body.id;
       const contact = await sales
         .post(`/customers/${customerId}/contacts`)
@@ -294,7 +294,7 @@ describe('commercial modules (e2e)', () => {
         })
         .expect(201);
       quotationId = res.body.id;
-      expect(res.body.number).toMatch(/^SHA-QT-\d{2}-001$/);
+      expect(res.body.number).toMatch(/^SHA-QT-\d{2}-\d+-01$/);
       expect(res.body.project_reference).toBe('SHA-26-001-GULF-IN'); // from the opportunity
       expect(res.body.payment_terms).toContain('50% in advance');
       const o = res.body.options[0];
@@ -497,7 +497,10 @@ describe('commercial modules (e2e)', () => {
         .post(`/quotations/${quotationId}/convert`)
         .send({ optionId, customerPoNumber: 'PO-9Y-0091', customerPoDate: '2026-11-20' })
         .expect(201);
-      expect(so.body.number).toMatch(/^SO-\d{4}-000001$/);
+      // The deal ID runs through the quote and the order numbers.
+      const dealNo = q.body.deal.deal_no;
+      expect(q.body.number).toMatch(new RegExp(`^SHA-QT-\\d{2}-${dealNo}-01$`));
+      expect(so.body.number).toMatch(new RegExp(`^SHA-SO-\\d{2}-${dealNo}-001$`));
       expect(so.body).toMatchObject({
         quotation_number: q.body.number,
         net_total: '121088.97',
@@ -516,6 +519,12 @@ describe('commercial modules (e2e)', () => {
       expect(after.body.sales_order.number).toBe(so.body.number);
       const opp = await sales.get(`/opportunities/${opportunityId}`).expect(200);
       expect(opp.body.stage).toBe('won');
+      // The order wins the deal for this quote.
+      const deal = await sales.get(`/tenders/${q.body.deal.id}`).expect(200);
+      expect(deal.body.status).toBe('won');
+      expect(deal.body.quotations.map((x: { number: string }) => x.number)).toContain(
+        q.body.number,
+      );
 
       const est = await as(t, EST);
       const internal = await est.get(`/sales-orders/${so.body.id}`).expect(200);

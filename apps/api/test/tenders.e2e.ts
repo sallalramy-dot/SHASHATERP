@@ -38,11 +38,18 @@ describe('tenders (e2e)', () => {
         ],
       })
       .expect(201);
-    expect(tender.body.number).toMatch(/^SHA-TND-\d\d-\d{3}$/);
-    expect(tender.body.value).toBe(150000); // highest by default
+    // The deal ID is a plain running number; the tender number is gone.
+    expect(tender.body.deal_no).toMatch(/^\d+$/);
+    expect(tender.body.number).toBe(tender.body.deal_no);
+    expect(tender.body.value).toBe(90000); // lowest by default (Beta, from its opportunity)
     const opt1 = tender.body.bids.find((x: { option_label: string }) => x.option_label === '1');
+    const opt2 = tender.body.bids.find((x: { option_label: string }) => x.option_label === '2');
+    const liked2 = await sales
+      .post(`/tenders/${tender.body.id}/bids/${opt2.id}/likely`)
+      .expect(201);
+    expect(liked2.body.value).toBe(150000); // the likely option
     const liked = await sales.post(`/tenders/${tender.body.id}/bids/${opt1.id}/likely`).expect(201);
-    expect(liked.body.value).toBe(100000); // the likely option
+    expect(liked.body.value).toBe(100000);
     const list = (await sales.get('/tenders?status=open').expect(200)).body;
     expect(list.find((x: { id: string }) => x.id === tender.body.id)).toMatchObject({
       value: 100000,
@@ -114,7 +121,7 @@ describe('tenders (e2e)', () => {
         ],
       })
       .expect(201);
-    expect(x.body.value).toBe(200000); // the budgetary price is not the pipeline value
+    expect(x.body.value).toBe(180000); // lowest bid; the budgetary price is not the pipeline value
     expect(x.body.integrator_count).toBe(2);
     const by = (name: string, body = x.body) =>
       body.bids.find((b: { integrator_name: string }) => b.integrator_name === name);
@@ -141,7 +148,8 @@ describe('tenders (e2e)', () => {
       .post(`/tenders/${x.body.id}/bids/${budget.id}/kind`)
       .send({ kind: 'bid' })
       .expect(201);
-    expect(asBid.body.value).toBe(500000);
+    expect(asBid.body.bids.find((b: { id: string }) => b.id === budget.id).kind).toBe('bid');
+    expect(asBid.body.value).toBe(180000); // still the lowest bid
   });
 
   it('matches an inquiry to its PO, invoices and payments received', async () => {

@@ -12,7 +12,7 @@ import { DATABASE, Database } from '../../database/database';
 import type { RequestContext } from '../../common/auth-context';
 import { likePattern, loose } from '../../common/columns';
 import { AuditService, diff } from '../audit/audit.service';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { creditCheck } from './credit';
 import { renderAcknowledgementPdf } from './order-documents-pdf';
@@ -183,7 +183,8 @@ export class SalesOrdersService {
           });
         releaseId = release.id;
       }
-      const number = await this.sequences.next(trx, companyId, 'sales_order');
+      const deal = await dealNoFor(trx, { quotationId: q.id });
+      const number = await this.sequences.next(trx, companyId, 'sales_order', new Date(), deal);
       const order = await trx
         .insertInto('sales_orders')
         .values({

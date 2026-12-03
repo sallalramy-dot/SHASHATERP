@@ -17,7 +17,7 @@ import { isUuid, likePattern } from '../../common/columns';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { AuditService } from '../audit/audit.service';
 import { DocumentsService } from '../documents/documents.service';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { ProjectsService } from '../projects/projects.service';
 import { fxToBase } from '../procurement/suppliers.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
@@ -616,10 +616,13 @@ export class InvoicesService implements OnModuleInit {
         .where('id', '=', inv.customer_id)
         .executeTakeFirstOrThrow();
       const settings = await this.posting.settings(trx, companyId);
+      const deal = await this.dealOf(trx, inv);
       const number = await this.sequences.next(
         trx,
         companyId,
         credit ? 'credit_note' : 'customer_invoice',
+        new Date(),
+        deal,
       );
       const dueDate = inv.due_date ?? addDays(inv.invoice_date, settings.customer_terms_days);
 
@@ -807,6 +810,33 @@ export class InvoicesService implements OnModuleInit {
   }
 
   // -------------------------------------------------------------------------
+
+  /**
+   * The deal an invoice or credit note belongs to, from its sales order or
+   * project; a credit note follows the invoice it credits.
+   */
+  private async dealOf(
+    trx: Kysely<DB>,
+    inv: {
+      sales_order_id: string | null;
+      project_id: string | null;
+      original_invoice_id: string | null;
+    },
+  ): Promise<string | null> {
+    const deal = await dealNoFor(trx, {
+      salesOrderId: inv.sales_order_id,
+      projectId: inv.project_id,
+    });
+    if (deal || !inv.original_invoice_id) return deal;
+    const orig = await trx
+      .selectFrom('customer_invoices')
+      .select(['sales_order_id', 'project_id'])
+      .where('id', '=', inv.original_invoice_id)
+      .executeTakeFirst();
+    return orig
+      ? dealNoFor(trx, { salesOrderId: orig.sales_order_id, projectId: orig.project_id })
+      : null;
+  }
 
   private label(inv: { kind: string }) {
     return inv.kind === 'credit_note' ? 'credit note' : 'invoice';

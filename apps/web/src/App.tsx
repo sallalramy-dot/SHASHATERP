@@ -300,7 +300,7 @@ export function App() {
         { path: 'pipeline', label: 'Pipeline', show: can('crm.opportunities.read') },
         {
           path: 'tenders',
-          label: 'Inquiries & tenders',
+          label: 'Deals',
           show: can('crm.opportunities.read') || can('sales.quotations.read'),
         },
         { path: 'customers', label: 'Customers', show: can('crm.customers.read') },

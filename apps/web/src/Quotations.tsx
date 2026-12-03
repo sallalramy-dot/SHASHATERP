@@ -125,6 +125,7 @@ interface Quotation {
   options: Option[];
   revisions: { id: string; revision: number; status: string }[];
   sales_order: { id: string; number: string; status: string } | null;
+  deal: { id: string; deal_no: string; title: string; status: string } | null;
   approval: {
     id: string;
     status: string;
@@ -301,10 +302,28 @@ function NewQuotation({ onCancel }: { onCancel: () => void }) {
   const customers = useApi<Customer[]>('/customers?status=active');
   const [customerId, setCustomerId] = useState('');
   const [projectName, setProjectName] = useState('');
+  const [tenderId, setTenderId] = useState('');
+  const deals = useApi<{ id: string; deal_no: string; title: string }[]>('/tenders?status=open');
   const action = useAction();
   return (
     <Card title="New quotation">
       <div className="form inline">
+        <select
+          value={tenderId}
+          onChange={(e) => {
+            setTenderId(e.target.value);
+            const d = deals.data?.find((x) => x.id === e.target.value);
+            if (d && !projectName.trim()) setProjectName(d.title);
+          }}
+          aria-label="Deal"
+        >
+          <option value="">New deal</option>
+          {deals.data?.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.deal_no} · {d.title}
+            </option>
+          ))}
+        </select>
         <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
           <option value="">Customer…</option>
           {customers.data?.map((c) => (
@@ -326,7 +345,7 @@ function NewQuotation({ onCancel }: { onCancel: () => void }) {
             action.run(async () => {
               const q = await api<{ id: string }>('/quotations', {
                 method: 'POST',
-                body: JSON.stringify({ customerId, projectName }),
+                body: JSON.stringify({ customerId, projectName, tenderId: tenderId || null }),
               });
               go(`/quotations/${q.id}`);
             })
@@ -1439,6 +1458,13 @@ function QuoteSummary({ q }: { q: Quotation }) {
         <dt>{t('Project')}</dt>
         <dd>
           {q.project_name || '–'}
+          {q.deal && (
+            <small>
+              <Link to={`/tenders/${q.deal.id}`}>
+                {t('Deal')} {q.deal.deal_no}
+              </Link>
+            </small>
+          )}
           {(q.project_reference || q.opportunity_id) && (
             <small>
               {q.project_reference}

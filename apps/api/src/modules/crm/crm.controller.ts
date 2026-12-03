@@ -128,6 +128,8 @@ const opportunityMap = {
 const activityBody = z.object({
   customerId: z.string().uuid(),
   opportunityId: z.string().uuid().nullable().optional(),
+  /** The deal it is about; logging it restarts the deal's 1-year expiry clock. */
+  tenderId: z.string().uuid().nullable().optional(),
   kind: z.enum(['note', 'call', 'meeting', 'email', 'task']),
   subject: z.string().trim().min(1).max(300),
   body: text(8000),
@@ -137,6 +139,7 @@ const activityBody = z.object({
 const activityMap = {
   customerId: 'customer_id',
   opportunityId: 'opportunity_id',
+  tenderId: 'tender_id',
   kind: 'kind',
   subject: 'subject',
   body: 'body',
@@ -269,8 +272,9 @@ export class CrmController {
     @CompanyId() companyId: string,
     @Query('customerId') customerId?: string,
     @Query('opportunityId') opportunityId?: string,
+    @Query('tenderId') tenderId?: string,
   ) {
-    return this.crm.listActivities(companyId, { customerId, opportunityId });
+    return this.crm.listActivities(companyId, { customerId, opportunityId, tenderId });
   }
 
   @Post('activities')

@@ -1,3 +1,4 @@
+import { dealPipeline } from '../tenders/tenders.service';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import type { RequestContext } from '../../common/auth-context';
@@ -172,21 +173,8 @@ export class HomeService {
     }
 
     if (can('crm.opportunities.read')) {
-      const stages = await this.db
-        .selectFrom('reporting.pipeline_by_stage')
-        .selectAll()
-        .where('company_id', '=', companyId)
-        .execute();
-      const order = ['lead', 'qualified', 'proposal', 'negotiation', 'won'];
-      out.pipelineByStage = order.map((stage) => {
-        const r = stages.find((s) => s.stage === stage);
-        return {
-          stage,
-          count: n(r?.opportunity_count),
-          value: n(r?.value),
-          weighted: n(r?.weighted_value),
-        };
-      });
+      // One entry per deal, not per quote or bidder (docs/standards.md).
+      out.pipelineByStage = await dealPipeline(this.db, companyId);
       const open = out.pipelineByStage.filter((s) => s.stage !== 'won');
       kpis.pipeline = {
         value: open.reduce((a, s) => a + s.value, 0),

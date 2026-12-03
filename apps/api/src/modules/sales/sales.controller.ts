@@ -77,6 +77,7 @@ const quotationFields = z.object({
   customerId: z.string().uuid(),
   contactId: z.string().uuid().nullable().optional(),
   opportunityId: z.string().uuid().nullable().optional(),
+  tenderId: z.string().uuid().nullable().optional(),
   projectName: z.string().trim().min(1).max(300),
   projectReference: text(100),
   customerReference: text(100),
@@ -214,6 +215,7 @@ export class SalesController {
     @Query('status') status?: string,
     @Query('customerId') customerId?: string,
     @Query('opportunityId') opportunityId?: string,
+    @Query('tenderId') tenderId?: string,
     @Query('search') search?: string,
     @Query('all') all?: string,
   ) {
@@ -221,6 +223,7 @@ export class SalesController {
       status,
       customerId,
       opportunityId,
+      tenderId,
       search,
       all: all === 'true',
     });

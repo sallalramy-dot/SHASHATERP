@@ -348,6 +348,7 @@ export interface CrmActivitiesTable {
   company_id: string;
   customer_id: string;
   opportunity_id: string | null;
+  tender_id: string | null;
   kind: 'note' | 'call' | 'meeting' | 'email' | 'task';
   subject: string;
   body: string | null;
@@ -454,6 +455,8 @@ export interface QuotationsTable {
   customer_id: string;
   contact_id: string | null;
   opportunity_id: string | null;
+  /** The deal (tenders row) this quotation belongs to. */
+  tender_id: string | null;
   project_name: string;
   project_reference: string | null;
   customer_reference: string | null;
@@ -2676,7 +2679,20 @@ export interface TendersTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** The deal ID (never restarts; continues the quotation counter). */
+  deal_no: string;
+  sales_stage: Generated<DealStage>;
+  deal_type: Generated<'project' | 'rental'>;
+  lost_reason_code: LostReasonCode | null;
+  last_activity_at: Timestamp;
+  expiry_extended_to: DateNullable;
+  expiry_extension_reason: string | null;
+  expiry_warned_at: TimestampNullable;
 }
+
+export type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
+export type LostReasonCode =
+  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'other';
 
 export interface LegacyReceiptsTable {
   id: Generated<string>;

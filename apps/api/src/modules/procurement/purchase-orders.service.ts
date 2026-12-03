@@ -18,7 +18,7 @@ import { materialHash } from '../approvals/material-hash';
 import { AuditService } from '../audit/audit.service';
 import { DocumentsService } from '../documents/documents.service';
 import { WarehousesService } from '../inventory/warehouses.service';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { poRef, renderPoPdf } from './po-pdf';
 import { RequisitionsService } from './requisitions.service';
@@ -235,7 +235,8 @@ export class PurchaseOrdersService implements OnModuleInit {
       .where('id', '=', companyId)
       .executeTakeFirstOrThrow();
     await this.checkRefs(trx, companyId, input);
-    const number = await this.sequences.next(trx, companyId, 'purchase_order');
+    const deal = await dealNoFor(trx, { salesOrderId: input.salesOrderId ?? null });
+    const number = await this.sequences.next(trx, companyId, 'purchase_order', new Date(), deal);
     const row = await trx
       .insertInto('purchase_orders')
       .values({

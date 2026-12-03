@@ -1,11 +1,42 @@
 import { useState } from 'react';
 import { api } from './api';
+import { Activities } from './Customers';
 import { OpenFile, ProjectFiles } from './Legacy';
 import { date, ErrorText, go, Link, money, Status, useAction, useApi } from './ui';
+
+type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
+export const DEAL_STAGE_LABEL: Record<DealStage, string> = {
+  new: 'New',
+  presales: 'Presales',
+  quoted: 'Quoted',
+  negotiation: 'Negotiation',
+  on_hold: 'On hold',
+};
+const STAGE_CHANCE: Record<DealStage, number> = {
+  new: 10,
+  presales: 20,
+  quoted: 40,
+  negotiation: 60,
+  on_hold: 10,
+};
+const LOST_REASON_LABEL: Record<string, string> = {
+  price: 'Price',
+  spec: 'Specification or technical',
+  timing: 'Timing',
+  integrator_lost: 'Our integrator lost',
+  no_decision: 'No decision / project dropped',
+  expired: 'Expired (no activity for a year)',
+  other: 'Other',
+};
 
 interface TenderRow {
   id: string;
   number: string;
+  deal_no: string;
+  sales_stage: DealStage;
+  deal_type: 'project' | 'rental';
+  lost_reason_code: string | null;
+  expires_on: string | null;
   title: string;
   end_client: string | null;
   project_ref: string | null;
@@ -130,8 +161,23 @@ interface Bid {
   order_on_file: boolean;
 }
 
+interface DealQuote {
+  id: string;
+  number: string;
+  revision: number;
+  status: string;
+  customer_id: string;
+  customer_name: string;
+  project_name: string;
+  quote_date: string;
+  approval_amount: string | null;
+}
+
 interface Tender extends Omit<TenderRow, 'bids' | 'integrators' | 'winner' | 'first_bid'> {
   deadline: string | null;
+  expiry_extended_to: string | null;
+  expiry_extension_reason: string | null;
+  quotations: DealQuote[];
   notes: string | null;
   close_reason: string | null;
   master_sheet_path: string | null;
@@ -160,9 +206,9 @@ const OUTCOME_LABEL: Record<Bid['outcome'], string> = {
 };
 
 /**
- * Inquiries: one project quoted to one or several integrators, each with
- * options. The pipeline counts an inquiry once: the winning value, else the
- * option marked likely, else the highest.
+ * Deals: one Deal ID per requirement, quoted to one customer or to several
+ * bidders, each with options. The pipeline counts a deal once: the winning
+ * quote, else the option marked likely, else the lowest.
  */
 export function Tenders() {
   const [status, setStatus] = useState<string>('open');
@@ -179,13 +225,13 @@ export function Tenders() {
   return (
     <section>
       <div className="toolbar">
-        <h2 className="grow">Inquiries &amp; tenders</h2>
+        <h2 className="grow">Deals</h2>
         <NewTender />
       </div>
       <p className="muted">
-        One inquiry per project. Each integrator&apos;s quote is a bid, and each bid can have
-        options. Pipeline value counts an inquiry once: the winning quote, else the option marked
-        likely, else the highest; weighted by the inquiry&apos;s probability.
+        One Deal ID per requirement. Quotes under the deal go to one customer or to several bidders,
+        each with options. Pipeline value counts a deal once: the winning quote, else the option
+        marked likely, else the lowest; weighted by the deal&apos;s chance of winning.
       </p>
       <div className="toolbar">
         {['open', 'won', 'lost', 'cancelled', ''].map((s) => (
@@ -199,7 +245,7 @@ export function Tenders() {
         </label>
         <input
           className="grow"
-          placeholder="Search number, title, client, integrator or quote…"
+          placeholder="Search Deal ID, title, client, bidder or quote…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -208,7 +254,7 @@ export function Tenders() {
       <ErrorText error={error} />
       {data && (
         <p className="muted">
-          {data.length} inquiries · value{' '}
+          {data.length} deals · value{' '}
           {money(
             aed.reduce((s, r) => s + r.value, 0),
             'AED',
@@ -223,9 +269,9 @@ export function Tenders() {
       <table>
         <thead>
           <tr>
-            <th>Inquiry</th>
+            <th>Deal</th>
             <th>Project / end client</th>
-            <th>Integrators</th>
+            <th>Bidders</th>
             <th>Status</th>
             <th className="num">Value</th>
             <th className="num">Weighted</th>
@@ -236,8 +282,16 @@ export function Tenders() {
           {(data ?? []).map((r) => (
             <tr key={r.id} className="clickable" onClick={() => go(`/tenders/${r.id}`)}>
               <td>
-                <strong>{r.number}</strong>
+                <strong>{r.deal_no}</strong>
+                {r.status === 'open' && (
+                  <div>
+                    <span className="tag">{DEAL_STAGE_LABEL[r.sales_stage]}</span>
+                  </div>
+                )}
                 <div className="muted">{r.project_ref}</div>
+                {r.status === 'open' && r.expires_on && soon(r.expires_on) && (
+                  <div className="flag">Expires {date(r.expires_on)}</div>
+                )}
                 {r.needs_review && <span className="tag">Needs review</span>}
               </td>
               <td>
@@ -256,6 +310,9 @@ export function Tenders() {
               <td>
                 <Status value={r.status} />
                 {r.winner && <div className="muted">won by {r.winner}</div>}
+                {r.lost_reason_code && (
+                  <div className="muted">{LOST_REASON_LABEL[r.lost_reason_code]}</div>
+                )}
               </td>
               <td className="num">{money(r.value, r.currency)}</td>
               <td className="num">{money(r.weighted, r.currency)}</td>
@@ -639,7 +696,7 @@ function NewTender() {
   if (!open)
     return (
       <button className="primary" onClick={() => setOpen(true)}>
-        New inquiry
+        New deal
       </button>
     );
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) =>
@@ -695,6 +752,8 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
   const budgetary = t.bids.filter((b) => b.kind === 'budgetary').length;
   for (const b of t.bids)
     groups.set(integratorKey(b), [...(groups.get(integratorKey(b)) ?? []), b]);
+  const firstCustomer =
+    t.quotations[0]?.customer_id ?? t.bids.find((b) => b.customer_id)?.customer_id ?? null;
   const terms = ['payment', 'validity', 'delivery', 'warranty', 'incoterms'].filter((k) =>
     t.bids.some((b) => b.details?.[k]),
   );
@@ -702,7 +761,7 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
     <section>
       <div className="toolbar">
         <h2 className="grow">
-          {t.number} · {t.title}
+          Deal {t.deal_no} · {t.title}
         </h2>
         <Status value={t.status} />
         <button onClick={() => history.back()}>Back</button>
@@ -732,10 +791,55 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
               ? '(winning quote)'
               : t.bids.some((b) => b.is_likely)
                 ? '(option marked likely)'
-                : '(highest quote)'}
+                : '(lowest quote)'}
           </span>
         </dd>
-        <dt>Probability</dt>
+        <dt>Stage</dt>
+        <dd>
+          {t.status !== 'open' ? (
+            <Status value={t.status} />
+          ) : canEdit ? (
+            <select
+              value={t.sales_stage}
+              onChange={(e) => call('', { salesStage: e.target.value }, 'PATCH')}
+            >
+              {(Object.keys(DEAL_STAGE_LABEL) as DealStage[]).map((st) => (
+                <option key={st} value={st}>
+                  {DEAL_STAGE_LABEL[st]} ({STAGE_CHANCE[st]}%)
+                </option>
+              ))}
+            </select>
+          ) : (
+            DEAL_STAGE_LABEL[t.sales_stage]
+          )}
+        </dd>
+        {t.status === 'open' && t.expires_on && (
+          <>
+            <dt>Expires</dt>
+            <dd>
+              {date(t.expires_on)}{' '}
+              <span className="muted">
+                {t.expiry_extended_to
+                  ? `(extended: ${t.expiry_extension_reason ?? ''})`
+                  : '(1 year after the last activity, if no PO)'}
+              </span>{' '}
+              {canEdit && (
+                <button
+                  className="link"
+                  onClick={() => {
+                    const until = window.prompt('Keep the deal open until (YYYY-MM-DD)?');
+                    if (!until) return;
+                    const reason = window.prompt('Why does it run longer?');
+                    if (reason) call('/extend', { until, reason });
+                  }}
+                >
+                  Extend
+                </button>
+              )}
+            </dd>
+          </>
+        )}
+        <dt>Chance of winning</dt>
         <dd>
           {canEdit && t.status === 'open' ? (
             <select
@@ -778,8 +882,9 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
           </>
         )}
       </dl>
+      <DealQuotes t={t} canEdit={canEdit} />
       <h3>
-        Bids · {groups.size} integrator{groups.size === 1 ? '' : 's'} · {t.bids.length} quote
+        Bids · {groups.size} bidder{groups.size === 1 ? '' : 's'} · {t.bids.length} quote
         {t.bids.length === 1 ? '' : 's'}
       </h3>
       {budgetary > 0 && (
@@ -920,18 +1025,18 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
           />
         </section>
       )}
+      {firstCustomer && (
+        <DealActivities dealId={t.id} customerId={firstCustomer} canEdit={canEdit} />
+      )}
       {canEdit && (
         <div className="toolbar">
           {t.status === 'open' ? (
             <>
-              <button
-                onClick={() => {
-                  const reason = window.prompt('Why was the inquiry lost (no bid won)?');
-                  if (reason) call('/close', { outcome: 'lost', reason });
-                }}
-              >
-                Lost (no bid won)
-              </button>
+              <LoseDeal
+                onLose={(reasonCode, reason) =>
+                  call('/close', { outcome: 'lost', reasonCode, reason })
+                }
+              />
               <button
                 onClick={() => {
                   const reason = window.prompt('Why was it cancelled?');
@@ -948,6 +1053,136 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
       )}
       <ErrorText error={action.error} />
     </section>
+  );
+}
+
+/** Expires within 30 days. */
+function soon(day: string) {
+  return new Date(`${day}T00:00:00`).getTime() - Date.now() < 30 * 86400000;
+}
+
+/** The ERP quotations under the deal, and a button to quote again under it. */
+function DealQuotes({ t, canEdit }: { t: Tender; canEdit: boolean }) {
+  const customers = useApi<{ id: string; name: string }[]>(
+    canEdit ? '/customers?status=active' : null,
+  );
+  const [customerId, setCustomerId] = useState('');
+  const action = useAction();
+  return (
+    <section className="card wide">
+      <h3>Quotations under this deal</h3>
+      {t.quotations.length === 0 ? (
+        <p className="muted">No ERP quotations yet.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Quote</th>
+              <th>To</th>
+              <th>Date</th>
+              <th>Status</th>
+              <th className="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {t.quotations.map((q) => (
+              <tr key={q.id} className="clickable" onClick={() => go(`/quotations/${q.id}`)}>
+                <td>
+                  <strong>{q.number}</strong>
+                  {q.revision > 0 && <span className="muted"> R{q.revision}</span>}
+                </td>
+                <td>{q.customer_name}</td>
+                <td>{date(q.quote_date)}</td>
+                <td>
+                  <Status value={q.status} />
+                </td>
+                <td className="num">{money(q.approval_amount, 'AED')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {canEdit && t.status === 'open' && (
+        <div className="toolbar">
+          <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+            <option value="">Quote to customer or bidder…</option>
+            {customers.data?.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <button
+            className="primary"
+            disabled={!customerId || action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const q = await api<{ id: string }>('/quotations', {
+                  method: 'POST',
+                  body: JSON.stringify({ customerId, tenderId: t.id, projectName: t.title }),
+                });
+                go(`/quotations/${q.id}`);
+              })
+            }
+          >
+            New quotation
+          </button>
+          <ErrorText error={action.error} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DealActivities({
+  dealId,
+  customerId,
+  canEdit,
+}: {
+  dealId: string;
+  customerId: string;
+  canEdit: boolean;
+}) {
+  const list = useApi<Parameters<typeof Activities>[0]['activities']>(
+    `/activities?tenderId=${dealId}`,
+  );
+  return (
+    <Activities
+      customerId={customerId}
+      tenderId={dealId}
+      activities={list.data ?? []}
+      canEdit={canEdit}
+      onChange={() => list.reload()}
+    />
+  );
+}
+
+/** Mark a deal lost: the reason comes from a fixed list, so losses can be analysed. */
+function LoseDeal({ onLose }: { onLose: (code: string, note: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [note, setNote] = useState('');
+  if (!open) return <button onClick={() => setOpen(true)}>Lost</button>;
+  return (
+    <span className="toolbar">
+      <select value={code} onChange={(e) => setCode(e.target.value)}>
+        <option value="">Why was it lost?</option>
+        {Object.entries(LOST_REASON_LABEL).map(([k, v]) => (
+          <option key={k} value={k}>
+            {v}
+          </option>
+        ))}
+      </select>
+      <input
+        placeholder="Details (optional)"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+      <button className="primary" disabled={!code} onClick={() => onLose(code, note)}>
+        Mark lost
+      </button>
+      <button onClick={() => setOpen(false)}>Cancel</button>
+    </span>
   );
 }
 

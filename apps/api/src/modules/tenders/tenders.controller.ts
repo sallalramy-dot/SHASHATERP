@@ -49,6 +49,8 @@ const tender = z.object({
   reviewNote: text(2000),
   probability: z.number().int().min(0).max(100).optional(),
   masterSheetPath: text(1000),
+  salesStage: z.enum(['new', 'presales', 'quoted', 'negotiation', 'on_hold']).optional(),
+  dealType: z.enum(['project', 'rental']).optional(),
 });
 const create = tender.extend({
   title: z.string().trim().min(1).max(300),
@@ -81,9 +83,26 @@ const receipt = z.object({
   replacePo: z.boolean().optional(),
 });
 const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
-const close = z.object({
-  outcome: z.enum(['lost', 'cancelled']),
-  reason: z.string().trim().min(1).max(2000),
+const close = z
+  .object({
+    outcome: z.enum(['lost', 'cancelled']),
+    // Why it was lost, from a fixed list (required when lost).
+    reasonCode: z
+      .enum(['price', 'spec', 'timing', 'integrator_lost', 'no_decision', 'expired', 'other'])
+      .optional(),
+    reason: z.string().trim().max(2000).optional(),
+  })
+  .refine((b) => b.outcome !== 'lost' || !!b.reasonCode, {
+    message: 'Choose why the deal was lost',
+    path: ['reasonCode'],
+  })
+  .refine((b) => b.outcome !== 'cancelled' || !!b.reason?.trim(), {
+    message: 'Say why the deal was cancelled',
+    path: ['reason'],
+  });
+const extend = z.object({
+  until: z.string().date(),
+  reason: z.string().trim().min(3).max(2000),
 });
 
 /** Tenders and their integrator bids. Readable with the pipeline or quotations. */
@@ -160,6 +179,12 @@ export class TendersController {
     return this.tenders.linkReceipt(ctx, id, b.projectRef, b.note);
   }
 
+  /** The pipeline by deal stage, each deal counted once. */
+  @Get('tenders/pipeline')
+  pipeline(@Ctx() ctx: RequestContext) {
+    return this.tenders.pipeline(ctx);
+  }
+
   @Get('tenders/integrators')
   integrators(@Ctx() ctx: RequestContext) {
     return this.tenders.integrators(ctx);
@@ -217,7 +242,17 @@ export class TendersController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body(zbody(close)) b: z.infer<typeof close>,
   ) {
-    return this.tenders.close(ctx, id, b.outcome, b.reason);
+    return this.tenders.close(ctx, id, b.outcome, b.reason ?? '', b.reasonCode);
+  }
+
+  /** Keep a long-running deal open past its 1-year expiry. */
+  @Post('tenders/:id/extend')
+  extend(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(extend)) b: z.infer<typeof extend>,
+  ) {
+    return this.tenders.extendExpiry(ctx, id, b.until, b.reason);
   }
 
   @Post('tenders/:id/bids/:bidId/likely')

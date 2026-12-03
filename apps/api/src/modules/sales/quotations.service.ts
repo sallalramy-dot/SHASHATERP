@@ -28,7 +28,15 @@ import { canonicalJson } from '../approvals/material-hash';
 import { AuditService } from '../audit/audit.service';
 import { CrmService } from '../crm/crm.service';
 import { DocumentsService } from '../documents/documents.service';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, yearIn } from '../organization/sequences.service';
+import { TendersService } from '../tenders/tenders.service';
+import {
+  markDealQuoted,
+  newDeal,
+  nextQuoteNumber,
+  syncQuoteBid,
+  touchDeals,
+} from '../tenders/deal-activity';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { costOption, CostingError } from './costing';
 import { PdfData, renderQuotationPdf } from './quotation-pdf';
@@ -75,6 +83,8 @@ export interface QuotationInput {
   customerId?: string;
   contactId?: string | null;
   opportunityId?: string | null;
+  /** The deal the quote belongs to. None: a new deal is opened for it. */
+  tenderId?: string | null;
   projectName?: string;
   projectReference?: string | null;
   customerReference?: string | null;
@@ -152,6 +162,7 @@ export class QuotationsService implements OnModuleInit {
     private readonly settings: SalesSettingsService,
     private readonly crm: CrmService,
     private readonly documents: DocumentsService,
+    private readonly tenders: TendersService,
   ) {}
 
   onModuleInit() {
@@ -196,6 +207,7 @@ export class QuotationsService implements OnModuleInit {
       status?: string;
       customerId?: string;
       opportunityId?: string;
+      tenderId?: string;
       search?: string;
       all?: boolean;
     },
@@ -204,8 +216,9 @@ export class QuotationsService implements OnModuleInit {
       .selectFrom('quotations as q')
       .innerJoin('customers as c', 'c.id', 'q.customer_id')
       .leftJoin('users as u', 'u.id', 'q.salesperson_id')
+      .leftJoin('tenders as t', 't.id', 'q.tender_id')
       .selectAll('q')
-      .select(['c.name as customer_name', 'u.display_name as salesperson_name'])
+      .select(['c.name as customer_name', 'u.display_name as salesperson_name', 't.deal_no'])
       .select((eb) => [
         eb
           .selectFrom('quotation_options as o')
@@ -230,14 +243,17 @@ export class QuotationsService implements OnModuleInit {
     if (f.status) q = q.where('q.status', '=', f.status as QuotationStatus);
     if (f.customerId) q = q.where('q.customer_id', '=', f.customerId);
     if (f.opportunityId) q = q.where('q.opportunity_id', '=', f.opportunityId);
+    if (f.tenderId && isUuid(f.tenderId)) q = q.where('q.tender_id', '=', f.tenderId);
     if (f.search) {
       const like = likePattern(f.search);
+      const term = f.search.trim();
       q = q.where((eb) =>
         eb.or([
           eb('q.number', 'ilike', like),
           eb('q.project_name', 'ilike', like),
           eb('c.name', 'ilike', like),
           eb('q.project_reference', 'ilike', like),
+          eb('t.deal_no', '=', term),
         ]),
       );
     }
@@ -254,6 +270,13 @@ export class QuotationsService implements OnModuleInit {
   async get(ctx: RequestContext, id: string) {
     const q = await this.load(this.db, ctx.companyId!, id);
     const tree = await this.tree(this.db, id);
+    const deal = q.tender_id
+      ? await this.db
+          .selectFrom('tenders')
+          .select(['id', 'deal_no', 'title', 'status', 'sales_stage'])
+          .where('id', '=', q.tender_id)
+          .executeTakeFirst()
+      : null;
     const [customer, contact, salesperson, revisions, order, approval] = await Promise.all([
       this.db
         .selectFrom('customers')
@@ -313,6 +336,7 @@ export class QuotationsService implements OnModuleInit {
         options: tree,
         revisions,
         sales_order: order ?? null,
+        deal: deal ?? null,
         approval,
         warnings,
         can_see_costs: canCost,
@@ -334,11 +358,13 @@ export class QuotationsService implements OnModuleInit {
     const settings = await this.settings.get(companyId);
     const company = await this.db
       .selectFrom('companies')
-      .select(['base_currency', 'default_vat_rate'])
+      .select(['base_currency', 'default_vat_rate', 'timezone'])
       .where('id', '=', companyId)
       .executeTakeFirstOrThrow();
     const id = await this.db.transaction().execute(async (trx) => {
-      const number = await this.sequences.next(trx, companyId, 'quotation');
+      const deal = await this.dealFor(trx, ctx, input);
+      const at = input.quoteDate ? new Date(`${input.quoteDate}T12:00:00Z`) : new Date();
+      const number = await nextQuoteNumber(trx, deal, yearIn(company.timezone, at));
       const opportunity = input.opportunityId
         ? await trx
             .selectFrom('opportunities')
@@ -354,6 +380,7 @@ export class QuotationsService implements OnModuleInit {
           customer_id: input.customerId,
           contact_id: input.contactId ?? null,
           opportunity_id: input.opportunityId ?? null,
+          tender_id: deal.id,
           project_name: input.projectName,
           project_reference: input.projectReference ?? opportunity?.project_reference ?? null,
           customer_reference: input.customerReference ?? null,
@@ -380,13 +407,39 @@ export class QuotationsService implements OnModuleInit {
       const options = input.options?.length
         ? input.options
         : [{ name: 'Option 1', sections: [{ title: input.projectName, lines: [] }] }];
+      const customer = await trx
+        .selectFrom('customers')
+        .select('name')
+        .where('id', '=', input.customerId)
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('tender_bids')
+        .values({
+          company_id: companyId,
+          tender_id: deal.id,
+          customer_id: input.customerId,
+          integrator_name: customer.name,
+          quote_number: number,
+          opportunity_id: input.opportunityId ?? null,
+          currency: company.base_currency,
+          bid_date: input.quoteDate ?? new Date().toISOString().slice(0, 10),
+          details: JSON.stringify({ source: 'erp' }),
+          created_by: ctx.user!.id,
+        })
+        .execute();
       await this.writeTree(trx, ctx, row.id, options, new Map());
       await this.recost(trx, row.id);
+      await touchDeals(trx, { tenderId: deal.id });
       await this.audit.record(trx, ctx, {
         action: 'quotation.created',
         entityType: 'quotation',
         entityId: row.id,
-        after: { number, customer_id: input.customerId, project_name: input.projectName },
+        after: {
+          number,
+          deal_no: deal.deal_no,
+          customer_id: input.customerId,
+          project_name: input.projectName,
+        },
       });
       return row.id;
     });
@@ -595,6 +648,7 @@ export class QuotationsService implements OnModuleInit {
         .execute();
       if (locked.opportunity_id)
         await this.crm.advance(ctx, trx, locked.opportunity_id, 'proposal');
+      if (locked.tender_id) await markDealQuoted(trx, locked.tender_id);
       await this.audit.record(trx, ctx, {
         action: 'quotation.sent',
         entityType: 'quotation',
@@ -653,6 +707,7 @@ export class QuotationsService implements OnModuleInit {
         .returning('id')
         .executeTakeFirstOrThrow();
       await this.copyTree(trx, id, row.id);
+      await touchDeals(trx, { tenderId: q.tender_id });
       await this.audit.record(trx, ctx, {
         action: 'quotation.revised',
         entityType: 'quotation',
@@ -730,6 +785,8 @@ export class QuotationsService implements OnModuleInit {
       .where('id', '=', q.id)
       .execute();
     if (q.opportunity_id) await this.crm.advance(ctx, trx, q.opportunity_id, 'won');
+    // The order wins the deal for this quote; the deal's other quotes close.
+    if (q.tender_id) await this.tenders.awardQuote(trx, ctx, q.tender_id, q.number);
     await this.audit.record(trx, ctx, {
       action: 'quotation.accepted',
       entityType: 'quotation',
@@ -977,11 +1034,12 @@ export class QuotationsService implements OnModuleInit {
   private async recost(trx: Kysely<DB>, id: string) {
     const q = await trx
       .selectFrom('quotations')
-      .select(['currency', 'fx_rates', 'vat_rate'])
+      .select(['currency', 'fx_rates', 'vat_rate', 'tender_id', 'number'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
     const ctx = { currency: q.currency, fxRates: q.fx_rates, vatRate: q.vat_rate };
     let maxNet: Decimal | null = null;
+    let minNet: Decimal | null = null;
     for (const o of await this.tree(trx, id)) {
       const lines = o.sections.flatMap((s) => s.lines);
       let result;
@@ -1040,12 +1098,15 @@ export class QuotationsService implements OnModuleInit {
         .execute();
       const net = new Decimal(result.netTotal);
       if (!maxNet || net.gt(maxNet)) maxNet = net;
+      if (net.gt(0) && (!minNet || net.lt(minNet))) minNet = net;
     }
     await trx
       .updateTable('quotations')
       .set({ approval_amount: maxNet ? maxNet.toFixed(2) : null })
       .where('id', '=', id)
       .execute();
+    // The deal counts this quote at its lowest option.
+    await syncQuoteBid(trx, q, minNet ? minNet.toFixed(2) : null);
   }
 
   /**
@@ -1171,6 +1232,48 @@ export class QuotationsService implements OnModuleInit {
       .orderBy('s.sequence')
       .execute();
     return { ...request, steps };
+  }
+
+  /**
+   * The deal a new quote goes under: the one named, else the deal of its
+   * opportunity, else a new direct deal opened for it.
+   */
+  private async dealFor(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    input: QuotationInput & { projectName: string },
+  ) {
+    const companyId = ctx.companyId!;
+    if (input.tenderId) {
+      const t = await trx
+        .selectFrom('tenders')
+        .select(['id', 'deal_no', 'status'])
+        .where('id', '=', input.tenderId)
+        .where('company_id', '=', companyId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!t) throw new BadRequestException('Deal not found');
+      if (t.status !== 'open')
+        throw new ConflictException(`Deal ${t.deal_no} is ${t.status}: reopen it to quote again`);
+      return t;
+    }
+    if (input.opportunityId) {
+      const t = await trx
+        .selectFrom('tenders as t')
+        .innerJoin('tender_bids as b', 'b.tender_id', 't.id')
+        .select(['t.id', 't.deal_no', 't.status'])
+        .where('b.opportunity_id', '=', input.opportunityId)
+        .where('t.company_id', '=', companyId)
+        .where('t.status', '=', 'open')
+        .executeTakeFirst();
+      if (t) return t;
+    }
+    return newDeal(trx, this.sequences, {
+      companyId,
+      userId: ctx.user!.id,
+      title: input.projectName,
+      projectRef: input.projectReference ?? null,
+    });
   }
 
   private async checkRefs(companyId: string, input: QuotationInput, currentCustomerId?: string) {

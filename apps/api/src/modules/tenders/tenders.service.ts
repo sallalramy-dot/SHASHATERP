@@ -10,9 +10,10 @@ import { sql, type Kysely } from 'kysely';
 import type { RequestContext } from '../../common/auth-context';
 import { likePattern, normalizedName } from '../../common/columns';
 import { DATABASE, Database } from '../../database/database';
-import type { DB } from '../../database/schema';
+import type { DB, DealStage, LostReasonCode } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { touchDeals } from './deal-activity';
 import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
 
 export interface BidInput {
@@ -43,6 +44,8 @@ export interface TenderInput {
   reviewNote?: string | null;
   probability?: number;
   masterSheetPath?: string | null;
+  salesStage?: DealStage;
+  dealType?: 'project' | 'rental';
 }
 
 /** Same integrator: same customer, else the same name ignoring case and punctuation. */
@@ -50,8 +53,9 @@ const integratorKey = (b: { customer_id: string | null; integrator_name: string 
   b.customer_id ?? b.integrator_name.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]/g, '');
 
 /**
- * The value an inquiry counts for, once: the winning option when won, else
- * the option marked likely, else the highest.
+ * The value a deal counts for, once: the winning option when won, else the
+ * option marked likely, else the lowest quoted (Rami, 2026-12-03: lowest is
+ * the safer forecast; integrators often go with the cheaper option).
  */
 export function inquiryValue(
   all: {
@@ -69,9 +73,100 @@ export function inquiryValue(
     bids
       .filter((b) => b.is_likely)
       .sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0))[0] ??
-    [...bids].sort((a, b) => Number(b.value ?? 0) - Number(a.value ?? 0))[0];
+    bids
+      .filter((b) => Number(b.value ?? 0) > 0)
+      .sort((a, b) => Number(a.value) - Number(b.value))[0];
   return { value: Number(pick?.value ?? 0), currency: pick?.currency ?? 'AED' };
 }
+
+/** Open deal stages, in order, with the default chance of winning (docs/standards.md). */
+export const DEAL_STAGES: DealStage[] = ['new', 'presales', 'quoted', 'negotiation', 'on_hold'];
+export const STAGE_PROBABILITY: Record<DealStage, number> = {
+  new: 10,
+  presales: 20,
+  quoted: 40,
+  negotiation: 60,
+  on_hold: 10,
+};
+export const LOST_REASONS: LostReasonCode[] = [
+  'price',
+  'spec',
+  'timing',
+  'integrator_lost',
+  'no_decision',
+  'expired',
+  'other',
+];
+
+/**
+ * The sales pipeline, one entry per deal (never per quote or per bidder):
+ * open deals by stage, plus deals won in the last 90 days. Each deal counts at
+ * inquiryValue(). Values are taken as they were quoted (mostly AED), so the
+ * total is indicative where a bid is in another currency.
+ */
+export async function dealPipeline(db: Kysely<DB>, companyId: string) {
+  const deals = await db
+    .selectFrom('tenders')
+    .select(['id', 'status', 'sales_stage', 'probability'])
+    .where('company_id', '=', companyId)
+    .where((eb) =>
+      eb.or([
+        eb('status', '=', 'open'),
+        eb.and([
+          eb('status', '=', 'won'),
+          eb('closed_at', '>=', sql<Date>`now() - interval '90 days'`),
+        ]),
+      ]),
+    )
+    .execute();
+  const bids = deals.length
+    ? await db
+        .selectFrom('tender_bids')
+        .select(['tender_id', 'value', 'currency', 'outcome', 'is_likely', 'kind'])
+        .where(
+          'tender_id',
+          'in',
+          deals.map((d) => d.id),
+        )
+        .execute()
+    : [];
+  const byDeal = new Map<string, typeof bids>();
+  for (const b of bids) byDeal.set(b.tender_id, [...(byDeal.get(b.tender_id) ?? []), b]);
+  const stages = [...DEAL_STAGES, 'won'] as const;
+  const out = stages.map((stage) => ({ stage, count: 0, value: 0, weighted: 0 }));
+  for (const d of deals) {
+    const stage = d.status === 'won' ? 'won' : d.sales_stage;
+    const row = out.find((r) => r.stage === stage)!;
+    const v = inquiryValue(byDeal.get(d.id) ?? []).value;
+    row.count += 1;
+    row.value += v;
+    row.weighted += d.status === 'won' ? v : (v * d.probability) / 100;
+  }
+  return out.map((r) => ({
+    ...r,
+    value: Math.round(r.value * 100) / 100,
+    weighted: Math.round(r.weighted * 100) / 100,
+  }));
+}
+
+/**
+ * An open deal with no PO expires 1 year after its last activity (a new
+ * quote or revision, a logged follow-up, a stage change), or on the date it
+ * was extended to.
+ */
+const EXPIRES_ON = sql<string>`to_char(GREATEST(
+  (t.last_activity_at AT TIME ZONE 'Asia/Dubai')::date + 365,
+  COALESCE(t.expiry_extended_to, '0001-01-01'::date)), 'YYYY-MM-DD')`;
+
+export const LOST_REASON_LABEL: Record<LostReasonCode, string> = {
+  price: 'Price',
+  spec: 'Specification',
+  timing: 'Timing',
+  integrator_lost: 'Integrator lost the main contract',
+  no_decision: 'No decision / project dropped',
+  expired: 'Expired: no PO within a year of the last activity',
+  other: 'Other',
+};
 
 const READ = ['crm.opportunities.read', 'sales.quotations.read'];
 const MANAGE = ['crm.opportunities.manage', 'sales.quotations.manage'];
@@ -87,6 +182,15 @@ const ORDER_ON_FILE = (number: unknown) => sql<boolean>`EXISTS (
      AND NOT EXISTS (SELECT 1 FROM legacy_documents x
                       WHERE x.company_id = w.company_id AND x.document_type = w.document_type
                         AND x.number = w.number AND x.revision > w.revision))`;
+
+/** No customer PO yet: no sales order from its quotes and no PO or invoice on file for its bids. */
+const NO_ORDER = sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM quotations q JOIN sales_orders so ON so.quotation_id = q.id
+     WHERE q.tender_id = t.id AND so.status <> 'cancelled')
+  AND NOT EXISTS (
+    SELECT 1 FROM tender_bids b
+     WHERE b.tender_id = t.id AND b.legacy_quote_number IS NOT NULL
+       AND ${ORDER_ON_FILE(sql.ref('b.legacy_quote_number'))})`;
 
 /**
  * Tenders: one project quoted to several system integrators. Each integrator's
@@ -125,6 +229,14 @@ export class TendersService {
         't.review_note',
         't.probability',
         't.created_at',
+        't.deal_no',
+        't.sales_stage',
+        't.deal_type',
+        't.lost_reason_code',
+        't.close_reason',
+        't.last_activity_at',
+        't.expiry_extended_to',
+        EXPIRES_ON.as('expires_on'),
         'w.integrator_name as winner',
         sql<number>`(SELECT count(*)::int FROM tender_bids b WHERE b.tender_id = t.id)`.as('bids'),
         sql<string | null>`(SELECT max(b.value) FROM tender_bids b WHERE b.tender_id = t.id)`.as(
@@ -147,6 +259,7 @@ export class TendersService {
       q = q.where((eb) =>
         eb.or([
           eb('t.number', 'ilike', p),
+          eb(sql`t.deal_no::text`, 'ilike', p),
           eb('t.title', 'ilike', p),
           eb('t.end_client', 'ilike', p),
           eb('t.project_ref', 'ilike', p),
@@ -222,12 +335,31 @@ export class TendersService {
   async get(ctx: RequestContext, id: string) {
     this.assert(ctx, READ);
     const t = await this.db
-      .selectFrom('tenders')
-      .selectAll()
-      .where('company_id', '=', ctx.companyId!)
-      .where('id', '=', id)
+      .selectFrom('tenders as t')
+      .selectAll('t')
+      .select(EXPIRES_ON.as('expires_on'))
+      .where('t.company_id', '=', ctx.companyId!)
+      .where('t.id', '=', id)
       .executeTakeFirst();
-    if (!t) throw new NotFoundException('Tender not found');
+    if (!t) throw new NotFoundException('Deal not found');
+    const quotations = await this.db
+      .selectFrom('quotations as q')
+      .innerJoin('customers as c', 'c.id', 'q.customer_id')
+      .select([
+        'q.id',
+        'q.number',
+        'q.revision',
+        'q.status',
+        'q.customer_id',
+        'c.name as customer_name',
+        'q.project_name',
+        sql<string>`to_char(q.quote_date, 'YYYY-MM-DD')`.as('quote_date'),
+        'q.approval_amount',
+      ])
+      .where('q.tender_id', '=', t.id)
+      .orderBy('q.number')
+      .orderBy('q.revision', 'desc')
+      .execute();
     const bids = await this.bids(this.db, t.id);
     const v = inquiryValue(bids);
     const o2c = (
@@ -240,6 +372,7 @@ export class TendersService {
     return {
       ...t,
       bids,
+      quotations,
       order_to_cash: o2c,
       value: v.value,
       currency: v.currency,
@@ -291,12 +424,16 @@ export class TendersService {
     this.assert(ctx, MANAGE);
     if (!input.title?.trim()) throw new BadRequestException('A tender needs a title');
     const id = await this.db.transaction().execute(async (trx) => {
-      const number = await this.sequences.next(trx, ctx.companyId!, 'tender');
+      const dealNo = await this.allocateDealNo(trx, ctx.companyId!, input.bids ?? []);
+      const number = String(dealNo);
       const t = await trx
         .insertInto('tenders')
         .values({
           company_id: ctx.companyId!,
           number,
+          deal_no: number,
+          ...(input.salesStage && { sales_stage: input.salesStage }),
+          ...(input.dealType && { deal_type: input.dealType }),
           title: input.title!.trim(),
           end_client: input.endClient ?? null,
           project_ref: input.projectRef ?? null,
@@ -376,7 +513,16 @@ export class TendersService {
     if (input.reviewNote !== undefined) set.review_note = input.reviewNote;
     if (input.probability !== undefined) set.probability = input.probability;
     if (input.masterSheetPath !== undefined) set.master_sheet_path = input.masterSheetPath;
+    if (input.dealType !== undefined) set.deal_type = input.dealType;
+    if (input.salesStage !== undefined) {
+      if (!DEAL_STAGES.includes(input.salesStage))
+        throw new BadRequestException(`Unknown stage '${input.salesStage}'`);
+      set.sales_stage = input.salesStage;
+      // The stage sets the chance unless one was given.
+      if (input.probability === undefined) set.probability = STAGE_PROBABILITY[input.salesStage];
+    }
     if (!Object.keys(set).length) throw new BadRequestException('Nothing to change');
+    set.last_activity_at = new Date();
     await this.db.transaction().execute(async (trx) => {
       const before = await this.lock(trx, ctx, id);
       await trx
@@ -401,8 +547,9 @@ export class TendersService {
     this.assert(ctx, MANAGE);
     await this.db.transaction().execute(async (trx) => {
       const t = await this.lock(trx, ctx, id);
-      if (t.status !== 'open') throw new ConflictException('The tender is closed: reopen it first');
+      if (t.status !== 'open') throw new ConflictException('The deal is closed: reopen it first');
       await this.insertBid(trx, ctx, id, b);
+      await touchDeals(trx, { tenderId: id });
     });
     return this.get(ctx, id);
   }
@@ -430,6 +577,11 @@ export class TendersService {
   }
 
   /** One bid wins: the others are closed as lost to another integrator. */
+  pipeline(ctx: RequestContext) {
+    this.assert(ctx, READ);
+    return dealPipeline(this.db, ctx.companyId!);
+  }
+
   async award(ctx: RequestContext, id: string, bidId: string, note?: string | null) {
     this.assert(ctx, MANAGE);
     await this.db.transaction().execute(async (trx) => {
@@ -438,6 +590,31 @@ export class TendersService {
       await this.awardIn(trx, ctx, id, bidId, note ?? null);
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * A quotation under the deal became a sales order: its bid wins the deal
+   * (the deal's other quotes are lost or alternatives). Nothing happens when
+   * the deal is already closed or the quote has no bid.
+   */
+  async awardQuote(trx: Kysely<DB>, ctx: RequestContext, tenderId: string, quoteNumber: string) {
+    const t = await trx
+      .selectFrom('tenders')
+      .select(['status'])
+      .where('id', '=', tenderId)
+      .where('company_id', '=', ctx.companyId!)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!t || t.status !== 'open') return;
+    const bid = await trx
+      .selectFrom('tender_bids')
+      .select('id')
+      .where('tender_id', '=', tenderId)
+      .where('quote_number', '=', quoteNumber)
+      .where('kind', '=', 'bid')
+      .orderBy('created_at')
+      .executeTakeFirst();
+    if (bid) await this.awardIn(trx, ctx, tenderId, bid.id, `Order received on ${quoteNumber}`);
   }
 
   private async awardIn(
@@ -552,12 +729,22 @@ export class TendersService {
   }
 
   /** No bid won (the project went elsewhere or was cancelled). */
-  async close(ctx: RequestContext, id: string, outcome: 'lost' | 'cancelled', reason: string) {
+  async close(
+    ctx: RequestContext,
+    id: string,
+    outcome: 'lost' | 'cancelled',
+    reason: string,
+    reasonCode?: LostReasonCode,
+  ) {
     this.assert(ctx, MANAGE);
+    if (outcome === 'lost' && !reasonCode)
+      throw new BadRequestException('Choose why the deal was lost');
     await this.db.transaction().execute(async (trx) => {
       const t = await this.lock(trx, ctx, id);
-      if (t.status !== 'open') throw new ConflictException('The tender is already closed');
-      const why = `Tender ${outcome === 'lost' ? 'lost' : 'cancelled'}: ${reason}`;
+      if (t.status !== 'open') throw new ConflictException('The deal is already closed');
+      const label = reasonCode ? LOST_REASON_LABEL[reasonCode] : null;
+      const text = [label, reason.trim()].filter(Boolean).join(': ');
+      const why = `Deal ${outcome === 'lost' ? 'lost' : 'cancelled'}: ${text}`;
       const bids = await trx
         .updateTable('tender_bids')
         .set({ outcome: 'lost', outcome_reason: why })
@@ -569,7 +756,8 @@ export class TendersService {
         .updateTable('tenders')
         .set({
           status: outcome,
-          close_reason: reason,
+          close_reason: text,
+          lost_reason_code: outcome === 'lost' ? reasonCode! : null,
           closed_at: new Date(),
           updated_at: new Date(),
         })
@@ -587,7 +775,7 @@ export class TendersService {
         action: `tender.${outcome}`,
         entityType: 'tender',
         entityId: id,
-        after: { reason },
+        after: { reason: text, reasonCode: reasonCode ?? null },
       });
     });
     return this.get(ctx, id);
@@ -610,7 +798,9 @@ export class TendersService {
           status: 'open',
           winner_bid_id: null,
           close_reason: null,
+          lost_reason_code: null,
           closed_at: null,
+          last_activity_at: new Date(),
           updated_at: new Date(),
         })
         .where('id', '=', id)
@@ -1008,6 +1198,60 @@ export class TendersService {
       .sort((a, b) => b.won - a.won || b.bids - a.bids);
   }
 
+  /** Keep a long-running deal open: the expiry moves to `until`. */
+  async extendExpiry(ctx: RequestContext, id: string, until: string, reason: string) {
+    this.assert(ctx, MANAGE);
+    await this.db.transaction().execute(async (trx) => {
+      const t = await this.lock(trx, ctx, id);
+      if (t.status !== 'open') throw new ConflictException('Only an open deal can be extended');
+      if (until <= new Date().toISOString().slice(0, 10))
+        throw new BadRequestException('Extend to a date in the future');
+      await trx
+        .updateTable('tenders')
+        .set({
+          expiry_extended_to: until,
+          expiry_extension_reason: reason,
+          expiry_warned_at: null,
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'tender.extended',
+        entityType: 'tender',
+        entityId: id,
+        before: { expiry_extended_to: t.expiry_extended_to },
+        after: { expiry_extended_to: until, reason },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Deal ID of a new deal: an archived quote's running number when the deal
+   * is made from one (SHA-QT-26-690 → 690) and no deal has it yet, else the
+   * next number from the deal counter.
+   */
+  private async allocateDealNo(trx: Kysely<DB>, companyId: string, bids: BidInput[]) {
+    const fromQuotes = bids
+      .map((b) => /^SHA-QT-\d{2}-(\d+)$/.exec(b.legacyQuoteNumber ?? b.quoteNumber ?? '')?.[1])
+      .filter((x): x is string => !!x)
+      .map(Number)
+      .sort((a, b) => a - b);
+    for (const n of fromQuotes) {
+      const taken = await trx
+        .selectFrom('tenders')
+        .select('id')
+        .where('company_id', '=', companyId)
+        .where('deal_no', '=', String(n))
+        .executeTakeFirst();
+      if (taken) continue;
+      await this.sequences.advanceDealPast(trx, companyId, n);
+      return n;
+    }
+    return this.sequences.nextDealNo(trx, companyId);
+  }
+
   private async lock(trx: Kysely<DB>, ctx: RequestContext, id: string) {
     const t = await trx
       .selectFrom('tenders')
@@ -1147,4 +1391,63 @@ export class TendersService {
         throw e;
       });
   }
+}
+
+/**
+ * Daily: open deals past their expiry (1 year after the last activity, or
+ * the date they were extended to) close as lost, reason expired; owners of
+ * deals expiring within 30 days are listed for a warning.
+ */
+export async function expireDeals(trx: Kysely<DB>, companyId: string, today = new Date()) {
+  const day = today.toISOString().slice(0, 10);
+  const expired = await trx
+    .selectFrom('tenders as t')
+    .select(['t.id', 't.deal_no', 't.title'])
+    .where('t.company_id', '=', companyId)
+    .where('t.status', '=', 'open')
+    .where(sql<boolean>`${EXPIRES_ON} < ${day}`)
+    .where(NO_ORDER)
+    .execute();
+  for (const t of expired) {
+    const why = `Deal lost: ${LOST_REASON_LABEL.expired}`;
+    const bids = await trx
+      .updateTable('tender_bids')
+      .set({ outcome: 'lost', outcome_reason: why })
+      .where('tender_id', '=', t.id)
+      .where('kind', '!=', 'budgetary')
+      .where('outcome', '=', 'open')
+      .returning(['opportunity_id'])
+      .execute();
+    await trx
+      .updateTable('tenders')
+      .set({
+        status: 'lost',
+        lost_reason_code: 'expired',
+        close_reason: LOST_REASON_LABEL.expired,
+        closed_at: today,
+        updated_at: today,
+      })
+      .where('id', '=', t.id)
+      .execute();
+    const opps = bids.map((b) => b.opportunity_id).filter((x): x is string => !!x);
+    if (opps.length)
+      await trx
+        .updateTable('opportunities')
+        .set({ stage: 'lost', probability: 0, closed_at: today, lost_reason: why })
+        .where('id', 'in', opps)
+        .where('stage', 'not in', ['won', 'lost'])
+        .execute();
+  }
+  const soon = new Date(today.getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
+  const warn = await trx
+    .updateTable('tenders as t')
+    .set({ expiry_warned_at: today })
+    .where('t.company_id', '=', companyId)
+    .where('t.status', '=', 'open')
+    .where('t.expiry_warned_at', 'is', null)
+    .where(sql<boolean>`${EXPIRES_ON} <= ${soon}`)
+    .where(NO_ORDER)
+    .returning(['t.id', 't.deal_no', 't.title', 't.created_by', EXPIRES_ON.as('expires_on')])
+    .execute();
+  return { expired, warn };
 }
