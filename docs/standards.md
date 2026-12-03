@@ -45,5 +45,13 @@ quotations, for several options and to several bidders (integrators).
 - Quotation: `SHA-QT-<YY>-<DEAL>-<bidder letter><option>`, e.g.
   `SHA-QT-26-691-B2` (integrator B, option 2); revision adds `-R1`.
 - Archived quotes keep their printed numbers; each counts as its own deal.
+- Bidder letters were withdrawn (they tell an integrator we quote others).
+  Proposed instead: `SHA-QT-<YY>-<DEAL>-<NN>` (next quote under the deal),
+  revision `-R1`; integrator and option are fields, not part of the number.
+- Pipeline: one deal = one entry (winning quote, else the one marked likely,
+  else highest/lowest, TBD). Quotes never add to the pipeline themselves.
+- Won: the user marks the deal won by picking the winning quote and option.
+  Its other options close as not chosen, other integrators' quotes as lost
+  (with a reason). The sales order is created from that quote and option.
 
 Open: sales order format (proposed `SHA-SO-<YY>-<DEAL>-<NNN>`, same pattern).
