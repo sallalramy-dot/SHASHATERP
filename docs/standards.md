@@ -14,7 +14,11 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - A deal is one end-user requirement. It has one deal ID that never
   restarts. It continues the old quotation counter (next is 691), so it
   never clashes with archived quote numbers.
-- The separate tender number (SHA-TND) is dropped: the deal replaces it.
+- There is no tender and no separate opportunity: only the deal. Under the
+  deal, quotes go to one customer (direct) or to several bidders. The
+  ERP's tenders and opportunities are folded into deals; existing records
+  (including the go-live tenders) are converted, not lost. SHA-TND is
+  dropped.
 - One won deal is one project. The project uses the deal ID
   ("Project 691"); there is no separate project number.
 
