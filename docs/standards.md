@@ -227,3 +227,25 @@ Rami: the store is inside the factory; SHASHAT has demo and rental units.
 
 Rami does not want to involve them yet; nothing is blocked. The review
 doc lists the questions (chart, VAT, designated zones, demo/rental units).
+
+## 8. Deal stages (agreed 2026-12-03)
+
+| Stage               | Means                                 | Default chance |
+| ------------------- | ------------------------------------- | -------------- |
+| New requirement     | End user need received                | 10%            |
+| Pre-sales           | Engineers preparing BoQ/BoM           | 20%            |
+| Quoted              | Quote(s) sent                         | 40%            |
+| Negotiation         | Price or spec discussion, shortlisted | 60%            |
+| Won                 | PO received; becomes a project        | 100%           |
+| Lost                | Reason required                       | 0%             |
+| On hold / Cancelled | End user paused or dropped it         | —              |
+
+- A quoted deal with no PO after 1 year becomes Lost automatically (reason:
+  expired).
+- Rental: payment before the event is the default for new or one-off
+  customers; regular customers can be on credit (agreed).
+
+## Not decided yet
+
+- Timesheets (engineers' hours to project cost): not in the first build
+  unless Rami asks.
