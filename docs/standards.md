@@ -1,57 +1,105 @@
 # SHASHAT ERP codes and standards
 
-The codes and numbering rules agreed with Rami, one area at a time.
-Each entry says what was agreed and when. The ERP follows this file.
+The codes and numbering rules agreed with Rami, one area at a time. Each
+section says when it was agreed. The ERP follows this file.
 
-## 1. Customer-facing document numbers (agreed 2026-12-03)
+Guiding rule (Rami, 2026-12-03): strong enough for a corporate, easy to use.
+Numbers stay short and only identify (deal + sequence). Everything else
+(integrator, option, part, project stage) is a field you can filter on.
 
-Pattern: `SHA-<TYPE>-<YY>-<DEAL>-<NNN>`
+## 1. The deal and the full cycle (accepted for now, 2026-12-03)
 
-| Part | Meaning                                                              |
-| ---- | -------------------------------------------------------------------- |
-| SHA  | SHASHAT                                                              |
-| TYPE | INV invoice, CN credit note, DN delivery note                        |
-| YY   | Two-digit year the document is issued (26 = 2026)                    |
-| DEAL | The deal ID: the quotation running number (690 in SHA-QT-26-690)     |
-| NNN  | Running number for that document type, restarts at 001 every January |
+### Deal ID
 
-Examples: `SHA-INV-26-690-070`, `SHA-CN-26-690-001`, `SHA-DN-26-690-012`.
+- A deal is one end-user requirement. It has one deal ID that never
+  restarts. It continues the old quotation counter (next is 691), so it
+  never clashes with archived quote numbers.
+- The separate tender number (SHA-TND) is dropped: the deal replaces it.
+- One won deal is one project. The project uses the deal ID
+  ("Project 691"); there is no separate project number.
 
-Rules:
+### Number pattern
 
-- The deal ID never restarts, so every document of a deal can be recognised
-  by it. The running number restarts every year.
-- The running number is last, like quotations. Lists and the VAT register
-  sort by date, so grouping by deal when sorting by number is fine.
-- Invoices in 2026 continue after the archive: the last archived invoice is
-  SHA-INV-26-069, so the next is running number 070.
-- Year plus running number is unique and in issue order, which UAE VAT
-  needs for tax invoices.
+`SHA-<TYPE>-<YY>-<DEAL>-<NNN>`
 
-Unchanged:
+| Part | Meaning                                                  |
+| ---- | -------------------------------------------------------- |
+| SHA  | SHASHAT                                                  |
+| TYPE | QT, SO, PO, DN, INV, CN                                  |
+| YY   | Two-digit year the document is issued (26 = 2026)        |
+| DEAL | The deal ID, never restarts                              |
+| NNN  | Running number per document type, restarts every January |
 
-- Quotation `SHA-QT-<YY>-<NNN>`: the running number never restarts, only YY
-  changes (QT-20-339 … QT-26-690). Agreed 2026-11-30.
-- Tender `SHA-TND-<YY>-<NNN>`, restarts every year.
+- A document with no deal drops the deal part and takes the next number
+  from the same running sequence: `SHA-PO-26-014`.
+- The running number is last (Rami's choice). Lists and the VAT register
+  sort by date.
+- Year + running number is unique and in issue order, as UAE VAT needs.
+- 2026 invoices continue after the archive (last SHA-INV-26-069 → 070).
+- The deal on a document is filled from its source document (SO → DN →
+  INV), never typed, because a tax invoice number cannot change once issued.
 
-## 1a. Deal ID and quotations under a deal (proposed 2026-12-03, awaiting Rami)
+### Quotations
 
-Rami: one deal ID per end-user requirement. Under it SHASHAT issues several
-quotations, for several options and to several bidders (integrators).
+- `SHA-QT-<YY>-<DEAL>-<NN>`: the next quote under the deal, e.g.
+  `SHA-QT-26-691-01` to integrator A, `-02` to integrator B. Revision adds
+  `-R1`.
+- No integrator letters or codes in the number: they would tell an
+  integrator that we quote others. Integrator and option are fields.
+- Options (1, 2, 3) stay inside one quotation.
+- Archived quotes keep their printed numbers (SHA-QT-YY-NNN); each counts as
+  its own deal.
 
-- Deal ID: own running number that never restarts; continues the quotation
-  counter (next 691) so it never clashes with archived quote numbers.
-  Replaces the separate tender number (SHA-TND).
-- Quotation: `SHA-QT-<YY>-<DEAL>-<bidder letter><option>`, e.g.
-  `SHA-QT-26-691-B2` (integrator B, option 2); revision adds `-R1`.
-- Archived quotes keep their printed numbers; each counts as its own deal.
-- Bidder letters were withdrawn (they tell an integrator we quote others).
-  Proposed instead: `SHA-QT-<YY>-<DEAL>-<NN>` (next quote under the deal),
-  revision `-R1`; integrator and option are fields, not part of the number.
-- Pipeline: one deal = one entry (winning quote, else the one marked likely,
-  else highest/lowest, TBD). Quotes never add to the pipeline themselves.
-- Won: the user marks the deal won by picking the winning quote and option.
-  Its other options close as not chosen, other integrators' quotes as lost
-  (with a reason). The sales order is created from that quote and option.
+### Pipeline and won/lost
 
-Open: sales order format (proposed `SHA-SO-<YY>-<DEAL>-<NNN>`, same pattern).
+- One deal = one pipeline entry, with one stage and one probability. Value:
+  the winning quote if won, else the quote marked likely, else the lowest
+  quote. Quotes never add to the pipeline themselves. Win rate counts deals.
+- Mark won: pick the winning quote and option. Its other options close as
+  not chosen, other integrators' quotes as lost. A lost reason is required
+  (price, spec, timing, integrator lost the main contract, other).
+- The sales order is created from the winning quote and option.
+
+### Full cycle (example deal 691)
+
+| Step                    | Document / number                                   |
+| ----------------------- | --------------------------------------------------- |
+| Requirement             | Deal 691                                            |
+| Quotes                  | SHA-QT-26-691-01, -02                               |
+| Won                     | quote -02, option 2                                 |
+| Sales order             | SHA-SO-26-691-001                                   |
+| Project 691, stages 1–9 | see below                                           |
+| Supplier PO             | SHA-PO-26-691-013 (stock: SHA-PO-26-014)            |
+| Goods received          | GRN-26-0001 (deal in a field)                       |
+| Supplier invoice        | BILL-26-0001                                        |
+| Delivery note           | SHA-DN-26-691-012                                   |
+| Invoice / credit note   | SHA-INV-26-691-070 / SHA-CN-26-691-001              |
+| Customer receipt        | RV-26-0001, linked to the invoice and deal          |
+| Deal page 691           | all documents, % complete, invoiced vs paid, profit |
+
+### Project stages and billing milestones
+
+| Stage                      | Done when                     | Default milestone |
+| -------------------------- | ----------------------------- | ----------------- |
+| 1 Kick-off / PO received   | customer PO + advance terms   | M1 Advance 30%    |
+| 2 Engineering / submittals | submittal approved            |                   |
+| 3 Procurement              | supplier POs placed, received |                   |
+| 4 Production / assembly    | QC passed                     |                   |
+| 5 Delivery                 | DN signed                     | M2 Delivery 60%   |
+| 6 Installation + T&C       | T&C certificate signed        | M3 T&C 5%         |
+| 7 Handover                 | handover certificate          | M4 Handover 5%    |
+| 8 Warranty / DLP           | DLP period ends               | retention release |
+| 9 Closed                   | all invoiced and paid         |                   |
+
+- An invoice is raised only from a milestone marked done, with its proof
+  attached. Amount = milestone % of the contract. An exception needs a
+  manager's approval.
+- 30/60/5/5 is the default template; each project can change it.
+
+## 2. Internal document numbers (proposed, 2026-12-03)
+
+- Internal-only documents: `<PREFIX>-<YY>-<NNNN>`, restart every January,
+  e.g. GRN-26-0001, GI, TRF, ADJ, CNT, MO, JV, PV, RV, BILL, PR, LV, OT, EXP,
+  MR, WO, ST, RMA. The deal is a field.
+- Supplier-facing: `SHA-RFQ-…` and `SHA-PO-…` follow section 1.
+- Master records never restart: EMP-0001, FA-00001, IB-00001.
