@@ -240,8 +240,11 @@ doc lists the questions (chart, VAT, designated zones, demo/rental units).
 | Lost                | Reason required                       | 0%             |
 | On hold / Cancelled | End user paused or dropped it         | —              |
 
-- A quoted deal with no PO after 1 year becomes Lost automatically (reason:
-  expired).
+- A quoted deal with no PO becomes Lost automatically (reason: expired) 1
+  year after its last activity (new quote or revision, logged follow-up,
+  call or meeting), not after the first quote. Long deals stay alive while
+  they are worked on. The owner is warned 30 days before expiry and can
+  extend it with a reason and a new expected date.
 - Rental: payment before the event is the default for new or one-off
   customers; regular customers can be on credit (agreed).
 
