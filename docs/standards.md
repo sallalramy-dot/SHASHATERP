@@ -107,3 +107,20 @@ Numbers stay short and only identify (deal + sequence). Everything else
   MR, WO, ST, RMA. The deal is a field.
 - Supplier-facing: `SHA-RFQ-…` and `SHA-PO-…` follow section 1.
 - Master records never restart: EMP-0001, FA-00001, IB-00001.
+
+## 3. Customer and supplier codes (agreed 2026-12-03)
+
+- Customers `SHA-CUS-0001`, suppliers `SHA-SUP-0001`. Plain running numbers
+  that never restart; past 9999 the number simply grows to 5 digits.
+- Existing CUS-00001 / SUP-00001 codes are renamed to the new format.
+- One record per legal entity: TRN unique. Branches and sites are addresses
+  under the customer. A company that is both customer and supplier is one
+  company with two roles. The role on a deal (end user, integrator,
+  consultant, contractor) is set per deal.
+
+## Project stage notes (Rami, 2026-12-03)
+
+- Installation and T&C (stage 6) apply only when the deal's terms include
+  installation; otherwise the project skips it.
+- BoQ / BoM is prepared by the pre-sales engineers before the quote, under
+  the deal. Stage 2 after award covers submittals and final engineering.
