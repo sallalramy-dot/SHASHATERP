@@ -193,3 +193,22 @@ the ERP's starter chart is the standard, with these additions.
   invoice.
 - The accountant (VAT) and auditor (corporate tax) review the chart and
   codes before go-live.
+
+## 7. Warehouses and locations (proposed 2026-12-03)
+
+Rami: the store is inside the factory; SHASHAT has demo and rental units.
+
+| Warehouse | What it holds                                               |
+| --------- | ----------------------------------------------------------- |
+| MAIN      | The store in the factory (A-01-03 rack-shelf-bin locations) |
+| PROD      | Production floor: material issued to a production order     |
+| DEMO      | Demo units, each serial-numbered                            |
+| RENT      | Rental fleet when in the store                              |
+| SITE-691  | Per deal: delivered to site, not yet installed or returned  |
+
+- Demo and rental units are serial-numbered so each unit's history (where,
+  which customer, condition) is known. A unit out on rental moves to the
+  customer's site location and back.
+- Rental agreement: `SHA-RNT-<YY>-<DEAL>-<NNN>`, same pattern as section 1.
+- Whether demo/rental units are stock or fixed assets (depreciated) is for
+  the auditor to confirm.
