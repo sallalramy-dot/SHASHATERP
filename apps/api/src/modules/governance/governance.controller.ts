@@ -14,6 +14,7 @@ import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-conte
 import { zbody } from '../../common/zod-validation.pipe';
 import { GovernanceService } from './governance.service';
 import { JOBS, JobName, JobsService } from './jobs.service';
+import { reportPeriod } from '../../common/query-dates';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date as YYYY-MM-DD');
 const ruleBody = z.object({
@@ -130,6 +131,7 @@ export class GovernanceController {
   @Get('control-report')
   @RequirePermissions('governance.read')
   controlReport(@Ctx() ctx: RequestContext, @Query('from') from: string, @Query('to') to: string) {
+    reportPeriod(from, to);
     return this.governance.controlReport(ctx, from, to);
   }
 

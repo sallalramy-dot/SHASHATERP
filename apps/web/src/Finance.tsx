@@ -3625,7 +3625,9 @@ function Aging({
                   {label(c)}
                 </th>
               ))}
-              <th className="num">Advances</th>
+              <th className="num" title="Received and not yet applied to an invoice">
+                Advances
+              </th>
               <th className="num">Total</th>
             </tr>
           </thead>
@@ -3651,7 +3653,7 @@ function Aging({
                   {money(r.totals[c])}
                 </td>
               ))}
-              <td />
+              <td className="num">{money(r.totals.unapplied)}</td>
               <td className="num">{money(r.totals.total)}</td>
             </tr>
           </tbody>

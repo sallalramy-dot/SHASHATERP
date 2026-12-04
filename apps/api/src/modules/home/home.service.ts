@@ -104,6 +104,17 @@ export class HomeService {
           ),
         )
         .where(sql<boolean>`data->>'net' ~ '^-?[0-9.]+$'`)
+        // Ones brought live at go-live are already in the ERP's own invoices.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('customer_invoices as ci')
+                .select('ci.id')
+                .whereRef('ci.company_id', '=', 'legacy_documents.company_id')
+                .whereRef('ci.number', '=', 'legacy_documents.number'),
+            ),
+          ),
+        )
         .where(
           'document_date',
           '>=',
@@ -184,13 +195,18 @@ export class HomeService {
     }
 
     if (can('sales.orders.read')) {
+      // Backlog: what is still to invoice on open orders, not their full value.
       const b = await this.db
-        .selectFrom('reporting.order_backlog')
+        .selectFrom('reporting.order_backlog as o')
         .select([
-          sql<string>`COALESCE(sum(order_value), 0)`.as('value'),
+          sql<string>`COALESCE(sum(GREATEST(0, o.order_value - COALESCE((
+            SELECT sum(CASE WHEN i.kind = 'credit_note' THEN -1 ELSE 1 END * i.subtotal)
+              FROM customer_invoices i
+             WHERE i.sales_order_id = o.sales_order_id
+               AND i.status IN ('posted', 'partially_paid', 'paid')), 0))), 0)`.as('value'),
           sql<string>`count(*)`.as('count'),
         ])
-        .where('company_id', '=', companyId)
+        .where('o.company_id', '=', companyId)
         .executeTakeFirstOrThrow();
       kpis.backlog = { value: n(b.value), count: n(b.count) };
     }

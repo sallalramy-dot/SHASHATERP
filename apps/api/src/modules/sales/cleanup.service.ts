@@ -20,8 +20,10 @@ import { formatNumber, yearIn } from '../organization/sequences.service';
  *     (a 2025 receipt is RV-2025-…, not RV-2026-…), in date order.
  *  3. Receipts converted at go-live that pay nothing: applied to the one open
  *     invoice of the same customer for exactly the unapplied amount.
- *  4. Demo data: the demo opening journal is reversed; demo customers are
- *     made inactive and the demo project cancelled (nothing is deleted).
+ *  4. Demo data: the demo opening journal is reversed; demo customers (by
+ *     code), the demo bank and the demo project are made inactive or
+ *     cancelled (nothing is deleted).
+ *  5. Converted invoices with no due date get one from their payment terms.
  *
  * Runs again safely: each step only takes what is not done yet. A dry run
  * does it all in a transaction that is rolled back.
@@ -60,6 +62,7 @@ export class CleanupService {
         const receipts = await this.receipts(trx, companyId, thisYear);
         const applied = await this.applyReceipts(trx, companyId);
         const demo = await this.demo(trx, ctx);
+        const dueDates = await this.dueDates(trx, companyId);
         const report = {
           dry_run: opts.dryRun,
           totals: {
@@ -69,11 +72,14 @@ export class CleanupService {
             demo_journals_reversed: demo.journals.length,
             demo_customers_inactive: demo.customers.length,
             demo_projects_cancelled: demo.projects.length,
+            demo_banks_inactive: demo.banks.length,
+            invoices_due_dated: dueDates.length,
           },
           sales_orders: orders,
           receipts,
           applied,
           demo,
+          due_dates: dueDates,
         };
         if (opts.dryRun) throw new DryRun(report);
         await this.audit.record(trx, ctx, {
@@ -316,6 +322,66 @@ export class CleanupService {
       .where('status', '!=', 'cancelled')
       .returning(['code', 'name'])
       .execute();
-    return { journals: journals.map((j) => j.number), customers, projects };
+    // A demo bank holds nothing once its journal is reversed: it leaves the lists.
+    const banks = await trx
+      .updateTable('bank_accounts')
+      .set({ is_active: false })
+      .where('company_id', '=', companyId)
+      .where('is_active', '=', true)
+      .where('name', 'ilike', 'Demo%')
+      .where(
+        sql<boolean>`(SELECT coalesce(sum(e.debit - e.credit), 0) FROM gl_entries e
+                       WHERE e.account_id = bank_accounts.account_id) = 0`,
+      )
+      .returning(['code', 'name'])
+      .execute();
+    return { journals: journals.map((j) => j.number), customers, projects, banks };
+  }
+
+  /**
+   * Converted invoices with no due date get one from their payment terms
+   * ("30 days", "Net 60", "60 days from invoice"), read from the invoice, its
+   * order or the customer. Terms in percentages or stages give no date: the
+   * invoice stays due on its date, as ageing counts it.
+   */
+  private async dueDates(trx: Kysely<DB>, companyId: string) {
+    const rows = await trx
+      .selectFrom('customer_invoices as i')
+      .leftJoin('sales_orders as so', 'so.id', 'i.sales_order_id')
+      .innerJoin('customers as c', 'c.id', 'i.customer_id')
+      .select([
+        'i.id',
+        'i.number',
+        sql<string>`to_char(i.invoice_date, 'YYYY-MM-DD')`.as('date'),
+        'i.payment_terms as invoice_terms',
+        'so.payment_terms as order_terms',
+        'c.payment_terms as customer_terms',
+      ])
+      .where('i.company_id', '=', companyId)
+      .where('i.due_date', 'is', null)
+      .where('i.kind', '=', 'invoice')
+      .execute();
+    const days = (t: string | null) => {
+      const m = /(?:net\s*(\d{1,3}))|(\d{1,3})\s*days?/i.exec(t ?? '');
+      if (!m || /%/.test(t ?? '')) return null;
+      return Number(m[1] ?? m[2]);
+    };
+    const done: { invoice: string; due: string; terms: string }[] = [];
+    for (const r of rows) {
+      const terms = [r.invoice_terms, r.order_terms, r.customer_terms].find(
+        (t) => days(t) !== null,
+      );
+      if (!terms) continue;
+      const due = new Date(Date.parse(`${r.date}T00:00:00Z`) + days(terms)! * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      await trx
+        .updateTable('customer_invoices')
+        .set({ due_date: due })
+        .where('id', '=', r.id)
+        .execute();
+      done.push({ invoice: r.number ?? '', due, terms });
+    }
+    return done;
   }
 }

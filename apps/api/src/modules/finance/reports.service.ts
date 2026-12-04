@@ -294,21 +294,29 @@ export class ReportsService {
             .where('d.status', 'in', ['posted', 'partially_paid'])
             .execute();
     const unapplied = await this.db
-      .selectFrom('payments')
+      .selectFrom('payments as u')
+      .leftJoin('customers as c', (j) =>
+        j.onRef('c.id', '=', 'u.party_id').on('u.party_type', '=', 'customer'),
+      )
+      .leftJoin('suppliers as s', (j) =>
+        j.onRef('s.id', '=', 'u.party_id').on('u.party_type', '=', 'supplier'),
+      )
       .select([
-        'id',
-        'number',
-        'party_id',
-        'payment_date',
-        'currency',
-        'fx_rate',
-        'amount',
-        'allocated',
+        'u.id',
+        'u.number',
+        'u.party_id',
+        'u.payment_date',
+        'u.currency',
+        'u.fx_rate',
+        'u.amount',
+        'u.allocated',
+        sql<string>`COALESCE(c.name, s.name, '')`.as('party_name'),
+        sql<string>`COALESCE(c.code, s.code, '')`.as('party_code'),
       ])
-      .where('company_id', '=', companyId)
-      .where('direction', '=', kind === 'ar' ? 'in' : 'out')
-      .where('status', '=', 'posted')
-      .where(sql<boolean>`amount > allocated`)
+      .where('u.company_id', '=', companyId)
+      .where('u.direction', '=', kind === 'ar' ? 'in' : 'out')
+      .where('u.status', '=', 'posted')
+      .where(sql<boolean>`u.amount > u.allocated`)
       .execute();
     const buckets = ['current', '1_30', '31_60', '61_90', 'over_90'] as const;
     const bucket = (due: string | null) => {
@@ -342,7 +350,8 @@ export class ReportsService {
       const sign = d.kind === 'credit_note' ? -1 : 1;
       const open = D(d.total).minus(d.amount_paid).times(sign);
       const base = open.times(d.fx_rate).toDecimalPlaces(2);
-      const { days, b } = bucket(d.due_date);
+      // No due date: due on the invoice date, as the home page counts it.
+      const { days, b } = bucket(d.due_date ?? d.date);
       const p = parties.get(d.party_id) ?? {
         party_id: d.party_id,
         party_name: d.party_name,
@@ -361,13 +370,20 @@ export class ReportsService {
         bucket: b,
       };
     });
+    // Money received (or paid) and not yet applied is its own column, for every
+    // party, so the buckets plus unapplied always add up to the total.
     for (const u of unapplied) {
-      const p = parties.get(u.party_id);
+      const p = parties.get(u.party_id) ?? {
+        party_id: u.party_id,
+        party_name: u.party_name,
+        party_code: u.party_code,
+        total: D(0),
+        ...Object.fromEntries(buckets.map((x) => [x, D(0)])),
+      };
       const base = D(u.amount).minus(u.allocated).times(u.fx_rate).toDecimalPlaces(2).neg();
-      if (p) {
-        p.unapplied = ((p.unapplied as Decimal | undefined) ?? D(0)).plus(base);
-        p.total = p.total.plus(base);
-      }
+      p.unapplied = ((p.unapplied as Decimal | undefined) ?? D(0)).plus(base);
+      p.total = p.total.plus(base);
+      parties.set(u.party_id, p);
     }
     const summary = [...parties.values()]
       .map((p) =>
@@ -377,7 +393,7 @@ export class ReportsService {
       )
       .sort((a, b) => Number(b.total) - Number(a.total));
     const totals = Object.fromEntries(
-      [...buckets, 'total'].map((b) => [
+      [...buckets, 'unapplied', 'total'].map((b) => [
         b,
         summary.reduce((s, p) => s.plus((p[b] as string) ?? 0), D(0)).toFixed(2),
       ]),

@@ -682,6 +682,15 @@ describe('go-live of pre-ERP records (e2e)', () => {
         .executeTakeFirstOrThrow();
       expect(paid.status).toBe('paid');
     }
+    // Ageing: the buckets and the unapplied money add up to the total.
+    const ar = (await admin.get('/finance/reports/aging/ar').expect(200)).body;
+    const sum = ['current', '1_30', '31_60', '61_90', 'over_90', 'unapplied'].reduce(
+      (a, k) => a + Number(ar.totals[k] ?? 0),
+      0,
+    );
+    expect(sum).toBeCloseTo(Number(ar.totals.total), 2);
+    // A report asked for without its dates says so, rather than failing.
+    await admin.get('/service/reports/sla').expect(400);
     // A second run finds nothing left to do.
     const again = (await admin.post('/migration/cleanup').send({ dryRun: false }).expect(201)).body;
     expect(again.totals).toMatchObject({
