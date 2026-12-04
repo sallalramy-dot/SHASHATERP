@@ -100,8 +100,10 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - Those older years were settled outside the ERP: nothing of them reaches
   the ledger. An invoice the archive still shows open is marked "settled
   before the ERP" and listed for review.
-- History orders and POs are numbered `SHA-SO-YY-DEAL-NNN` with YY the year
-  issued, so this year's counters are not touched. Supplier POs keep their
+- Orders and receipts carried over take the number of the year they were
+  issued: `SHA-SO-YY-DEAL-NNN` with NNN running within that year, and
+  `RV-YYYY-NNNNNN` by the date received. This year's counters are not touched
+  by earlier years. Supplier POs keep their
   printed number and become closed purchase orders on their project.
 - Each quote carries the real lines of its costing workbook and is edited in
   the ERP. The workbook stays one click away (Open sheet, Excel online,

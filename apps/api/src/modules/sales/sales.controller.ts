@@ -22,6 +22,7 @@ import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { QuotationsService } from './quotations.service';
 import { SalesOrdersService } from './sales-orders.service';
 import { LiveDealsService } from './live-deals.service';
+import { CleanupService } from './cleanup.service';
 
 const num = (int: number, scale: number) =>
   z
@@ -184,6 +185,7 @@ export class SalesController {
     private readonly orders: SalesOrdersService,
     private readonly settings: SalesSettingsService,
     private readonly liveDealsService: LiveDealsService,
+    private readonly cleanupService: CleanupService,
   ) {}
 
   // Settings --------------------------------------------------------------
@@ -318,6 +320,15 @@ export class SalesController {
     @Body(zbody(z.object({ dryRun: z.boolean() }))) b: { dryRun: boolean },
   ) {
     return this.liveDealsService.run(ctx, b);
+  }
+
+  @Post('migration/cleanup')
+  @RequirePermissions('migration.load')
+  cleanup(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(z.object({ dryRun: z.boolean() }))) b: { dryRun: boolean },
+  ) {
+    return this.cleanupService.run(ctx, b);
   }
 
   @Post('quotations/:id/revise')

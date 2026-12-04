@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { QuotationsService } from '../src/modules/sales/quotations.service';
 import { as, createUser, setup, teardown, TestContext } from './helpers';
 
@@ -578,6 +579,116 @@ describe('go-live of pre-ERP records (e2e)', () => {
     });
     await admin.post(`/quotations/${acc.id}/workbook-link`).send({ tab: 'T1' }).expect(409);
     await admin.post(`/quotations/${acc.id}/workbook-link`).send({ tab: null }).expect(201);
+  });
+
+  it('cleans up numbers by the year issued, applies matching receipts and parks demo data', async () => {
+    const admin = await as(t, 'admin@test.local');
+    // Numbers as an earlier go-live left them: this year's counter on older documents.
+    const so = await t.db
+      .selectFrom('sales_orders')
+      .select(['id', 'number'])
+      .where('quotation_number', '=', 'SHA-QT-21-401')
+      .executeTakeFirstOrThrow();
+    await t.db
+      .updateTable('sales_orders')
+      .set({ number: 'SO-2026-000003' })
+      .where('id', '=', so.id)
+      .execute();
+    const rv = await t.db
+      .selectFrom('payments')
+      .select(['id', sql<string>`to_char(payment_date, 'YYYY')`.as('year')])
+      .where('direction', '=', 'in')
+      .where('notes', 'like', '%converted at go-live%')
+      .orderBy('payment_date')
+      .executeTakeFirstOrThrow();
+    await t.db
+      .updateTable('payments')
+      .set({ number: 'RV-2099-000050' })
+      .where('id', '=', rv.id)
+      .execute();
+    // A converted receipt that pays nothing, and the open invoice it matches.
+    const inv = await t.db
+      .selectFrom('customer_invoices')
+      .selectAll()
+      .where('status', 'in', ['posted', 'partially_paid'])
+      .executeTakeFirst();
+    let openInvoice: string | null = null;
+    if (inv) {
+      openInvoice = inv.id;
+      const open = (Number(inv.total) - Number(inv.amount_paid)).toFixed(2);
+      await t.db
+        .insertInto('payments')
+        .values({
+          company_id: t.companyId,
+          number: 'RV-TEST-1',
+          direction: 'in',
+          status: 'posted',
+          party_type: 'customer',
+          party_id: inv.customer_id,
+          bank_account_id: (
+            await t.db.selectFrom('bank_accounts').select('id').executeTakeFirstOrThrow()
+          ).id,
+          payment_date: '2026-03-01',
+          currency: 'AED',
+          amount: open,
+          amount_base: open,
+          allocated: '0',
+          method: 'bank_transfer',
+          notes: 'Received before the ERP; converted at go-live.',
+        })
+        .execute();
+    }
+    await admin.post('/customers').send({ name: 'DEMO 3.9', code: 'DEMO-39' });
+
+    const dry = (await admin.post('/migration/cleanup').send({ dryRun: true }).expect(201)).body;
+    expect(dry.totals.sales_orders_renumbered).toBeGreaterThanOrEqual(1);
+    expect(
+      (
+        await t.db
+          .selectFrom('sales_orders')
+          .select('number')
+          .where('id', '=', so.id)
+          .executeTakeFirstOrThrow()
+      ).number,
+    ).toBe('SO-2026-000003');
+
+    await admin.post('/migration/cleanup').send({ dryRun: false }).expect(201);
+    const deal = await t.db
+      .selectFrom('tenders')
+      .select('deal_no')
+      .where('title', '=', 'Old stadium')
+      .executeTakeFirstOrThrow();
+    expect(
+      (
+        await t.db
+          .selectFrom('sales_orders')
+          .select('number')
+          .where('id', '=', so.id)
+          .executeTakeFirstOrThrow()
+      ).number,
+    ).toBe(`SHA-SO-21-${deal.deal_no}-001`);
+    const rvAfter = await t.db
+      .selectFrom('payments')
+      .select('number')
+      .where('id', '=', rv.id)
+      .executeTakeFirstOrThrow();
+    expect(rvAfter.number).toMatch(new RegExp(`^RV-${rv.year}-\\d{6}$`));
+    expect(openInvoice).not.toBeNull();
+    if (openInvoice) {
+      const paid = await t.db
+        .selectFrom('customer_invoices')
+        .select(['status'])
+        .where('id', '=', openInvoice)
+        .executeTakeFirstOrThrow();
+      expect(paid.status).toBe('paid');
+    }
+    // A second run finds nothing left to do.
+    const again = (await admin.post('/migration/cleanup').send({ dryRun: false }).expect(201)).body;
+    expect(again.totals).toMatchObject({
+      sales_orders_renumbered: 0,
+      receipts_renumbered: 0,
+      receipts_applied: 0,
+    });
   });
 
   it('needs the migration load permission', async () => {

@@ -629,9 +629,13 @@ export class GoLiveService {
             .insertInto('sales_orders')
             .values({
               company_id: companyId,
-              number: opts.history
-                ? await this.historyNumber(trx, companyId, 'SO', orderDate, t.deal_no)
-                : await this.sequences.next(trx, companyId, 'sales_order'),
+              number: await this.sequences.issuedOn(
+                trx,
+                companyId,
+                'sales_order',
+                orderDate,
+                t.deal_no,
+              ),
               status: fullyInvoiced
                 ? 'completed'
                 : liveInvoices.length
@@ -888,7 +892,7 @@ export class GoLiveService {
             .insertInto('payments')
             .values({
               company_id: companyId,
-              number: await this.sequences.next(trx, companyId, 'receipt_voucher'),
+              number: await this.sequences.issuedOn(trx, companyId, 'receipt_voucher', date),
               direction: 'in',
               status: 'posted',
               party_type: 'customer',
@@ -1061,32 +1065,6 @@ export class GoLiveService {
       .where('number', '=', number)
       .executeTakeFirstOrThrow();
     return q.opportunity_id ?? q.id;
-  }
-
-  /**
-   * A document number for a history record: SHA-<TYPE>-YY-DEAL-NNN with YY the
-   * year it was issued and NNN counting within the deal, so the running
-   * counters of the current year are not touched.
-   */
-  async historyNumber(
-    trx: Kysely<DB>,
-    companyId: string,
-    type: 'SO' | 'PO',
-    date: string,
-    deal: string | number | null,
-  ) {
-    const base = `SHA-${type}-${date.slice(2, 4)}-${deal ? `${deal}-` : 'H'}`;
-    const table = type === 'SO' ? 'sales_orders' : 'purchase_orders';
-    const taken = await trx
-      .selectFrom(table)
-      .select('number')
-      .where('company_id', '=', companyId)
-      .where('number', 'like', `${base}%`)
-      .execute();
-    let n = taken.length + 1;
-    const used = new Set(taken.map((r) => r.number));
-    while (used.has(`${base}${String(n).padStart(3, '0')}`)) n++;
-    return `${base}${String(n).padStart(3, '0')}`;
   }
 
   /** Numbering the conversion uses, for a company set up before these existed. */

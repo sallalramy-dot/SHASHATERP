@@ -1,0 +1,306 @@
+import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import Decimal from 'decimal.js';
+import { sql, type Kysely } from 'kysely';
+import { DATABASE, Database } from '../../database/database';
+import type { DB } from '../../database/schema';
+import type { RequestContext } from '../../common/auth-context';
+import { AuditService } from '../audit/audit.service';
+import { PostingService } from '../finance/posting.service';
+import { settleInvoice } from '../finance/settlement';
+import { formatNumber, yearIn } from '../organization/sequences.service';
+
+/**
+ * Clean-up after the go-live cross-check (Rami, 2026-12-04):
+ *
+ *  1. Sales orders: numbered SHA-SO-YY-DEAL-NNN with YY the year the order
+ *     was issued and NNN running within that year (docs/standards.md). Orders
+ *     the go-live run numbered on this year's counter (SO-2026-000007) keep
+ *     their running number; earlier years are numbered in date order.
+ *  2. Receipts converted at go-live: numbered in the year they were received
+ *     (a 2025 receipt is RV-2025-…, not RV-2026-…), in date order.
+ *  3. Receipts converted at go-live that pay nothing: applied to the one open
+ *     invoice of the same customer for exactly the unapplied amount.
+ *  4. Demo data: the demo opening journal is reversed; demo customers are
+ *     made inactive and the demo project cancelled (nothing is deleted).
+ *
+ * Runs again safely: each step only takes what is not done yet. A dry run
+ * does it all in a transaction that is rolled back.
+ */
+
+class DryRun extends Error {
+  constructor(readonly report: unknown) {
+    super('dry run');
+  }
+}
+
+const GO_LIVE_RECEIPT = '%converted at go-live%';
+
+@Injectable()
+export class CleanupService {
+  constructor(
+    @Inject(DATABASE) private readonly db: Database,
+    private readonly audit: AuditService,
+    private readonly posting: PostingService,
+  ) {}
+
+  async run(ctx: RequestContext, opts: { dryRun: boolean }) {
+    if (!ctx.permissions?.has('migration.load'))
+      throw new ForbiddenException('You may not load migrated data');
+    const companyId = ctx.companyId!;
+    try {
+      return await this.db.transaction().execute(async (trx) => {
+        await sql`SELECT pg_advisory_xact_lock(hashtext(${`go-live:${companyId}`}))`.execute(trx);
+        const company = await trx
+          .selectFrom('companies')
+          .select('timezone')
+          .where('id', '=', companyId)
+          .executeTakeFirstOrThrow();
+        const thisYear = yearIn(company.timezone);
+        const orders = await this.salesOrders(trx, companyId, thisYear);
+        const receipts = await this.receipts(trx, companyId, thisYear);
+        const applied = await this.applyReceipts(trx, companyId);
+        const demo = await this.demo(trx, ctx);
+        const report = {
+          dry_run: opts.dryRun,
+          totals: {
+            sales_orders_renumbered: orders.length,
+            receipts_renumbered: receipts.length,
+            receipts_applied: applied.length,
+            demo_journals_reversed: demo.journals.length,
+            demo_customers_inactive: demo.customers.length,
+            demo_projects_cancelled: demo.projects.length,
+          },
+          sales_orders: orders,
+          receipts,
+          applied,
+          demo,
+        };
+        if (opts.dryRun) throw new DryRun(report);
+        await this.audit.record(trx, ctx, {
+          action: 'migration.cleanup',
+          entityType: 'company',
+          entityId: companyId,
+          after: report.totals,
+        });
+        return report;
+      });
+    } catch (e) {
+      if (e instanceof DryRun) return e.report as Record<string, unknown>;
+      throw e;
+    }
+  }
+
+  /** Give each row its new number in two passes, so no two rows ever share one. */
+  private async renumber(
+    trx: Kysely<DB>,
+    table: 'sales_orders' | 'payments',
+    changes: { id: string; to: string }[],
+  ) {
+    for (const c of changes)
+      await trx
+        .updateTable(table)
+        .set({ number: sql`number || '~' || ${c.id}` })
+        .where('id', '=', c.id)
+        .execute();
+    for (const c of changes)
+      await trx.updateTable(table).set({ number: c.to }).where('id', '=', c.id).execute();
+  }
+
+  private async salesOrders(trx: Kysely<DB>, companyId: string, thisYear: number) {
+    const seq = await trx
+      .selectFrom('document_sequences')
+      .select(['prefix', 'padding', 'year_digits'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', 'sales_order')
+      .executeTakeFirst();
+    if (!seq) return [];
+    const rows = await trx
+      .selectFrom('sales_orders as so')
+      .leftJoin('quotations as q', 'q.id', 'so.quotation_id')
+      .leftJoin('tenders as t', 't.id', 'q.tender_id')
+      .select([
+        'so.id',
+        'so.number',
+        sql<string>`to_char(so.order_date, 'YYYY-MM-DD')`.as('date'),
+        't.deal_no',
+      ])
+      .where('so.company_id', '=', companyId)
+      .orderBy('so.order_date')
+      .orderBy('so.created_at')
+      .execute();
+    const changes: { id: string; from: string; to: string }[] = [];
+    const fmt = (year: number, n: number, deal: string | null) =>
+      formatNumber(seq.prefix, n, seq.padding, year, seq.year_digits, deal);
+    const byYear = new Map<number, typeof rows>();
+    for (const r of rows) {
+      const y = Number(r.date.slice(0, 4));
+      byYear.set(y, [...(byYear.get(y) ?? []), r]);
+    }
+    for (const [year, list] of byYear) {
+      const deal = (r: (typeof rows)[number]) => (r.deal_no ? String(r.deal_no) : null);
+      if (year >= thisYear) {
+        // This year's counter stands: an order on the old pattern keeps its running number.
+        for (const r of list) {
+          const old = /^SO-\d{4}-0*(\d+)$/.exec(r.number);
+          if (!old) continue;
+          changes.push({ id: r.id, from: r.number, to: fmt(year, Number(old[1]), deal(r)) });
+        }
+        continue;
+      }
+      // An earlier year: numbered in date order, 001 upwards.
+      list.forEach((r, i) => {
+        const to = fmt(year, i + 1, deal(r));
+        if (to !== r.number) changes.push({ id: r.id, from: r.number, to });
+      });
+    }
+    await this.renumber(trx, 'sales_orders', changes);
+    return changes.map(({ from, to }) => ({ from, to }));
+  }
+
+  private async receipts(trx: Kysely<DB>, companyId: string, thisYear: number) {
+    const seq = await trx
+      .selectFrom('document_sequences')
+      .select(['prefix', 'padding', 'year_digits'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', 'receipt_voucher')
+      .executeTakeFirst();
+    if (!seq) return [];
+    const rows = await trx
+      .selectFrom('payments')
+      .select([
+        'id',
+        'number',
+        'notes',
+        sql<string>`to_char(payment_date, 'YYYY-MM-DD')`.as('date'),
+      ])
+      .where('company_id', '=', companyId)
+      .where('direction', '=', 'in')
+      .orderBy('payment_date')
+      .orderBy('number')
+      .execute();
+    const goLive = (r: (typeof rows)[number]) => /converted at go-live/.test(r.notes ?? '');
+    const fmt = (year: number, n: number) =>
+      formatNumber(seq.prefix, n, seq.padding, year, seq.year_digits);
+    const changes: { id: string; from: string; to: string }[] = [];
+    const years = [...new Set(rows.map((r) => Number(r.date.slice(0, 4))))];
+    for (const year of years) {
+      const list = rows.filter((r) => Number(r.date.slice(0, 4)) === year);
+      const converted = list.filter(goLive);
+      if (!converted.length) continue;
+      const head = fmt(year, 0).slice(0, -seq.padding);
+      const others = list.filter((r) => !goLive(r));
+      if (others.length) {
+        // Receipts made in the ERP keep their numbers: only converted ones
+        // carrying another year's number move, after the highest in use.
+        let n = Math.max(
+          0,
+          ...list
+            .filter((r) => r.number.startsWith(head))
+            .map((r) => Number(/(\d+)$/.exec(r.number)?.[1] ?? 0)),
+        );
+        for (const r of converted)
+          if (!r.number.startsWith(head))
+            changes.push({ id: r.id, from: r.number, to: fmt(year, ++n) });
+        continue;
+      }
+      // Only converted receipts in the year: numbered 1 upwards in date order.
+      converted.forEach((r, i) => {
+        const to = fmt(year, i + 1);
+        if (to !== r.number) changes.push({ id: r.id, from: r.number, to });
+      });
+      if (year >= thisYear)
+        await trx
+          .updateTable('document_sequences')
+          .set({ next_value: converted.length + 1, current_year: year, updated_at: new Date() })
+          .where('company_id', '=', companyId)
+          .where('document_type', '=', 'receipt_voucher')
+          .execute();
+    }
+    await this.renumber(trx, 'payments', changes);
+    return changes.map(({ from, to }) => ({ from, to }));
+  }
+
+  /** A converted receipt with money left over pays the one open invoice that matches it exactly. */
+  private async applyReceipts(trx: Kysely<DB>, companyId: string) {
+    const open = await trx
+      .selectFrom('payments')
+      .select(['id', 'number', 'party_id', 'amount', 'allocated'])
+      .where('company_id', '=', companyId)
+      .where('direction', '=', 'in')
+      .where('status', '=', 'posted')
+      .where('party_type', '=', 'customer')
+      .where('notes', 'like', GO_LIVE_RECEIPT)
+      .where(sql<boolean>`amount - allocated > 0`)
+      .orderBy('payment_date')
+      .execute();
+    const done: { receipt: string; invoice: string; amount: string }[] = [];
+    for (const p of open) {
+      const left = new Decimal(p.amount).minus(p.allocated);
+      const hits = await trx
+        .selectFrom('customer_invoices')
+        .select(['id', 'number'])
+        .where('company_id', '=', companyId)
+        .where('customer_id', '=', p.party_id)
+        .where('status', 'in', ['posted', 'partially_paid'])
+        .where(sql<boolean>`total - amount_paid = ${left.toFixed(2)}::numeric`)
+        .execute();
+      if (hits.length !== 1) continue;
+      const inv = hits[0];
+      await trx
+        .insertInto('payment_allocations')
+        .values({
+          company_id: companyId,
+          payment_id: p.id,
+          invoice_id: inv.id,
+          amount: left.toFixed(2),
+          applied: true,
+        })
+        .execute();
+      await settleInvoice(trx, inv.id, left);
+      await trx
+        .updateTable('payments')
+        .set({ allocated: new Decimal(p.allocated).plus(left).toFixed(2), updated_at: new Date() })
+        .where('id', '=', p.id)
+        .execute();
+      done.push({ receipt: p.number, invoice: inv.number ?? '', amount: left.toFixed(2) });
+    }
+    return done;
+  }
+
+  private async demo(trx: Kysely<DB>, ctx: RequestContext) {
+    const companyId = ctx.companyId!;
+    const journals = await trx
+      .selectFrom('journals as j')
+      .select(['j.id', 'j.number'])
+      .where('j.company_id', '=', companyId)
+      .where('j.description', 'ilike', 'Demo%')
+      .where('j.status', '=', 'posted')
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(selectFrom('journals as r').select('r.id').whereRef('r.reversal_of', '=', 'j.id')),
+        ),
+      )
+      .execute();
+    for (const j of journals)
+      await this.posting.reverse(trx, ctx, j.id, {
+        reason: 'Demo data removed before the real books start',
+      });
+    const customers = await trx
+      .updateTable('customers')
+      .set({ status: 'inactive', updated_at: new Date() })
+      .where('company_id', '=', companyId)
+      .where('status', '!=', 'inactive')
+      .where((eb) => eb.or([eb('code', 'ilike', 'DEMO%'), eb('name', 'ilike', 'DEMO %')]))
+      .returning(['code', 'name'])
+      .execute();
+    const projects = await trx
+      .updateTable('projects')
+      .set({ status: 'cancelled', updated_at: new Date() })
+      .where('company_id', '=', companyId)
+      .where('code', 'ilike', 'PRJ-DEMO%')
+      .where('status', '!=', 'cancelled')
+      .returning(['code', 'name'])
+      .execute();
+    return { journals: journals.map((j) => j.number), customers, projects };
+  }
+}

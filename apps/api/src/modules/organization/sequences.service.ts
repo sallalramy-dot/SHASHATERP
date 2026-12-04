@@ -126,6 +126,56 @@ export class SequencesService {
     );
   }
 
+  /**
+   * A number for a document issued on a given date (Rami, 2026-12-04: the
+   * year in a number is the year the document was issued). This year's
+   * documents take the running counter; one issued in an earlier year (a
+   * record carried over from before the ERP) takes the next free number of
+   * that year, found among the documents already numbered in it, so this
+   * year's counter is not touched.
+   */
+  async issuedOn(
+    executor: Kysely<DB>,
+    companyId: string,
+    documentType: 'sales_order' | 'receipt_voucher' | 'payment_voucher',
+    date: string,
+    deal?: string | number | null,
+  ): Promise<string> {
+    const company = await executor
+      .selectFrom('companies')
+      .select('timezone')
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const year = Number(date.slice(0, 4));
+    if (year >= yearIn(company.timezone))
+      return this.next(executor, companyId, documentType, new Date(), deal);
+    const seq = await executor
+      .selectFrom('document_sequences')
+      .select(['prefix', 'padding', 'year_digits'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', documentType)
+      .executeTakeFirst();
+    if (!seq) throw new NotFoundException(`No numbering configured for '${documentType}'`);
+    const head = formatNumber(seq.prefix, 0, 1, year, seq.year_digits).slice(0, -1);
+    const taken =
+      documentType === 'sales_order'
+        ? await executor
+            .selectFrom('sales_orders')
+            .select('number')
+            .where('company_id', '=', companyId)
+            .where('number', 'like', `${head}%`)
+            .execute()
+        : await executor
+            .selectFrom('payments')
+            .select('number')
+            .where('company_id', '=', companyId)
+            .where('direction', '=', documentType === 'receipt_voucher' ? 'in' : 'out')
+            .where('number', 'like', `${head}%`)
+            .execute();
+    const last = Math.max(0, ...taken.map((r) => Number(/(\d+)$/.exec(r.number)?.[1] ?? 0)));
+    return formatNumber(seq.prefix, last + 1, seq.padding, year, seq.year_digits, deal);
+  }
+
   /** Next deal ID: one counter that never restarts. */
   async nextDealNo(executor: Kysely<DB>, companyId: string): Promise<number> {
     const row = await executor
