@@ -553,7 +553,7 @@ export function QuotationPage({
                 cost_currency: settings.data?.default_cost_currency ?? 'USD',
                 supplier_discount_pct: '0',
                 shipping_pct: settings.data?.default_shipping_pct ?? '20',
-                margin_pct: settings.data?.default_margin_pct ?? '52',
+                margin_pct: settings.data?.default_margin_pct ?? '50',
               }),
               ...line,
             }) as Line,
