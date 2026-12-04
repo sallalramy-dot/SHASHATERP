@@ -117,7 +117,6 @@ function tabToOption(
       continue;
     }
     let cur = (l.cost_currency ?? tabCur).toUpperCase();
-    const rate = rateToAed(t, cur);
     let unitCost = fin(l.unit_cost)
       ? D(l.unit_cost)
       : fin(l.total_cost)
@@ -141,8 +140,11 @@ function tabToOption(
       if (!erpUnit || erpUnit.minus(sheetUnit).abs().gt('0.005'))
         override = sheetUnit.toDecimalPlaces(4).toString();
       subtotal = subtotal.plus(aed);
-    } else if (!rate) {
-      notes.push(`${t.tab}: "${label}" has no price on the sheet`);
+    } else {
+      // No price on the sheet for this basis: it was not in what was quoted,
+      // so it is not priced from its cost either (the totals stay the sheet's).
+      override = '0';
+      notes.push(`${t.tab}: "${label}" has no price on the sheet; priced at 0`);
     }
     if (cur !== 'AED' && !fxRates[cur]) {
       // No rate to AED anywhere on the sheet: the cost can't be converted, the price stays.
@@ -186,6 +188,12 @@ function tabToOption(
   };
 }
 
+/** The running number of a quote reference (SHA-QT-22-551, QT-551, QT 551 → "551"). */
+function runningNo(s: string): string | null {
+  const m = /QT[\s_-]*(?:\d\d-)?(\d{3,})/i.exec(s);
+  return m ? String(Number(m[1])) : null;
+}
+
 export interface CurrentOption {
   name: string;
   /** Net of the option as quoted (what the customer saw). */
@@ -210,7 +218,9 @@ export function costingToQuote(
   sheet: SheetData,
   current: CurrentOption[],
   mode: 'match' | 'sync',
-  tolerance: (quoted: Decimal) => Decimal = (q) => Decimal.max(1, q.times('0.01')),
+  // A quote's price is what the customer saw: a tab must give it to the dirham.
+  tolerance: (quoted: Decimal) => Decimal = () => new Decimal(1),
+  quoteNumber?: string,
 ): ImportedQuote {
   const tabs = (sheet.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
   const fxRates: Record<string, string> = {};
@@ -267,6 +277,15 @@ export function costingToQuote(
       picked.push(best);
     }
     if (misses.length) return held(misses.join('; '));
+    // A tab named after another quote: the workbook was likely copied from it.
+    const own = quoteNumber ? runningNo(quoteNumber) : null;
+    for (const r of picked) {
+      const other = runningNo(r.tab);
+      if (own && other && other !== own)
+        r.notes.push(
+          `Tab "${r.tab}" is named after QT-${other}: the workbook may be a copy of that quote; check it`,
+        );
+    }
   }
   return {
     options: picked.map((r) => r.option),

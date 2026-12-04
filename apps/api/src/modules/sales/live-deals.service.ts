@@ -6,6 +6,7 @@ import type { DB } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { GoLiveService } from '../tenders/go-live.service';
+import { ratesOn } from '../fx/fx.service';
 import { QuotationsService } from './quotations.service';
 
 /**
@@ -85,12 +86,12 @@ export class LiveDealsService {
             quotes_filled: quotes.filter((q) => q.after !== null).length,
             quotes_held_for_review: quotes.filter((q) => q.held).length,
             quotes_without_sheet: quotes.filter((q) => q.after === null && !q.held).length,
-            quotes_off_by_more_than_1pct: quotes.filter(
-              (q) =>
-                q.difference !== null && D(q.difference).abs().gt(D(q.before).abs().times(0.01)),
+            quotes_price_changed: quotes.filter(
+              (q) => q.difference !== null && D(q.difference).abs().gt(1),
             ).length,
             deals_won: deals.won,
             deals_lost: deals.lost,
+            deals_close_dated: deals.closeDated,
             deals_dated: deals.dated,
             purchase_orders: purchaseOrders.made,
             purchase_orders_linked: purchaseOrders.linked,
@@ -152,8 +153,27 @@ export class LiveDealsService {
         });
         continue;
       }
-      const r = await this.quotations.applyCosting(trx, q.id, sheet);
+      await sql`SAVEPOINT live_quote`.execute(trx);
+      let r = await this.quotations.applyCosting(trx, q.id, sheet);
       const before = r.before[0] ?? '0';
+      if (r.applied) {
+        // The quote must come out at what was quoted (to the dirham); if the
+        // ERP's pricing of the lines doesn't, the quote is put back as it was.
+        const off = r.after.map((a, i) =>
+          D(a)
+            .minus(r.before[i] ?? 0)
+            .abs(),
+        );
+        if (off.some((x) => x.gt(1))) {
+          await sql`ROLLBACK TO SAVEPOINT live_quote`.execute(trx);
+          r = {
+            applied: false as const,
+            before: r.before,
+            held: `The workbook lines price at ${r.after.join(', ')} in the ERP against ${r.before.join(', ')} quoted`,
+          };
+        }
+      }
+      await sql`RELEASE SAVEPOINT live_quote`.execute(trx);
       if (!r.applied) {
         rows.push({
           ...base,
@@ -204,7 +224,13 @@ export class LiveDealsService {
                 WHERE b.tender_id = t.id
                   AND (b.quote_number = q.number OR b.legacy_quote_number = q.number)
                 ORDER BY b.is_likely DESC LIMIT 1)),
-             closed_at = COALESCE(t.closed_at, now()),
+             -- Won on the day of its first order (else the accepted quote's date).
+             closed_at = COALESCE(t.closed_at, (
+               SELECT LEAST(
+                 (SELECT min(so.order_date)::timestamptz FROM sales_orders so
+                    JOIN quotations q2 ON q2.id = so.quotation_id WHERE q2.tender_id = t.id),
+                 min(COALESCE(q.sent_at, q.quote_date::timestamptz)))
+                 FROM quotations q WHERE q.tender_id = t.id AND q.status = 'accepted'), now()),
              lost_reason_code = NULL,
              updated_at = now()
        WHERE t.company_id = ${companyId}
@@ -218,12 +244,19 @@ export class LiveDealsService {
              lost_reason_code = CASE
                WHEN EXISTS (SELECT 1 FROM quotations q WHERE q.tender_id = t.id
                              AND q.declined_reason ILIKE 'Another integrator%') THEN 'integrator_lost'
-               ELSE 'expired' END,
+               WHEN NOT EXISTS (SELECT 1 FROM quotations q WHERE q.tender_id = t.id
+                                 AND q.declined_reason IS NOT NULL
+                                 AND q.declined_reason NOT ILIKE 'No PO within%') THEN 'expired'
+               ELSE 'other' END,
              close_reason = COALESCE(t.close_reason, (
                SELECT q.declined_reason FROM quotations q
                 WHERE q.tender_id = t.id AND q.declined_reason IS NOT NULL
                 ORDER BY q.quote_date DESC LIMIT 1)),
-             closed_at = COALESCE(t.closed_at, now()),
+             -- Lost as of its last quote (the one-year rule counts from there).
+             closed_at = COALESCE(t.closed_at, (
+               SELECT max(COALESCE(q.sent_at, q.quote_date::timestamptz))
+                 FROM quotations q WHERE q.tender_id = t.id
+                  AND q.status NOT IN ('superseded', 'cancelled')), now()),
              updated_at = now()
        WHERE t.company_id = ${companyId}
          AND t.status = 'open'
@@ -232,6 +265,26 @@ export class LiveDealsService {
          AND NOT EXISTS (SELECT 1 FROM quotations q
                           WHERE q.tender_id = t.id
                             AND q.status NOT IN ('superseded', 'cancelled', 'declined'))
+      RETURNING t.id`.execute(trx);
+    // Deals imported already closed carry the import day as their close date:
+    // a won deal closed on its first order (else its accepted quote), a lost
+    // one on its last quote.
+    const redated = await sql<{ id: string }>`
+      WITH d AS (
+        SELECT t.id, CASE WHEN t.status = 'won' THEN LEAST(
+            (SELECT min(so.order_date)::timestamptz FROM sales_orders so
+               JOIN quotations q ON q.id = so.quotation_id WHERE q.tender_id = t.id),
+            (SELECT min(COALESCE(q.sent_at, q.quote_date::timestamptz)) FROM quotations q
+              WHERE q.tender_id = t.id AND q.status = 'accepted'))
+          ELSE (SELECT max(COALESCE(q.sent_at, q.quote_date::timestamptz)) FROM quotations q
+                 WHERE q.tender_id = t.id AND q.status NOT IN ('superseded', 'cancelled'))
+          END AS at
+          FROM tenders t
+         WHERE t.company_id = ${companyId}
+           AND t.status IN ('won', 'lost')
+           AND t.closed_at < t.created_at + interval '1 day')
+      UPDATE tenders t SET closed_at = d.at
+        FROM d WHERE d.id = t.id AND d.at < t.created_at - interval '1 day'
       RETURNING t.id`.execute(trx);
     // The latest real date on the deal: bids, quotes, orders, invoices, activities.
     const dated = await sql<{ id: string }>`
@@ -249,7 +302,12 @@ export class LiveDealsService {
       UPDATE tenders t SET last_activity_at = d.at
         FROM d WHERE d.id = t.id AND d.at IS NOT NULL AND d.at <> t.last_activity_at
       RETURNING t.id`.execute(trx);
-    return { won: won.rows.length, lost: lost.rows.length, dated: dated.rows.length };
+    return {
+      won: won.rows.length,
+      lost: lost.rows.length,
+      closeDated: redated.rows.length,
+      dated: dated.rows.length,
+    };
   }
 
   /**
@@ -341,10 +399,30 @@ export class LiveDealsService {
         row.issue = 'No warehouse set up';
         continue;
       }
+      const currency = (d.currency ?? 'AED').toUpperCase();
+      const aed = currency === 'AED';
+      // Its date; with none on file, 1 January of the year in its number (SHA-21-07).
+      const year = /^SHA-(?:PO-)?(\d\d)-/i.exec(d.number)?.[1];
+      const date = d.date ?? (year ? `20${year}-01-01` : null);
+      if (!date) {
+        row.issue = 'No date, and no year in the number; add the date in the archive';
+        continue;
+      }
+      const rate = aed ? '1' : (await ratesOn(trx, companyId, { USD: '3.6725' }, date))[currency];
+      if (!rate) {
+        row.issue = `In ${currency} with no rate to AED on file; add one under Exchange rates`;
+        continue;
+      }
       // The amounts as the archive has them; a VAT that doesn't fit its net
       // (e.g. 700 net with a 17,000 total) is a keying error to fix there.
+      // An import from abroad carries no UAE VAT unless the archive says so.
       const net = D(
-        d.net_amount ?? (d.total_amount ? D(d.total_amount).div(1.05) : 0),
+        d.net_amount ??
+          (d.total_amount
+            ? aed
+              ? D(d.total_amount).div(1.05)
+              : D(d.total_amount).minus(d.vat_amount ?? 0)
+            : 0),
       ).toDecimalPlaces(2);
       const vat = D(d.vat_amount ?? D(d.total_amount ?? net).minus(net)).toDecimalPlaces(2);
       const total = D(d.total_amount ?? net.plus(vat)).toDecimalPlaces(2);
@@ -396,7 +474,6 @@ export class LiveDealsService {
         }
         break;
       }
-      const aed = (d.currency ?? 'AED') === 'AED';
       const description = String(
         data.project ?? data.description ?? 'As ordered before the ERP',
       ).slice(0, 500);
@@ -407,10 +484,10 @@ export class LiveDealsService {
           number: d.number,
           status: 'closed',
           supplier_id: d.supplier_id,
-          order_date: d.date ?? new Date().toISOString().slice(0, 10),
+          order_date: date,
           warehouse_id: warehouse.id,
-          currency: d.currency ?? 'AED',
-          fx_rate: '1',
+          currency,
+          fx_rate: rate,
           vat_rate: net.gt(0) ? vat.div(net).times(100).toDecimalPlaces(2).toFixed(2) : '0',
           incoterms: typeof data.incoterms === 'string' ? data.incoterms.slice(0, 200) : null,
           payment_terms:
@@ -421,17 +498,18 @@ export class LiveDealsService {
           subtotal: net.toFixed(2),
           vat_amount: vat.toFixed(2),
           total: total.toFixed(2),
-          total_base: total.toFixed(2),
+          total_base: total.times(rate).toDecimalPlaces(2).toFixed(2),
           notes:
             'Issued before the ERP and settled outside it. Converted as history (no stock or ledger effect).',
           internal_notes:
             [
               typeof data.link_basis === 'string' ? `Bought for: ${data.link_basis}` : null,
-              aed ? null : `Amounts in ${d.currency}; base amount not converted (no rate on file)`,
+              aed ? null : `AED at ${rate} per ${currency}, the rate on file for ${date}`,
+              d.date ? null : 'Date unknown; 1 January of the year in the PO number',
             ]
               .filter(Boolean)
               .join('\n') || null,
-          issued_at: d.date ? new Date(`${d.date}T00:00:00Z`) : null,
+          issued_at: new Date(`${date}T00:00:00Z`),
           created_by: ctx.user?.id ?? null,
         })
         .returning('id')

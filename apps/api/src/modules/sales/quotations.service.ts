@@ -787,7 +787,7 @@ export class QuotationsService implements OnModuleInit {
   async readCosting(executor: Kysely<DB>, id: string, data: SheetData, mode: 'match' | 'sync') {
     const q = await executor
       .selectFrom('quotations')
-      .select(['status'])
+      .select(['number'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
     const tree = await this.tree(executor, id);
@@ -800,8 +800,9 @@ export class QuotationsService implements OnModuleInit {
         sourceTab: o.source_tab,
       })),
       mode,
-      // An accepted quote has orders and invoices on its total: it must match to the dirham.
-      q.status === 'accepted' ? () => new Decimal(1) : undefined,
+      // What the customer saw (and, once accepted, orders and invoices) stands: to the dirham.
+      undefined,
+      q.number,
     );
     return { tree, imp };
   }

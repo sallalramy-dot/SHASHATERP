@@ -315,6 +315,15 @@ describe('go-live of pre-ERP records (e2e)', () => {
       net_amount: '700.00',
       total_amount: '17000.00',
     });
+    // Bought abroad in USD, no date and no VAT on file.
+    await ins({
+      document_type: 'supplier_po',
+      number: 'SHA-23-11',
+      supplier_id: supplier,
+      party_name: 'Panel Works',
+      currency: 'USD',
+      total_amount: '1000.00',
+    });
     await admin
       .post('/tenders')
       .send({
@@ -391,7 +400,8 @@ describe('go-live of pre-ERP records (e2e)', () => {
       history_lost: 1,
       quotes_filled: 1,
       quotes_held_for_review: 1,
-      purchase_orders: 1,
+      quotes_price_changed: 0,
+      purchase_orders: 2,
       purchase_orders_linked: 1,
     });
     expect(
@@ -404,15 +414,17 @@ describe('go-live of pre-ERP records (e2e)', () => {
 
     const run = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
       .body;
-    expect(run.totals).toMatchObject({ history_deals: 2, quotes_filled: 1, purchase_orders: 1 });
+    expect(run.totals).toMatchObject({ history_deals: 2, quotes_filled: 1, purchase_orders: 2 });
 
     // The old job: order, project closed, invoice settled before the ERP, no ledger effect.
     const deal = await t.db
       .selectFrom('tenders')
-      .select(['id', 'deal_no', 'status'])
+      .select(['id', 'deal_no', 'status', 'closed_at'])
       .where('title', '=', 'Old stadium')
       .executeTakeFirstOrThrow();
     expect(deal.status).toBe('won');
+    // Closed when it was won, not on the day it was brought live.
+    expect(deal.closed_at!.getUTCFullYear()).toBe(2021);
     const so = await t.db
       .selectFrom('sales_orders')
       .select(['id', 'number'])
@@ -440,10 +452,11 @@ describe('go-live of pre-ERP records (e2e)', () => {
     // The kiosk quoted in 2024 with no PO: lost, expired.
     const kiosk = await t.db
       .selectFrom('tenders')
-      .select(['status', 'lost_reason_code', 'last_activity_at'])
+      .select(['status', 'lost_reason_code', 'last_activity_at', 'closed_at'])
       .where('title', '=', 'Old kiosk')
       .executeTakeFirstOrThrow();
     expect(kiosk).toMatchObject({ status: 'lost', lost_reason_code: 'expired' });
+    expect(kiosk.closed_at!.getUTCFullYear()).toBe(2024);
     expect(kiosk.last_activity_at.toISOString().slice(0, 10)).toBe('2024-03-01');
 
     // The supplier PO is a live, closed purchase order on the project.
@@ -457,6 +470,15 @@ describe('go-live of pre-ERP records (e2e)', () => {
     expect(
       run.purchase_orders.find((r: { number: string }) => r.number === 'SHA-22-06').issue,
     ).toMatch(/don't fit together/);
+    // The USD one: at the rate on file, no UAE VAT, dated by the year in its number.
+    const usd = await t.db
+      .selectFrom('purchase_orders')
+      .select(['order_date', 'fx_rate', 'vat_amount', 'total', 'total_base'])
+      .where('number', '=', 'SHA-23-11')
+      .executeTakeFirstOrThrow();
+    expect(usd).toMatchObject({ fx_rate: '3.672500', vat_amount: '0.00', total: '1000.00' });
+    expect(Number(usd.total_base)).toBe(3672.5);
+    expect(String(usd.order_date)).toMatch(/2023-01-01|^Sun Jan 01 2023/);
 
     // The open quote has its workbook lines; the hand-typed price is kept.
     const q = await t.db
