@@ -426,6 +426,31 @@ export class CleanupService {
         const cleared: { receipt: string; customer: string; amount: string }[] = [];
         const skipped: { ref: string; why: string }[] = [];
         const repaired: string[] = [];
+        // Invoices filed under the wrong order of the same customer.
+        for (const m of input.moves ?? []) {
+          const to = await trx
+            .selectFrom('sales_orders as so')
+            .leftJoin('projects as p', 'p.sales_order_id', 'so.id')
+            .select(['so.id', 'so.number', 'p.id as project_id'])
+            .where('so.company_id', '=', companyId)
+            .where('so.number', '=', m.toOrder)
+            .executeTakeFirst();
+          const moved = to
+            ? await trx
+                .updateTable('customer_invoices')
+                .set({ sales_order_id: to.id, project_id: to.project_id, updated_at: new Date() })
+                .where('company_id', '=', companyId)
+                .where('number', '=', m.invoice)
+                .returning('number')
+                .executeTakeFirst()
+            : undefined;
+          if (!moved)
+            skipped.push({
+              ref: m.invoice,
+              why: to ? 'invoice not found' : `order ${m.toOrder} not found`,
+            });
+          else repaired.push(`${m.invoice} → ${m.toOrder}`);
+        }
         // Orders filed on the wrong customer, or carrying a line that is another order's.
         for (const o of input.orders ?? []) {
           const so = await trx
@@ -462,13 +487,41 @@ export class CleanupService {
             repaired.push(`${so.number}: customer ${o.customerCode}`);
           }
           if (o.dropLines?.length) {
+            // A line goes only when what stays still covers what is invoiced on the order
+            // (after the moves above), so an order is never left invoiced beyond its value.
+            const keep = await trx
+              .selectFrom('sales_order_lines')
+              .select(sql<string>`COALESCE(sum(line_total), 0)`.as('net'))
+              .where('sales_order_id', '=', so.id)
+              .where('description', 'not in', o.dropLines)
+              .executeTakeFirstOrThrow();
+            const billed = await trx
+              .selectFrom('customer_invoices')
+              .select(
+                sql<string>`COALESCE(sum(CASE WHEN kind = 'credit_note' THEN -1 ELSE 1 END * subtotal), 0)`.as(
+                  'net',
+                ),
+              )
+              .where('sales_order_id', '=', so.id)
+              .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+              .executeTakeFirstOrThrow();
+            if (new Decimal(billed.net).gt(new Decimal(keep.net).plus('0.01'))) {
+              skipped.push({
+                ref: o.order,
+                why: `invoiced ${billed.net} is more than the ${keep.net} left without those lines`,
+              });
+              continue;
+            }
             const gone = await trx
               .deleteFrom('sales_order_lines')
               .where('sales_order_id', '=', so.id)
               .where('description', 'in', o.dropLines)
-              .where('invoiced_qty', '=', '0')
-              .where('delivered_qty', '=', '0')
               .returning('description')
+              .execute();
+            await trx
+              .updateTable('sales_order_lines')
+              .set({ invoiced_qty: sql`LEAST(invoiced_qty, quantity)` })
+              .where('sales_order_id', '=', so.id)
               .execute();
             const sum = await trx
               .selectFrom('sales_order_lines')
@@ -493,31 +546,6 @@ export class CleanupService {
               `${so.number}: removed ${gone.map((g) => `"${g.description}"`).join(', ') || 'nothing'}; net ${net.toFixed(2)}`,
             );
           }
-        }
-        // Invoices filed under the wrong order of the same customer.
-        for (const m of input.moves ?? []) {
-          const to = await trx
-            .selectFrom('sales_orders as so')
-            .leftJoin('projects as p', 'p.sales_order_id', 'so.id')
-            .select(['so.id', 'so.number', 'p.id as project_id'])
-            .where('so.company_id', '=', companyId)
-            .where('so.number', '=', m.toOrder)
-            .executeTakeFirst();
-          const moved = to
-            ? await trx
-                .updateTable('customer_invoices')
-                .set({ sales_order_id: to.id, project_id: to.project_id, updated_at: new Date() })
-                .where('company_id', '=', companyId)
-                .where('number', '=', m.invoice)
-                .returning('number')
-                .executeTakeFirst()
-            : undefined;
-          if (!moved)
-            skipped.push({
-              ref: m.invoice,
-              why: to ? 'invoice not found' : `order ${m.toOrder} not found`,
-            });
-          else repaired.push(`${m.invoice} → ${m.toOrder}`);
         }
         // Receipts applied to the wrong invoices: taken off, applied again as stated.
         for (const r of input.reallocate ?? []) {
