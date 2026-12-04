@@ -304,7 +304,8 @@ export class CleanupService {
       .set({ status: 'inactive', updated_at: new Date() })
       .where('company_id', '=', companyId)
       .where('status', '!=', 'inactive')
-      .where((eb) => eb.or([eb('code', 'ilike', 'DEMO%'), eb('name', 'ilike', 'DEMO %')]))
+      // By code only: a real customer can carry DEMO in its name (DEMO 3.9, a KSA prospect).
+      .where('code', 'ilike', 'DEMO%')
       .returning(['code', 'name'])
       .execute();
     const projects = await trx
