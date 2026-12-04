@@ -226,7 +226,19 @@ describe('projects and finance (e2e)', () => {
       projectCode = p.body.code;
       expect(p.body).toMatchObject({ status: 'draft', contract_value: '1000.00' });
       expect(p.body.wbs.length).toBeGreaterThanOrEqual(3);
-      expect(p.body.milestones).toHaveLength(2);
+      // The agreed 30/60/5/5 template, each earned at its stage.
+      expect(
+        p.body.milestones.map((m: { billing_pct: string; stage: number }) => [
+          Number(m.billing_pct),
+          m.stage,
+        ]),
+      ).toEqual([
+        [30, 1],
+        [60, 5],
+        [5, 6],
+        [5, 7],
+      ]);
+      expect(p.body.stage).toBe(1);
       const so = await t.db
         .selectFrom('sales_orders')
         .select('project_reference')
@@ -397,6 +409,14 @@ describe('projects and finance (e2e)', () => {
         total: '1050.00',
         project_id: projectId,
       });
+      // A project bills by milestones: an invoice outside them needs the
+      // project manager to allow it, with a reason.
+      await acc.post(`/finance/invoices/${invoiceId}/post`).expect(409);
+      const pm = await as(t, PM);
+      await pm
+        .post(`/finance/invoices/${invoiceId}/allow-without-milestone`)
+        .send({ reason: 'Supply-only order billed in full on delivery' })
+        .expect(201);
       const posted = await acc.post(`/finance/invoices/${invoiceId}/post`).expect(201);
       expect(posted.body.number).toMatch(/^SHA-INV-/);
       expect(net(await glFor(invoiceId))).toEqual({ '1200': 1050, '4100': -1000, '2200': -50 });
@@ -427,6 +447,54 @@ describe('projects and finance (e2e)', () => {
       expect(net(await glFor(cn.body.id))).toEqual({ '1200': -105, '4100': 100, '2200': 5 });
       const after = await acc.get(`/finance/invoices/${invoiceId}`).expect(200);
       expect(after.body).toMatchObject({ status: 'partially_paid', amount_paid: '105.00' });
+    });
+
+    it('moves the project through its stages and invoices a milestone marked done with proof', async () => {
+      const pm = await as(t, PM);
+      const acc = await as(t, ACC);
+      const p = await pm.get(`/projects/${projectId}`).expect(200);
+      const [advance, delivery] = p.body.milestones;
+      // Not invoiceable until marked done.
+      await acc.post(`/finance/invoices/from-milestone/${advance.id}`).expect(409);
+      // Done needs proof.
+      await pm.post(`/projects/${projectId}/milestones/${advance.id}/achieve`).send({}).expect(422);
+      const doc = await pm
+        .post('/documents')
+        .field('entityType', 'project')
+        .field('entityId', projectId)
+        .field('category', 'customer_po')
+        .attach('file', Buffer.from('customer PO'), { filename: 'PO.pdf' })
+        .expect(201);
+      // Delivery is earned at stage 5; the project is at stage 1.
+      await pm
+        .post(`/projects/${projectId}/milestones/${delivery.id}/achieve`)
+        .send({ proofDocumentId: doc.body.id })
+        .expect(409);
+      const done = await pm
+        .post(`/projects/${projectId}/milestones/${advance.id}/achieve`)
+        .send({ proofDocumentId: doc.body.id })
+        .expect(201);
+      expect(done.body.milestones[0]).toMatchObject({
+        status: 'achieved',
+        proof_file_name: 'PO.pdf',
+      });
+      const inv = await acc.post(`/finance/invoices/from-milestone/${advance.id}`).expect(201);
+      expect(inv.body.subtotal).toBe('300.00');
+
+      // Stages: forward freely, back only with a reason; closing needs everything billed.
+      const s5 = await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
+      expect(s5.body.stage).toBe(5);
+      await pm.post(`/projects/${projectId}/stage`).send({ stage: 3 }).expect(422);
+      await pm.post(`/projects/${projectId}/stage`).send({ stage: 9 }).expect(409);
+      const back = await pm
+        .post(`/projects/${projectId}/stage`)
+        .send({ stage: 4, note: 'QC failed on two cabinets' })
+        .expect(201);
+      expect(back.body.stage).toBe(4);
+      // The project page lists its documents.
+      expect(back.body.documents.invoices.length).toBeGreaterThanOrEqual(2);
+      // Drop the draft so the balances below are unchanged.
+      await acc.post(`/finance/invoices/${inv.body.id}/cancel`).send({}).expect(201);
     });
 
     it('receives the balance from the customer and shows the project position', async () => {

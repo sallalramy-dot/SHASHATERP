@@ -38,10 +38,12 @@ export async function dealNoFor(
   let salesOrderId = ref.salesOrderId ?? null;
   if (!salesOrderId && ref.projectId) {
     const p = await executor
-      .selectFrom('projects')
-      .select('sales_order_id')
-      .where('id', '=', ref.projectId)
+      .selectFrom('projects as p')
+      .leftJoin('tenders as t', 't.id', 'p.tender_id')
+      .select(['p.sales_order_id', 't.deal_no'])
+      .where('p.id', '=', ref.projectId)
       .executeTakeFirst();
+    if (p?.deal_no) return String(p.deal_no);
     salesOrderId = p?.sales_order_id ?? null;
   }
   let quotationId = ref.quotationId ?? null;

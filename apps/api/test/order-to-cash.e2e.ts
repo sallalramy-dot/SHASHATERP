@@ -459,6 +459,14 @@ describe('order to cash (e2e)', () => {
       .expect(200);
     expect(blocked.body.blocked).toMatch(/posted/);
 
+    // The order has a project billed by milestones: the project manager
+    // allows this delivered-goods invoice as an exception.
+    await (
+      await as(t, PM)
+    )
+      .post(`/finance/invoices/${invoiceId}/allow-without-milestone`)
+      .send({ reason: 'Goods-only order, billed on delivery' })
+      .expect(201);
     const posted = await acc.post(`/finance/invoices/${invoiceId}/post`).expect(201);
     expect(posted.body.number).toMatch(/^SHA-INV-/);
     const draft = await acc

@@ -53,6 +53,7 @@ export interface PoInput {
   requisitionId?: string | null;
   rfqId?: string | null;
   salesOrderId?: string | null;
+  projectId?: string | null;
   projectReference?: string | null;
   notes?: string | null;
   internalNotes?: string | null;
@@ -235,7 +236,33 @@ export class PurchaseOrdersService implements OnModuleInit {
       .where('id', '=', companyId)
       .executeTakeFirstOrThrow();
     await this.checkRefs(trx, companyId, input);
-    const deal = await dealNoFor(trx, { salesOrderId: input.salesOrderId ?? null });
+    // The project the PO buys for: given, else the project of its sales
+    // order or project reference.
+    const project = input.projectId
+      ? await trx
+          .selectFrom('projects')
+          .select(['id', 'sales_order_id', 'code'])
+          .where('id', '=', input.projectId)
+          .where('company_id', '=', companyId)
+          .executeTakeFirst()
+      : input.salesOrderId || input.projectReference
+        ? await trx
+            .selectFrom('projects')
+            .select(['id', 'sales_order_id', 'code'])
+            .where('company_id', '=', companyId)
+            .where('status', '!=', 'cancelled')
+            .where((eb) =>
+              input.salesOrderId
+                ? eb('sales_order_id', '=', input.salesOrderId)
+                : eb('code', '=', input.projectReference!),
+            )
+            .executeTakeFirst()
+        : undefined;
+    if (input.projectId && !project) throw new UnprocessableEntityException('Unknown project');
+    const deal = await dealNoFor(trx, {
+      salesOrderId: input.salesOrderId ?? null,
+      projectId: project?.id ?? null,
+    });
     const number = await this.sequences.next(trx, companyId, 'purchase_order', new Date(), deal);
     const row = await trx
       .insertInto('purchase_orders')
@@ -255,8 +282,9 @@ export class PurchaseOrdersService implements OnModuleInit {
         supplier_reference: input.supplierReference ?? null,
         requisition_id: input.requisitionId ?? null,
         rfq_id: input.rfqId ?? null,
-        sales_order_id: input.salesOrderId ?? null,
-        project_reference: input.projectReference ?? null,
+        sales_order_id: input.salesOrderId ?? project?.sales_order_id ?? null,
+        project_id: project?.id ?? null,
+        project_reference: input.projectReference ?? project?.code ?? null,
         notes: input.notes ?? null,
         internal_notes: input.internalNotes ?? null,
         buyer_id: ctx.user!.id,

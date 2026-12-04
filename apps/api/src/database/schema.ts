@@ -923,6 +923,7 @@ export interface PurchaseOrdersTable {
   requisition_id: string | null;
   rfq_id: string | null;
   sales_order_id: string | null;
+  project_id: string | null;
   project_reference: string | null;
   subtotal: NumericDefault;
   vat_amount: NumericDefault;
@@ -1255,10 +1256,18 @@ export interface ProjectsTable {
   approval_round: Generated<number>;
   approval_request_id: string | null;
   description: string | null;
+  tender_id: string | null;
+  stage: Generated<ProjectStage>;
+  stage_changed_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
+  dlp_ends_on: DateNullable;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
+
+/** 1 Kick-off … 9 Closed (docs/standards.md). */
+export type ProjectStage = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 export type WbsCategory =
   'materials' | 'labour' | 'subcontract' | 'equipment' | 'engineering' | 'logistics' | 'other';
@@ -1288,6 +1297,10 @@ export interface ProjectMilestonesTable {
   invoice_id: string | null;
   sort_order: Generated<number>;
   notes: string | null;
+  stage: number | null;
+  proof_document_id: string | null;
+  proof_goods_issue_id: string | null;
+  achieved_by: string | null;
 }
 
 export type JournalStatus =
@@ -1384,6 +1397,10 @@ export interface CustomerInvoicesTable {
   sales_order_id: string | null;
   project_id: string | null;
   milestone_id: string | null;
+  goods_issue_id: string | null;
+  milestone_exception: string | null;
+  milestone_exception_by: string | null;
+  milestone_exception_at: TimestampNullable;
   original_invoice_id: string | null;
   invoice_date: DateCol;
   due_date: DateNullable;
