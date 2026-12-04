@@ -331,6 +331,70 @@ export class SalesController {
     return this.cleanupService.run(ctx, b);
   }
 
+  @Post('migration/receivables-align')
+  @RequirePermissions('migration.load')
+  alignReceivables(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          dryRun: z.boolean(),
+          asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          settle: z
+            .array(
+              z.object({ invoice: z.string().min(1).max(60), reason: z.string().min(1).max(300) }),
+            )
+            .max(500),
+          cleared: z
+            .array(
+              z.object({ receipt: z.string().min(1).max(60), reason: z.string().min(1).max(300) }),
+            )
+            .max(500),
+
+          orders: z
+            .array(
+              z.object({
+                order: z.string().min(1).max(60),
+                customerCode: z.string().min(1).max(40).optional(),
+                dropLines: z.array(z.string().min(1).max(500)).max(20).optional(),
+              }),
+            )
+            .max(100)
+            .optional(),
+          moves: z
+            .array(
+              z.object({ invoice: z.string().min(1).max(60), toOrder: z.string().min(1).max(60) }),
+            )
+            .max(200)
+            .optional(),
+          reallocate: z
+            .array(
+              z.object({
+                receipt: z.string().min(1).max(60),
+                invoices: z
+                  .array(z.object({ invoice: z.string().min(1).max(60), amount: num(14, 2) }))
+                  .min(1)
+                  .max(50),
+              }),
+            )
+            .max(100)
+            .optional(),
+        }),
+      ),
+    )
+    b: {
+      dryRun: boolean;
+      asOf: string;
+      settle: { invoice: string; reason: string }[];
+      cleared: { receipt: string; reason: string }[];
+      orders?: { order: string; customerCode?: string; dropLines?: string[] }[];
+      moves?: { invoice: string; toOrder: string }[];
+      reallocate?: { receipt: string; invoices: { invoice: string; amount: string }[] }[];
+    },
+  ) {
+    return this.cleanupService.align(ctx, b);
+  }
+
   @Post('quotations/:id/revise')
   @RequirePermissions('sales.quotations.manage')
   revise(

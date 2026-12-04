@@ -1,4 +1,10 @@
-import { ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import {
+  ForbiddenException,
+  Inject,
+  Injectable,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
@@ -376,5 +382,356 @@ export class CleanupService {
       RETURNING i.number, i.customer_trn AS trn`.execute(trx);
     const done = { days, dated: dated.length, trn: trn.rows.length, examples: dated.slice(0, 5) };
     return done;
+  }
+
+  /**
+   * Line receivables up with the receivables sheet (Rami, 2026-12-04: the
+   * sheet is what is still expected; anything else was cleared and received).
+   *
+   *  - settle: ERP invoices the sheet shows paid or does not list are marked
+   *    settled before the ERP;
+   *  - cleared: receipts that paid invoices issued before the ERP and never
+   *    brought in are marked fully applied to them.
+   *
+   * The ledger follows in one opening journal against opening balance equity
+   * (as the go-live opening did), so ledger receivables still equal the open
+   * invoices less unapplied receipts. Each row keeps a note of why.
+   */
+  async align(
+    ctx: RequestContext,
+    input: {
+      dryRun: boolean;
+      asOf: string;
+      settle: { invoice: string; reason: string }[];
+      cleared: { receipt: string; reason: string }[];
+      orders?: { order: string; customerCode?: string; dropLines?: string[] }[];
+      moves?: { invoice: string; toOrder: string }[];
+      reallocate?: { receipt: string; invoices: { invoice: string; amount: string }[] }[];
+    },
+  ) {
+    if (!ctx.permissions?.has('migration.load'))
+      throw new ForbiddenException('You may not load migrated data');
+    const companyId = ctx.companyId!;
+    try {
+      return await this.db.transaction().execute(async (trx) => {
+        const lines: {
+          account: { key: 'receivable' | 'opening_equity' };
+          debit?: string;
+          credit?: string;
+          partyType?: 'customer';
+          partyId?: string;
+          description: string;
+        }[] = [];
+        const settled: { invoice: string; customer: string; amount: string }[] = [];
+        const cleared: { receipt: string; customer: string; amount: string }[] = [];
+        const skipped: { ref: string; why: string }[] = [];
+        const repaired: string[] = [];
+        // Orders filed on the wrong customer, or carrying a line that is another order's.
+        for (const o of input.orders ?? []) {
+          const so = await trx
+            .selectFrom('sales_orders')
+            .select(['id', 'number', 'vat_rate'])
+            .where('company_id', '=', companyId)
+            .where('number', '=', o.order)
+            .executeTakeFirst();
+          if (!so) {
+            skipped.push({ ref: o.order, why: 'order not found' });
+            continue;
+          }
+          if (o.customerCode) {
+            const c = await trx
+              .selectFrom('customers')
+              .select('id')
+              .where('company_id', '=', companyId)
+              .where('code', '=', o.customerCode)
+              .executeTakeFirst();
+            if (!c) {
+              skipped.push({ ref: o.order, why: `customer ${o.customerCode} not found` });
+              continue;
+            }
+            await trx
+              .updateTable('sales_orders')
+              .set({ customer_id: c.id })
+              .where('id', '=', so.id)
+              .execute();
+            await trx
+              .updateTable('projects')
+              .set({ customer_id: c.id })
+              .where('sales_order_id', '=', so.id)
+              .execute();
+            repaired.push(`${so.number}: customer ${o.customerCode}`);
+          }
+          if (o.dropLines?.length) {
+            const gone = await trx
+              .deleteFrom('sales_order_lines')
+              .where('sales_order_id', '=', so.id)
+              .where('description', 'in', o.dropLines)
+              .where('invoiced_qty', '=', '0')
+              .where('delivered_qty', '=', '0')
+              .returning('description')
+              .execute();
+            const sum = await trx
+              .selectFrom('sales_order_lines')
+              .select(sql<string>`COALESCE(sum(line_total), 0)`.as('net'))
+              .where('sales_order_id', '=', so.id)
+              .executeTakeFirstOrThrow();
+            const net = new Decimal(sum.net);
+            const vat = net.times(so.vat_rate).div(100).toDecimalPlaces(2);
+            await trx
+              .updateTable('sales_orders')
+              .set({
+                subtotal: net.toFixed(2),
+                discount_amount: '0',
+                net_total: net.toFixed(2),
+                vat_amount: vat.toFixed(2),
+                grand_total: net.plus(vat).toFixed(2),
+                updated_at: new Date(),
+              })
+              .where('id', '=', so.id)
+              .execute();
+            repaired.push(
+              `${so.number}: removed ${gone.map((g) => `"${g.description}"`).join(', ') || 'nothing'}; net ${net.toFixed(2)}`,
+            );
+          }
+        }
+        // Invoices filed under the wrong order of the same customer.
+        for (const m of input.moves ?? []) {
+          const to = await trx
+            .selectFrom('sales_orders as so')
+            .leftJoin('projects as p', 'p.sales_order_id', 'so.id')
+            .select(['so.id', 'so.number', 'p.id as project_id'])
+            .where('so.company_id', '=', companyId)
+            .where('so.number', '=', m.toOrder)
+            .executeTakeFirst();
+          const moved = to
+            ? await trx
+                .updateTable('customer_invoices')
+                .set({ sales_order_id: to.id, project_id: to.project_id, updated_at: new Date() })
+                .where('company_id', '=', companyId)
+                .where('number', '=', m.invoice)
+                .returning('number')
+                .executeTakeFirst()
+            : undefined;
+          if (!moved)
+            skipped.push({
+              ref: m.invoice,
+              why: to ? 'invoice not found' : `order ${m.toOrder} not found`,
+            });
+          else repaired.push(`${m.invoice} → ${m.toOrder}`);
+        }
+        // Receipts applied to the wrong invoices: taken off, applied again as stated.
+        for (const r of input.reallocate ?? []) {
+          const p = await trx
+            .selectFrom('payments')
+            .select(['id', 'number', 'amount', 'party_id'])
+            .where('company_id', '=', companyId)
+            .where('number', '=', r.receipt)
+            .where('direction', '=', 'in')
+            .where('status', '=', 'posted')
+            .forUpdate()
+            .executeTakeFirst();
+          if (!p) {
+            skipped.push({ ref: r.receipt, why: 'receipt not found' });
+            continue;
+          }
+          const total = r.invoices.reduce((t, x) => t.plus(x.amount), new Decimal(0));
+          if (total.gt(p.amount)) {
+            skipped.push({
+              ref: r.receipt,
+              why: `applies ${total.toFixed(2)}, more than its ${p.amount}`,
+            });
+            continue;
+          }
+          const old = await trx
+            .deleteFrom('payment_allocations')
+            .where('payment_id', '=', p.id)
+            .returning(['invoice_id', 'amount'])
+            .execute();
+          for (const a of old)
+            if (a.invoice_id) await settleInvoice(trx, a.invoice_id, new Decimal(a.amount).neg());
+          for (const x of r.invoices) {
+            const inv = await trx
+              .selectFrom('customer_invoices')
+              .select(['id', 'customer_id'])
+              .where('company_id', '=', companyId)
+              .where('number', '=', x.invoice)
+              .executeTakeFirst();
+            if (!inv || inv.customer_id !== p.party_id)
+              throw new UnprocessableEntityException(
+                `${r.receipt}: ${x.invoice} ${inv ? "is another customer's invoice" : 'not found'}`,
+              );
+            await trx
+              .insertInto('payment_allocations')
+              .values({
+                company_id: companyId,
+                payment_id: p.id,
+                invoice_id: inv.id,
+                amount: new Decimal(x.amount).toFixed(2),
+                applied: true,
+              })
+              .execute();
+            await settleInvoice(trx, inv.id, new Decimal(x.amount));
+          }
+          await trx
+            .updateTable('payments')
+            .set({ allocated: total.toFixed(2), updated_at: new Date() })
+            .where('id', '=', p.id)
+            .execute();
+          repaired.push(`${r.receipt} applied to ${r.invoices.map((x) => x.invoice).join(', ')}`);
+        }
+        for (const s of input.settle) {
+          const inv = await trx
+            .selectFrom('customer_invoices as i')
+            .innerJoin('customers as c', 'c.id', 'i.customer_id')
+            .select([
+              'i.id',
+              'i.number',
+              'i.total',
+              'i.amount_paid',
+              'i.status',
+              'i.fx_rate',
+              'i.customer_id',
+              'c.name',
+              'i.notes',
+            ])
+            .where('i.company_id', '=', companyId)
+            .where('i.number', '=', s.invoice)
+            .where('i.kind', '=', 'invoice')
+            .forUpdate()
+            .executeTakeFirst();
+          if (!inv || !['posted', 'partially_paid'].includes(inv.status)) {
+            skipped.push({ ref: s.invoice, why: inv ? `already ${inv.status}` : 'not found' });
+            continue;
+          }
+          const open = new Decimal(inv.total).minus(inv.amount_paid);
+          await trx
+            .updateTable('customer_invoices')
+            .set({
+              amount_paid: inv.total,
+              status: 'paid',
+              notes: [
+                inv.notes,
+                `Settled before the ERP per the receivables sheet of ${input.asOf}: ${s.reason}`,
+              ]
+                .filter(Boolean)
+                .join('\n'),
+              updated_at: new Date(),
+            })
+            .where('id', '=', inv.id)
+            .execute();
+          const base = open.times(inv.fx_rate).toDecimalPlaces(2);
+          lines.push({
+            account: { key: 'receivable' },
+            credit: base.toFixed(2),
+            partyType: 'customer',
+            partyId: inv.customer_id,
+            description: `${inv.number} settled before the ERP`,
+          });
+          settled.push({ invoice: inv.number ?? '', customer: inv.name, amount: base.toFixed(2) });
+        }
+        for (const c of input.cleared) {
+          const p = await trx
+            .selectFrom('payments as p')
+            .innerJoin('customers as c', 'c.id', 'p.party_id')
+            .select([
+              'p.id',
+              'p.number',
+              'p.amount',
+              'p.allocated',
+              'p.fx_rate',
+              'p.party_id',
+              'p.notes',
+              'c.name',
+            ])
+            .where('p.company_id', '=', companyId)
+            .where('p.number', '=', c.receipt)
+            .where('p.direction', '=', 'in')
+            .where('p.status', '=', 'posted')
+            .forUpdate()
+            .executeTakeFirst();
+          const left = p ? new Decimal(p.amount).minus(p.allocated) : new Decimal(0);
+          if (!p || left.lte(0)) {
+            skipped.push({ ref: c.receipt, why: p ? 'nothing left to apply' : 'not found' });
+            continue;
+          }
+          await trx
+            .updateTable('payments')
+            .set({
+              allocated: p.amount,
+              notes: [
+                p.notes,
+                `${left.toFixed(2)} applied to invoices issued before the ERP (receivables sheet of ${input.asOf}): ${c.reason}`,
+              ]
+                .filter(Boolean)
+                .join(' — '),
+              updated_at: new Date(),
+            })
+            .where('id', '=', p.id)
+            .execute();
+          const base = left.times(p.fx_rate).toDecimalPlaces(2);
+          lines.push({
+            account: { key: 'receivable' },
+            debit: base.toFixed(2),
+            partyType: 'customer',
+            partyId: p.party_id,
+            description: `${p.number} applied to invoices before the ERP`,
+          });
+          cleared.push({ receipt: p.number, customer: p.name, amount: base.toFixed(2) });
+        }
+        const net = lines.reduce(
+          (t, l) => t.plus(l.debit ?? 0).minus(l.credit ?? 0),
+          new Decimal(0),
+        );
+        let journal: string | null = null;
+        if (lines.length) {
+          if (!net.isZero())
+            lines.push({
+              account: { key: 'opening_equity' },
+              ...(net.gt(0) ? { credit: net.toFixed(2) } : { debit: net.neg().toFixed(2) }),
+              description: 'Opening balance equity',
+            });
+          const j = await this.posting.post(trx, ctx, {
+            date: input.asOf,
+            sourceType: 'go_live',
+            sourceId: randomUUID(),
+            description: `Receivables aligned with the receivables sheet of ${input.asOf}`,
+            kind: 'opening',
+            lines,
+          });
+          journal = j?.number ?? null;
+        }
+        const report = {
+          dry_run: input.dryRun,
+          totals: {
+            invoices_settled: settled.length,
+            invoices_settled_amount: settled
+              .reduce((t, x) => t.plus(x.amount), new Decimal(0))
+              .toFixed(2),
+            receipts_cleared: cleared.length,
+            receipts_cleared_amount: cleared
+              .reduce((t, x) => t.plus(x.amount), new Decimal(0))
+              .toFixed(2),
+            repairs: repaired.length,
+            skipped: skipped.length,
+          },
+          journal,
+          repaired,
+          settled,
+          cleared,
+          skipped,
+        };
+        if (input.dryRun) throw new DryRun(report);
+        await this.audit.record(trx, ctx, {
+          action: 'migration.receivables_aligned',
+          entityType: 'company',
+          entityId: companyId,
+          after: report.totals,
+        });
+        return report;
+      });
+    } catch (e) {
+      if (e instanceof DryRun) return e.report as Record<string, unknown>;
+      throw e;
+    }
   }
 }

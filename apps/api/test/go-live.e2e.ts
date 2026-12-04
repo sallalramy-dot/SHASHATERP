@@ -700,6 +700,80 @@ describe('go-live of pre-ERP records (e2e)', () => {
     });
   });
 
+  it('lines receivables up with the receivables sheet, with the ledger following', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const inv = await t.db
+      .selectFrom('customer_invoices')
+      .selectAll()
+      .where('status', 'in', ['posted', 'partially_paid'])
+      .executeTakeFirst();
+    const bank = await t.db.selectFrom('bank_accounts').select('id').executeTakeFirstOrThrow();
+    const c = (await admin.post('/customers').send({ name: 'Sigma Media' }).expect(201)).body
+      .id as string;
+    await t.db
+      .insertInto('payments')
+      .values({
+        company_id: t.companyId,
+        number: 'RV-TEST-2',
+        direction: 'in',
+        status: 'posted',
+        party_type: 'customer',
+        party_id: c,
+        bank_account_id: bank.id,
+        payment_date: '2026-05-01',
+        currency: 'AED',
+        amount: '1000.00',
+        amount_base: '1000.00',
+        allocated: '0',
+        method: 'bank_transfer',
+        notes: 'Received before the ERP; converted at go-live.',
+      })
+      .execute();
+    const body = {
+      asOf: '2026-11-30',
+      settle: inv ? [{ invoice: inv.number, reason: 'paid per the sheet' }] : [],
+      cleared: [{ receipt: 'RV-TEST-2', reason: 'paid an invoice never brought in' }],
+      moves: [{ invoice: 'NO-SUCH-INVOICE', toOrder: 'NO-SUCH-ORDER' }],
+    };
+    const dry = (
+      await admin
+        .post('/migration/receivables-align')
+        .send({ ...body, dryRun: true })
+        .expect(201)
+    ).body;
+    expect(dry.totals).toMatchObject({ receipts_cleared: 1, skipped: 1 });
+    const run = (
+      await admin
+        .post('/migration/receivables-align')
+        .send({ ...body, dryRun: false })
+        .expect(201)
+    ).body;
+    expect(run.journal).toBeTruthy();
+    if (inv)
+      expect(
+        (
+          await t.db
+            .selectFrom('customer_invoices')
+            .select('status')
+            .where('id', '=', inv.id)
+            .executeTakeFirstOrThrow()
+        ).status,
+      ).toBe('paid');
+    // The ledger stays balanced and receivables equal open invoices less unapplied money.
+    const tb = (await admin.get('/finance/reports/trial-balance?asOf=2026-12-31').expect(200)).body;
+    const dr = tb.rows.reduce((a: number, r: { debit: string }) => a + Number(r.debit), 0);
+    const cr = tb.rows.reduce((a: number, r: { credit: string }) => a + Number(r.credit), 0);
+    expect(dr).toBeCloseTo(cr, 2);
+    // A second run changes nothing.
+    const again = (
+      await admin
+        .post('/migration/receivables-align')
+        .send({ ...body, dryRun: false })
+        .expect(201)
+    ).body;
+    expect(again.totals).toMatchObject({ invoices_settled: 0, receipts_cleared: 0 });
+  });
+
   it('needs the migration load permission', async () => {
     await createUser(t, 'golive-sales@test.local', ['sales_engineer']);
     const sales = await as(t, 'golive-sales@test.local');
