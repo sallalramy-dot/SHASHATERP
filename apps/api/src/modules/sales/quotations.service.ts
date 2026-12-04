@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import Decimal from 'decimal.js';
-import type { Kysely, Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type {
   DB,
@@ -137,6 +137,30 @@ const OPTION_COST_FIELDS = [
 
 const n = (v: string | null | undefined) =>
   v === null || v === undefined ? null : new Decimal(v).toString();
+
+/**
+ * Link a quote's lines to the product catalogue where the line's model is a
+ * product's SKU (ignoring case, spaces and dashes, and only when one product
+ * has it). Lines already linked keep their product.
+ */
+export async function linkProducts(executor: Kysely<DB>, quotationId: string) {
+  const r = await sql`
+    WITH q AS (SELECT company_id FROM quotations WHERE id = ${quotationId}),
+    skus AS (
+      SELECT regexp_replace(lower(p.sku), '[^a-z0-9]', '', 'g') AS k, min(p.id::text)::uuid AS id
+      FROM products p, q
+      WHERE p.company_id = q.company_id AND p.status = 'active'
+      GROUP BY 1 HAVING count(*) = 1
+    )
+    UPDATE quotation_lines l SET product_id = skus.id
+    FROM quotation_sections s, quotation_options o, skus
+    WHERE s.id = l.section_id AND o.id = s.option_id AND o.quotation_id = ${quotationId}
+      AND l.product_id IS NULL AND l.model IS NOT NULL
+      AND skus.k <> '' AND skus.k = regexp_replace(lower(l.model), '[^a-z0-9]', '', 'g')`.execute(
+    executor,
+  );
+  return Number(r.numAffectedRows ?? 0);
+}
 
 function addDays(isoDate: string, days: number) {
   const d = new Date(`${isoDate}T00:00:00Z`);
@@ -329,6 +353,31 @@ export class QuotationsService implements OnModuleInit {
     ]);
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!);
+    // The catalogue SKU of each linked line, to show beside its model.
+    const productIds = [
+      ...new Set(tree.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.product_id)))),
+    ].filter((x): x is string => !!x);
+    const skus = new Map(
+      productIds.length
+        ? (
+            await this.db
+              .selectFrom('products')
+              .select(['id', 'sku'])
+              .where('id', 'in', productIds)
+              .execute()
+          ).map((p) => [p.id, p.sku])
+        : [],
+    );
+    const options = tree.map((o) => ({
+      ...o,
+      sections: o.sections.map((s) => ({
+        ...s,
+        lines: s.lines.map((l) => ({
+          ...l,
+          product_sku: l.product_id ? (skus.get(l.product_id) ?? null) : null,
+        })),
+      })),
+    }));
     const warnings: string[] = [];
     if (canCost) {
       for (const o of tree) {
@@ -348,7 +397,7 @@ export class QuotationsService implements OnModuleInit {
         customer,
         contact: contact ?? null,
         salesperson: salesperson ?? null,
-        options: tree,
+        options,
         revisions,
         sales_order: order ?? null,
         deal: deal ?? null,
@@ -784,7 +833,12 @@ export class QuotationsService implements OnModuleInit {
    * quote is costed by the ERP like any other.
    */
   /** What a workbook would give a quote: match its tabs to the quoted totals, or follow its tabs. */
-  async readCosting(executor: Kysely<DB>, id: string, data: SheetData, mode: 'match' | 'sync') {
+  async readCosting(
+    executor: Kysely<DB>,
+    id: string,
+    data: SheetData,
+    mode: 'match' | 'sync' | 'bridge',
+  ) {
     const q = await executor
       .selectFrom('quotations')
       .select(['number'])
@@ -811,7 +865,7 @@ export class QuotationsService implements OnModuleInit {
     trx: Kysely<DB>,
     id: string,
     sheet: { id: string; data: unknown; source_path: string | null },
-    mode: 'match' | 'sync' = 'match',
+    mode: 'match' | 'sync' | 'bridge' = 'match',
   ) {
     const q = await trx
       .selectFrom('quotations')
@@ -832,10 +886,16 @@ export class QuotationsService implements OnModuleInit {
         costing_hash: typeof data.excel_hash === 'string' ? data.excel_hash : null,
         costing_applied_at: new Date(),
         costing_echo: false,
+        // Lines from a tab that differs from the quote wait for a person's check.
+        ...(mode === 'bridge' && imp.review
+          ? { lines_review: imp.review, lines_checked_by: null, lines_checked_at: null }
+          : {}),
       })
       .where('id', '=', id)
       .execute();
-    for (const [i, o] of imp.options.entries()) {
+    for (const [k, o] of imp.options.entries()) {
+      // bridge fills only the options it found a tab for; the others keep their line.
+      const i = imp.optionIndex?.[k] ?? k;
       let optionId = tree[i]?.id;
       if (optionId)
         await trx
@@ -901,9 +961,19 @@ export class QuotationsService implements OnModuleInit {
           .execute();
       }
     }
+    await linkProducts(trx, id);
     await this.recost(trx, id);
     const after = (await this.tree(trx, id)).map((o) => o.net_total);
-    return { applied: true as const, before, after, sheetNets: imp.sheetNets, notes: imp.notes };
+    return {
+      applied: true as const,
+      before,
+      after,
+      sheetNets: imp.sheetNets,
+      notes: imp.notes,
+      review: imp.review ?? null,
+      optionIndex: imp.optionIndex ?? imp.options.map((_, k) => k),
+      quotedNets: imp.quotedNets ?? null,
+    };
   }
 
   /**
@@ -1108,6 +1178,128 @@ export class QuotationsService implements OnModuleInit {
         entityType: 'quotation',
         entityId: id,
         after: { sheet: sheet.id, tab, lines: !!tab },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * Correct what a line says (model, product, description, client reference)
+   * on a quote that was sent or accepted, without changing what it costs or
+   * what was quoted: prices change only in a new revision. On an accepted
+   * quote, the same line of its sales order follows.
+   */
+  async editLineDetails(
+    ctx: RequestContext,
+    id: string,
+    lineId: string,
+    input: {
+      model?: string | null;
+      description?: string;
+      clientReference?: string | null;
+      productId?: string | null;
+    },
+  ) {
+    const companyId = ctx.companyId!;
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, companyId, id, true);
+      if (['superseded', 'cancelled'].includes(q.status))
+        throw new ConflictException(`A ${q.status} quotation cannot be changed`);
+      const line = await trx
+        .selectFrom('quotation_lines as l')
+        .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+        .innerJoin('quotation_options as o', 'o.id', 's.option_id')
+        .select([
+          'l.id',
+          'l.model',
+          'l.description',
+          'l.client_reference',
+          'l.product_id',
+          'o.id as option_id',
+        ])
+        .where('l.id', '=', lineId)
+        .where('o.quotation_id', '=', id)
+        .executeTakeFirst();
+      if (!line) throw new NotFoundException('Line not found on this quotation');
+      if (input.productId) {
+        const p = await trx
+          .selectFrom('products')
+          .select('id')
+          .where('id', '=', input.productId)
+          .where('company_id', '=', companyId)
+          .executeTakeFirst();
+        if (!p) throw new BadRequestException('Product not found');
+      }
+      const set = {
+        ...(input.model !== undefined && { model: input.model }),
+        ...(input.description !== undefined && { description: input.description }),
+        ...(input.clientReference !== undefined && { client_reference: input.clientReference }),
+        ...(input.productId !== undefined && { product_id: input.productId }),
+      };
+      // A new model with no product named: the catalogue is looked up again.
+      if (input.model !== undefined && input.productId === undefined && input.model !== line.model)
+        (set as Record<string, unknown>).product_id = null;
+      if (!Object.keys(set).length) return;
+      await trx.updateTable('quotation_lines').set(set).where('id', '=', lineId).execute();
+      if ((set as Record<string, unknown>).product_id === null && input.productId === undefined)
+        await linkProducts(trx, id);
+      const now = await trx
+        .selectFrom('quotation_lines')
+        .select('product_id')
+        .where('id', '=', lineId)
+        .executeTakeFirstOrThrow();
+      (set as Record<string, unknown>).product_id = now.product_id;
+      // The order made from this option says the same.
+      const { client_reference: _c, ...orderSet } = set as Record<string, unknown>;
+      if (Object.keys(orderSet).length)
+        await trx
+          .updateTable('sales_order_lines')
+          .set(orderSet)
+          .where('sales_order_id', 'in', (eb) =>
+            eb
+              .selectFrom('sales_orders')
+              .select('id')
+              .where('quotation_option_id', '=', line.option_id)
+              .where('status', '!=', 'cancelled'),
+          )
+          .where('description', '=', line.description)
+          .where((eb) =>
+            line.model === null ? eb('model', 'is', null) : eb('model', '=', line.model),
+          )
+          .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.line_details',
+        entityType: 'quotation',
+        entityId: id,
+        before: {
+          line: lineId,
+          model: line.model,
+          description: line.description,
+          client_reference: line.client_reference,
+          product_id: line.product_id,
+        },
+        after: { line: lineId, ...set },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /** A person checked the lines taken from a tab that differs from what was quoted. */
+  async linesChecked(ctx: RequestContext, id: string) {
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, ctx.companyId!, id, true);
+      if (!q.lines_review)
+        throw new ConflictException('These lines have nothing waiting to be checked');
+      await trx
+        .updateTable('quotations')
+        .set({ lines_checked_by: ctx.user!.id, lines_checked_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.lines_checked',
+        entityType: 'quotation',
+        entityId: id,
+        after: { review: q.lines_review },
       });
     });
     return this.get(ctx, id);

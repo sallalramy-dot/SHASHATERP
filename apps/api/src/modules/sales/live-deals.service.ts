@@ -7,7 +7,7 @@ import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { GoLiveService } from '../tenders/go-live.service';
 import { ratesOn } from '../fx/fx.service';
-import { QuotationsService } from './quotations.service';
+import { linkProducts, QuotationsService } from './quotations.service';
 
 /**
  * Live deals (Rami, 2026-12-04): every deal carried over from before the ERP
@@ -46,6 +46,8 @@ export interface QuoteRow {
   difference: string | null;
   /** The workbook does not match what was quoted: the quote keeps what it has, for review. */
   held?: boolean;
+  /** Lines from a tab that differs from what was quoted: what a person should check. */
+  review?: string | null;
   notes: string[];
 }
 
@@ -72,6 +74,8 @@ export class LiveDealsService {
           dryRun: opts.dryRun,
         });
         const quotes = await this.fillQuotes(trx, ctx.companyId!);
+        const linked = await this.linkAllProducts(trx, ctx.companyId!);
+        const orders = await this.orderLines(trx, ctx.companyId!);
         const deals = await this.syncDeals(trx, ctx.companyId!);
         const purchaseOrders = await this.supplierPos(trx, ctx);
         const report = {
@@ -87,6 +91,7 @@ export class LiveDealsService {
             history_receipts: history.totals.receipts,
             quotes_filled: quotes.filter((q) => q.after !== null).length,
             quotes_held_for_review: quotes.filter((q) => q.held).length,
+            quotes_filled_to_check: quotes.filter((q) => q.review).length,
             quotes_without_sheet: quotes.filter((q) => q.after === null && !q.held).length,
             quotes_price_changed: quotes.filter(
               (q) => q.difference !== null && D(q.difference).abs().gt(1),
@@ -97,10 +102,14 @@ export class LiveDealsService {
             deals_dated: deals.dated,
             purchase_orders: purchaseOrders.made,
             purchase_orders_linked: purchaseOrders.linked,
+            quote_lines_with_product: linked,
+            orders_itemised: orders.filter((o) => o.itemised).length,
+            orders_kept: orders.filter((o) => !o.itemised).length,
           },
           history: { skipped: history.skipped, rows: history.rows },
           quotes,
           purchase_orders: purchaseOrders.rows,
+          orders,
         };
         if (opts.dryRun) throw new DryRun(report);
         await this.audit.record(trx, ctx, {
@@ -155,27 +164,15 @@ export class LiveDealsService {
         });
         continue;
       }
-      await sql`SAVEPOINT live_quote`.execute(trx);
-      let r = await this.quotations.applyCosting(trx, q.id, sheet);
-      const before = r.before[0] ?? '0';
-      if (r.applied) {
-        // The quote must come out at what was quoted (to the dirham); if the
-        // ERP's pricing of the lines doesn't, the quote is put back as it was.
-        const off = r.after.map((a, i) =>
-          D(a)
-            .minus(r.before[i] ?? 0)
-            .abs(),
-        );
-        if (off.some((x) => x.gt(1))) {
-          await sql`ROLLBACK TO SAVEPOINT live_quote`.execute(trx);
-          r = {
-            applied: false as const,
-            before: r.before,
-            held: `The workbook lines price at ${r.after.join(', ')} in the ERP against ${r.before.join(', ')} quoted`,
-          };
-        }
+      // First the workbook as it is (a tab at the quoted price to the dirham);
+      // failing that, the closest tabs, the quoted price kept, flagged to check.
+      let r = await this.tryCosting(trx, q.id, sheet, 'match');
+      if (!r.applied) {
+        const b = await this.tryCosting(trx, q.id, sheet, 'bridge');
+        if (b.applied) r = b;
+        else r = { ...r, held: `${r.held}. Closest tabs: ${b.held}` };
       }
-      await sql`RELEASE SAVEPOINT live_quote`.execute(trx);
+      const before = r.before[0] ?? '0';
       if (!r.applied) {
         rows.push({
           ...base,
@@ -188,14 +185,209 @@ export class LiveDealsService {
         });
         continue;
       }
+      const first = r.optionIndex.indexOf(0);
       const after = r.after[0] ?? '0';
       rows.push({
         ...base,
         before,
         after,
-        sheet: r.sheetNets[0] ?? null,
+        sheet: first >= 0 ? (r.sheetNets[first] ?? null) : null,
         difference: D(after).minus(before).toFixed(2),
+        review: r.review,
         notes: r.notes,
+      });
+    }
+    return rows;
+  }
+
+  /**
+   * Apply a workbook to a quote; put the quote back as it was unless every
+   * option it filled comes out at its target (what was quoted, VAT taken
+   * out where the one-line quote held the total with VAT) to the dirham.
+   */
+  private async tryCosting(
+    trx: Kysely<DB>,
+    id: string,
+    sheet: { id: string; data: unknown; source_path: string | null },
+    mode: 'match' | 'bridge',
+  ) {
+    await sql`SAVEPOINT live_quote`.execute(trx);
+    const r = await this.quotations.applyCosting(trx, id, sheet, mode);
+    if (r.applied) {
+      const off = r.optionIndex.map((ti, k) =>
+        D(r.after[ti] ?? 0)
+          .minus(r.quotedNets?.[k] ?? r.before[ti] ?? 0)
+          .abs(),
+      );
+      if (off.some((x) => x.gt(1))) {
+        await sql`ROLLBACK TO SAVEPOINT live_quote`.execute(trx);
+        await sql`RELEASE SAVEPOINT live_quote`.execute(trx);
+        return {
+          applied: false as const,
+          before: r.before,
+          held: `The workbook lines price at ${r.optionIndex.map((ti) => r.after[ti]).join(', ')} in the ERP against ${(r.quotedNets ?? r.before).join(', ')} quoted`,
+        };
+      }
+    }
+    await sql`RELEASE SAVEPOINT live_quote`.execute(trx);
+    return r;
+  }
+
+  /** Quote lines whose model is a product's SKU get that product; how many lines have one. */
+  private async linkAllProducts(trx: Kysely<DB>, companyId: string) {
+    const quotes = await trx
+      .selectFrom('quotations')
+      .select('id')
+      .where('company_id', '=', companyId)
+      .where('status', 'not in', ['superseded', 'cancelled'])
+      .execute();
+    for (const q of quotes) await linkProducts(trx, q.id);
+    const r = await trx
+      .selectFrom('quotation_lines as l')
+      .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+      .innerJoin('quotation_options as o', 'o.id', 's.option_id')
+      .innerJoin('quotations as q', 'q.id', 'o.quotation_id')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('q.company_id', '=', companyId)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .where('l.product_id', 'is not', null)
+      .executeTakeFirstOrThrow();
+    return Number(r.n);
+  }
+
+  /**
+   * Orders carried over from before the ERP hold one line per customer PO.
+   * Where the accepted quote now has its real lines and the order's value is
+   * that option's, the order takes the quote's items (model, product,
+   * quantity, price), as an order made in the ERP would.
+   */
+  private async orderLines(trx: Kysely<DB>, companyId: string) {
+    const orders = await trx
+      .selectFrom('sales_orders as so')
+      .innerJoin('quotation_options as o', 'o.id', 'so.quotation_option_id')
+      .select([
+        'so.id',
+        'so.number',
+        'so.quotation_id',
+        'so.net_total',
+        'so.status',
+        'o.id as option_id',
+        'o.subtotal as option_subtotal',
+        'o.net_total as option_net',
+        'o.price_basis',
+      ])
+      .where('so.company_id', '=', companyId)
+      .where('so.status', '!=', 'cancelled')
+      .where('so.notes', 'like', 'Converted from the pre-ERP records%')
+      .orderBy('so.number')
+      .execute();
+    // Every table that points at an order line: such a line can't be replaced.
+    const refs = await sql<{ table_name: string }>`
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND column_name = 'sales_order_line_id'`.execute(trx);
+    const rows: { order: string; itemised: boolean; why: string }[] = [];
+    for (const so of orders) {
+      const lines = await trx
+        .selectFrom('sales_order_lines')
+        .select(['id', 'description', 'quantity', 'invoiced_qty', 'delivered_qty'])
+        .where('sales_order_id', '=', so.id)
+        .execute();
+      // Only the go-live stand-ins; an order already itemised is left alone.
+      if (
+        !lines.length ||
+        !lines.every((l) =>
+          /^(Customer PO |Invoiced beyond the POs on file$|As ordered and invoiced$)/.test(
+            l.description,
+          ),
+        )
+      )
+        continue;
+      if (await this.quotations.isPlaceholder(trx, so.quotation_id)) continue;
+      const items = await trx
+        .selectFrom('quotation_lines as l')
+        .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+        .select([
+          's.title',
+          'l.product_id',
+          'l.model',
+          'l.description',
+          'l.quantity',
+          'l.uom',
+          'l.unit_price',
+          'l.line_total',
+          'l.unit_cost_ex_works',
+          'l.unit_cost_delivered',
+          'l.line_cost',
+        ])
+        .where('s.option_id', '=', so.option_id)
+        .orderBy('s.sort')
+        .orderBy('l.sort')
+        .execute();
+      const keep = (why: string) => rows.push({ order: so.number, itemised: false, why });
+      if (!items.length) {
+        keep('the accepted option has no lines');
+        continue;
+      }
+      if (D(so.option_net).minus(so.net_total).abs().gt(1)) {
+        keep(
+          `order value ${so.net_total} is not the accepted option's ${so.option_net} (the POs differ from the quote): keeps its PO lines`,
+        );
+        continue;
+      }
+      const full = lines.every((l) => D(l.invoiced_qty).gte(l.quantity));
+      const none = lines.every((l) => D(l.invoiced_qty).lte(0) && D(l.delivered_qty).lte(0));
+      if (!full && !none) {
+        keep('part invoiced: keeps its PO lines');
+        continue;
+      }
+      let used = false;
+      for (const t of refs.rows) {
+        const hit = await sql<{ n: number }>`
+          SELECT 1 AS n FROM ${sql.table(t.table_name)}
+          WHERE sales_order_line_id = ANY(${lines.map((l) => l.id)}::uuid[]) LIMIT 1`.execute(trx);
+        if (hit.rows.length) used = true;
+      }
+      if (used) {
+        keep('its lines are used by other documents: keeps its PO lines');
+        continue;
+      }
+      await trx.deleteFrom('sales_order_lines').where('sales_order_id', '=', so.id).execute();
+      await trx
+        .insertInto('sales_order_lines')
+        .values(
+          items.map((l, i) => ({
+            sales_order_id: so.id,
+            line_no: (i + 1) * 10,
+            section_title: l.title,
+            product_id: l.product_id,
+            model: l.model,
+            description: l.description,
+            quantity: l.quantity,
+            uom: l.uom,
+            unit_price: l.unit_price,
+            line_total: l.line_total,
+            unit_cost:
+              so.price_basis === 'delivered' ? l.unit_cost_delivered : l.unit_cost_ex_works,
+            line_cost: l.line_cost,
+            delivered_qty: full ? l.quantity : '0',
+            invoiced_qty: full ? l.quantity : '0',
+          })),
+        )
+        .execute();
+      // The order's value stands (its invoices are on it): any cent apart sits in its discount.
+      await trx
+        .updateTable('sales_orders')
+        .set({
+          subtotal: Decimal.max(D(so.option_subtotal), D(so.net_total)).toFixed(2),
+          discount_amount: Decimal.max(D(so.option_subtotal).minus(so.net_total), 0).toFixed(2),
+          updated_at: new Date(),
+        })
+        .where('id', '=', so.id)
+        .execute();
+      rows.push({
+        order: so.number,
+        itemised: true,
+        why: `${items.length} lines from the accepted quote`,
       });
     }
     return rows;

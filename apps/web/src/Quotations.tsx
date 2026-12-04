@@ -46,6 +46,8 @@ import {
 interface Line {
   id: string;
   product_id: string | null;
+  /** The catalogue SKU of the linked product. */
+  product_sku?: string | null;
   model: string | null;
   description: string;
   client_reference: string | null;
@@ -147,6 +149,9 @@ interface Quotation {
     }[];
   } | null;
   warnings: string[];
+  /** Lines taken from a workbook tab that differs from the quote: what to check. */
+  lines_review?: string | null;
+  lines_checked_at?: string | null;
   can_see_costs: boolean;
 }
 interface Settings {
@@ -173,6 +178,8 @@ interface QuoteRow {
   min_margin_pct?: string | null;
   salesperson_name: string | null;
   option_count: string;
+  lines_review?: string | null;
+  lines_checked_at?: string | null;
 }
 
 export function QuotationList({ canCreate }: { canCreate: boolean }) {
@@ -234,6 +241,13 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
       render: (q) => date(q.quote_date),
     },
     {
+      key: 'check',
+      label: t('Lines'),
+      value: (q) => (q.lines_review && !q.lines_checked_at ? 'To check' : ''),
+      facet: true,
+      hidden: true,
+    },
+    {
       key: 'salesperson',
       label: t('Salesperson'),
       value: (q) => q.salesperson_name ?? '',
@@ -290,6 +304,7 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
           { name: 'Sent to customer', state: { filters: { status: ['approved', 'sent'] } } },
           { name: 'Won', state: { filters: { status: ['accepted'] } } },
           { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
+          { name: 'Lines to check', state: { filters: { check: ['To check'] } } },
         ]}
         empty={t('No quotations.')}
         actions={
@@ -531,6 +546,21 @@ export function QuotationPage({
   if (!q || !header || !options) return <ErrorText error={error} />;
   const canCost = q.can_see_costs;
   const canEdit = canManage && (q.status === 'draft' || q.status === 'approved');
+  // A quote the customer has: its lines' wording and model can be corrected, not its prices.
+  const canDetail =
+    canManage && !canEdit && ['sent', 'accepted', 'declined', 'rejected'].includes(q.status);
+  const saved = new Map(
+    q.options.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => [l.id, l] as const))),
+  );
+  const detailEdits = options.flatMap((o) =>
+    o.sections.flatMap((s) =>
+      s.lines.filter((l) => {
+        const was = saved.get(l.id);
+        return was && ((was.model ?? '') !== (l.model ?? '') || was.description !== l.description);
+      }),
+    ),
+  );
+  const toCheck = !!q.lines_review && !q.lines_checked_at;
   const dirty =
     JSON.stringify(header) !== JSON.stringify(headerOf(q)) ||
     JSON.stringify(options) !== JSON.stringify(editableCopy(q.options));
@@ -747,6 +777,18 @@ export function QuotationPage({
       if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);
       return saved;
     });
+  /** Corrections to what lines say on a sent or accepted quote (prices stay). */
+  const saveDetails = () =>
+    action.run(async () => {
+      let last: Quotation | null = null;
+      for (const l of detailEdits)
+        last = await api<Quotation>(`/quotations/${id}/lines/${l.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ model: l.model?.trim() || null, description: l.description }),
+        });
+      if (last) setData(last);
+      return last;
+    });
   const act = (path: string, body: object = {}) =>
     action.run(async () => {
       if (dirty && canEdit) {
@@ -799,6 +841,11 @@ export function QuotationPage({
         <Status value={q.status} />
         <WorkbookLinks wb={wb} canCost={canCost} />
         <span className="grow" />
+        {canDetail && detailEdits.length > 0 && (
+          <button className="primary" onClick={saveDetails} disabled={action.busy}>
+            Save line details
+          </button>
+        )}
         {canEdit && (
           <button
             onClick={save}
@@ -883,6 +930,30 @@ export function QuotationPage({
           {w}
         </p>
       ))}
+      {toCheck && (
+        <div className="warning">
+          <p>
+            <strong>Check these lines against the archived quote.</strong> They come from the
+            costing workbook, whose totals differ from what was quoted. The quoted price is kept.
+          </p>
+          <ul>
+            {q.lines_review!.split('; ').map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          {canManage && (
+            <button onClick={() => act('lines-checked')} disabled={action.busy}>
+              Mark lines checked
+            </button>
+          )}
+        </div>
+      )}
+      {canDetail && (
+        <p className="muted">
+          Sent to the customer: you can correct a line&apos;s model and description here. To change
+          prices or quantities, make a new revision.
+        </p>
+      )}
       {q.status === 'approved' && canEdit && (
         <p className="muted">
           Approved. Changing prices, quantities, descriptions, terms or costs sends it back to draft
@@ -1119,20 +1190,26 @@ export function QuotationPage({
                   {s.lines.map((l, li) => {
                     const set = (patch: Partial<Line>) => setLine(si, li, patch);
                     const ro = !canEdit;
+                    const words = ro && !canDetail;
                     return (
                       <tr key={l.id} className={l.print_mode === 'hidden' ? 'hidden-line' : ''}>
                         <td>
                           <input
                             value={l.model ?? ''}
-                            disabled={ro}
+                            disabled={words}
                             onChange={(e) => set({ model: e.target.value })}
                           />
+                          {l.product_sku && (
+                            <div className="muted" title="Linked to this product in the catalogue">
+                              SKU {l.product_sku}
+                            </div>
+                          )}
                         </td>
                         <td className="desc">
                           <textarea
                             rows={2}
                             value={l.description}
-                            disabled={ro}
+                            disabled={words}
                             onChange={(e) => set({ description: e.target.value })}
                           />
                         </td>

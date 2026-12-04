@@ -56,6 +56,12 @@ export interface ImportedQuote {
   notes: string[];
   /** Why the workbook was not taken in (the quote keeps what it has), or null. */
   held: string | null;
+  /** bridge: what a person should check (the tab differs from what was quoted), or null. */
+  review?: string | null;
+  /** bridge: the quote option (by position) each option is for; the rest keep what they have. */
+  optionIndex?: number[];
+  /** bridge: the net each option comes out at (the quoted net, VAT taken out where it held VAT). */
+  quotedNets?: string[];
 }
 
 const D = (v: Decimal.Value | null | undefined) => new Decimal(v ?? 0);
@@ -87,6 +93,8 @@ interface TabResult {
   tab: string;
   option: OptionInput;
   net: Decimal;
+  /** The lines' total before the option's discount. */
+  subtotal: Decimal;
   notes: string[];
 }
 
@@ -176,6 +184,7 @@ function tabToOption(
   return {
     tab: t.tab,
     net: subtotal.minus(discount).toDecimalPlaces(2),
+    subtotal,
     notes,
     option: {
       name: name.slice(0, 200),
@@ -213,14 +222,21 @@ export interface CurrentOption {
  *
  * sync (a later save in Excel): each option follows the tab it was read
  * from, by name.
+ *
+ * bridge (a quote match held back): each option takes the lines of its
+ * closest tab within `maxGap` of what was quoted (a tab named like the
+ * option first). The quoted price stays the price: where the tab totals
+ * more, the gap is the option's discount; where it totals less, an
+ * adjustment line carries it. The quote is flagged for a person to check.
  */
 export function costingToQuote(
   sheet: SheetData,
   current: CurrentOption[],
-  mode: 'match' | 'sync',
+  mode: 'match' | 'sync' | 'bridge',
   // A quote's price is what the customer saw: a tab must give it to the dirham.
   tolerance: (quoted: Decimal) => Decimal = () => new Decimal(1),
   quoteNumber?: string,
+  maxGap = BRIDGE_MAX_GAP,
 ): ImportedQuote {
   const tabs = (sheet.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
   const fxRates: Record<string, string> = {};
@@ -238,7 +254,119 @@ export function costingToQuote(
   });
   if (!tabs.length) return held('The workbook has no costing tab with lines');
   const picked: TabResult[] = [];
-  if (mode === 'sync') {
+  const reviews: string[] = [];
+  const optionIndex: number[] = [];
+  const quotedNets: string[] = [];
+  if (mode === 'bridge') {
+    // Every way an option could take a tab, best first: a tab at the quoted
+    // net (within 0.5%), a stand-in that held the VAT-inclusive total (the
+    // tab × 1.05), then any tab within maxGap. Tabs named like the option
+    // come first within a kind; each tab serves one option.
+    const VAT = D('1.05');
+    const close = D('0.005');
+    const cands: {
+      oi: number;
+      r: TabResult;
+      net: Decimal;
+      kind: number;
+      named: boolean;
+      gap: Decimal;
+    }[] = [];
+    for (const [oi, o] of current.entries()) {
+      const q = o.quoted ? D(o.quoted) : D(0);
+      if (q.lte(0)) continue;
+      for (const t of tabs) {
+        const named = sameName(t.tab, o.name);
+        for (const b of ['ex_works', 'delivered'] as const) {
+          const r = tabToOption(t, b, fxRates, o.name);
+          if (!r || r.net.lte(0)) continue;
+          const gap = r.net.minus(q).abs().div(q);
+          const ex = q.div(VAT).toDecimalPlaces(2);
+          const vatGap = r.net.minus(ex).abs().div(ex);
+          if (gap.lte(close)) cands.push({ oi, r, net: q, kind: 0, named, gap });
+          else if (vatGap.lte(close)) cands.push({ oi, r, net: ex, kind: 1, named, gap: vatGap });
+          else if (gap.lte(maxGap)) cands.push({ oi, r, net: q, kind: 2, named, gap });
+        }
+      }
+    }
+    cands.sort(
+      (a, b) => a.kind - b.kind || Number(b.named) - Number(a.named) || a.gap.comparedTo(b.gap),
+    );
+    const usedTabs = new Set<string>();
+    const chosen = new Map<number, (typeof cands)[number]>();
+    for (const c of cands) {
+      if (chosen.has(c.oi) || usedTabs.has(c.r.tab)) continue;
+      chosen.set(c.oi, c);
+      usedTabs.add(c.r.tab);
+    }
+    if (!chosen.size)
+      return held(
+        `No tab within ${D(maxGap).times(100).toFixed(0)}% of what was quoted (${current
+          .map((o) => `${o.name} ${o.quoted ?? 0}`)
+          .join(', ')})`,
+      );
+    for (const [oi, o] of current.entries()) {
+      const c = chosen.get(oi);
+      if (!c) {
+        reviews.push(`${o.name}: no workbook tab close to ${o.quoted ?? 0}; keeps its one line`);
+        continue;
+      }
+      // Fresh copy: the same tab result object is shared by other candidates.
+      const r = tabToOption(
+        tabs.find((t) => t.tab === c.r.tab)!,
+        c.r.option.priceBasis ?? 'ex_works',
+        fxRates,
+        o.name,
+      )!;
+      const q = c.net;
+      if (c.kind === 1)
+        reviews.push(
+          `${o.name}: the one-line quote held ${D(o.quoted!).toFixed(2)}, which is the total with VAT; net corrected to ${q.toFixed(2)}`,
+        );
+      const diff = r.net.minus(q).toDecimalPlaces(2);
+      if (diff.abs().gt(1)) {
+        const opt = r.option;
+        if (diff.gt(0)) {
+          // The tab totals more: the difference was given off the price.
+          opt.discountPct = r.subtotal
+            .minus(q)
+            .div(r.subtotal)
+            .times(100)
+            .toDecimalPlaces(4)
+            .toString();
+          opt.discountLabel = [opt.discountLabel, 'Difference to the quoted price']
+            .filter(Boolean)
+            .join('; ')
+            .slice(0, 200);
+        } else {
+          opt.sections[0]!.lines.push({
+            model: null,
+            description: 'Adjustment to the quoted price (from the archived quote)',
+            quantity: '1',
+            uom: 'LOT',
+            costMethod: 'manual',
+            unitCost: '0',
+            costCurrency: 'AED',
+            supplierDiscountPct: '0',
+            shippingPct: '0',
+            marginPct: '0',
+            unitPriceOverride: diff
+              .neg()
+              .div(D(1).minus(D(opt.discountPct ?? 0).div(100)))
+              .toDecimalPlaces(2)
+              .toString(),
+            sourceRef: null,
+          });
+        }
+        reviews.push(
+          `${o.name}: lines from tab "${r.tab}" total ${r.net.toFixed(2)} against ${q.toFixed(2)} quoted (${diff.gt(0) ? '' : '+'}${diff.neg().div(r.net).times(100).toFixed(1)}%), shown as ${diff.gt(0) ? 'a discount' : 'an adjustment line'}`,
+        );
+      }
+      picked.push(r);
+      optionIndex.push(oi);
+      quotedNets.push(q.toFixed(2));
+    }
+  } else if (mode === 'sync') {
     for (const o of current) {
       const t = tabs.find((x) => x.tab === o.sourceTab);
       if (!t) return held(`The workbook no longer has the tab "${o.sourceTab ?? o.name}"`);
@@ -277,6 +405,8 @@ export function costingToQuote(
       picked.push(best);
     }
     if (misses.length) return held(misses.join('; '));
+  }
+  if (mode !== 'sync') {
     // A tab named after another quote: the workbook was likely copied from it.
     const own = quoteNumber ? runningNo(quoteNumber) : null;
     for (const r of picked) {
@@ -293,8 +423,19 @@ export function costingToQuote(
     sheetNets: picked.map((r) => r.net.toFixed(2)),
     notes: picked.flatMap((r) => r.notes),
     held: null,
+    review: reviews.length ? reviews.join('; ') : null,
+    ...(mode === 'bridge' ? { optionIndex, quotedNets } : {}),
   };
 }
+
+/** A tab and an option are the same when their names match without case, spaces or "option". */
+function sameName(tab: string, option: string) {
+  const n = (x: string) => x.toLowerCase().replace(/option|opt\.?|[^a-z0-9]/g, '');
+  return n(tab) !== '' && n(tab) === n(option);
+}
+
+/** How far a tab may be from what was quoted and still give the quote its lines. */
+export const BRIDGE_MAX_GAP = 0.1;
 
 /** Each costing tab's total (AED, ex works and delivered), for a person to pick from. */
 export function tabNets(sheet: SheetData) {

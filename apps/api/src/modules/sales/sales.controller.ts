@@ -302,6 +302,40 @@ export class SalesController {
     return this.quotations.linkWorkbook(ctx, id, b.tab);
   }
 
+  /** Correct a line's model, product or wording on any live quote (prices stay). */
+  @Patch('quotations/:id/lines/:lineId')
+  @RequirePermissions('sales.quotations.manage')
+  editLineDetails(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @Body(
+      zbody(
+        z.object({
+          model: z.string().trim().max(200).nullable().optional(),
+          description: z.string().trim().min(1).max(4000).optional(),
+          clientReference: z.string().trim().max(200).nullable().optional(),
+          productId: z.string().uuid().nullable().optional(),
+        }),
+      ),
+    )
+    b: {
+      model?: string | null;
+      description?: string;
+      clientReference?: string | null;
+      productId?: string | null;
+    },
+  ) {
+    return this.quotations.editLineDetails(ctx, id, lineId, b);
+  }
+
+  /** Lines taken from a workbook tab that differed from the quote: checked. */
+  @Post('quotations/:id/lines-checked')
+  @RequirePermissions('sales.quotations.manage')
+  linesChecked(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.linesChecked(ctx, id);
+  }
+
   /** The ERP's edit was written into the workbook: its next save is that same edit. */
   @Post('quotations/:id/workbook-written')
   @RequirePermissions('sales.quotations.manage')

@@ -774,6 +774,194 @@ describe('go-live of pre-ERP records (e2e)', () => {
     expect(again.totals).toMatchObject({ invoices_settled: 0, receipts_cleared: 0 });
   });
 
+  it('gives every quote its workbook lines, the quoted price kept, and itemises won orders', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const delta = (await admin.post('/customers').send({ name: 'Delta Fitouts' }).expect(201)).body
+      .id as string;
+    const ins = (v: Record<string, unknown>) =>
+      t.db
+        .insertInto('legacy_documents')
+        .values({
+          company_id: t.companyId,
+          source_path: `GL/${String(v.number)}.${v.document_type === 'costing_sheet' ? 'xlsx' : 'pdf'}`,
+          ...(v as { document_type: 'quotation'; number: string }),
+          data: JSON.stringify(v.data ?? {}),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    await t.db
+      .insertInto('products')
+      .values({ company_id: t.companyId, sku: 'LAWN P1', name: 'LawnLED P1 cabinet' })
+      .execute();
+    const tab = (name: string, lines: [string, number, number][]) => ({
+      tab: name,
+      lines: lines.map(([model, quantity, total]) => ({
+        model,
+        description: `${model} supply`,
+        quantity,
+        total_aed: total,
+      })),
+    });
+    // Lost: the one-line quote held the total with VAT (10,500) of a 10,000 workbook.
+    await ins({
+      document_type: 'quotation',
+      number: 'SHA-QT-24-501',
+      project_ref: 'SHA-QT-24-501',
+      customer_id: delta,
+      document_date: '2024-05-01',
+      net_amount: '10500.00',
+    });
+    await admin
+      .post('/tenders')
+      .send({
+        title: 'Mall atrium',
+        bids: [
+          {
+            customerId: delta,
+            legacyQuoteNumber: 'SHA-QT-24-501',
+            value: '10500.00',
+            bidDate: '2024-05-01',
+          },
+        ],
+      })
+      .expect(201);
+    await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-24-501',
+      data: {
+        options: [
+          tab('QT-501', [
+            ['LAWN-P1', 2, 8000],
+            ['Mount', 1, 2000],
+          ]),
+        ],
+      },
+    });
+    // Won and invoiced at 9,500: the workbook says 10,000 (a discount given on the PDF).
+    await ins({
+      document_type: 'quotation',
+      number: 'SHA-QT-24-502',
+      project_ref: 'SHA-QT-24-502',
+      customer_id: delta,
+      document_date: '2024-06-01',
+      net_amount: '9500.00',
+    });
+    await ins({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-24-090',
+      project_ref: 'SHA-QT-24-502',
+      customer_id: delta,
+      document_date: '2024-08-01',
+      net_amount: '9500.00',
+      total_amount: '9975.00',
+    });
+    await admin
+      .post('/tenders')
+      .send({
+        title: 'Clinic wall',
+        bids: [
+          {
+            customerId: delta,
+            legacyQuoteNumber: 'SHA-QT-24-502',
+            value: '9500.00',
+            bidDate: '2024-06-01',
+          },
+        ],
+      })
+      .expect(201);
+    await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-24-502',
+      data: {
+        options: [
+          tab('QT-502', [
+            ['LAWN-P1', 1, 6000],
+            ['Cable', 4, 4000],
+          ]),
+        ],
+      },
+    });
+
+    const run = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(run.totals).toMatchObject({ quotes_filled_to_check: 2, orders_itemised: 1 });
+    expect(run.totals.quote_lines_with_product).toBeGreaterThanOrEqual(2);
+
+    const quote = async (number: string) => {
+      const row = await t.db
+        .selectFrom('quotations')
+        .select('id')
+        .where('number', '=', number)
+        .where('status', '!=', 'superseded')
+        .executeTakeFirstOrThrow();
+      return (await admin.get(`/quotations/${row.id}`).expect(200)).body;
+    };
+    // VAT taken out: the quote's net is the workbook's, its lines linked to the catalogue.
+    const lost = await quote('SHA-QT-24-501');
+    expect(lost.options[0].net_total).toBe('10000.00');
+    expect(lost.lines_review).toMatch(/total with VAT; net corrected to 10000.00/);
+    const l0 = lost.options[0].sections[0].lines[0];
+    expect(l0).toMatchObject({ model: 'LAWN-P1', product_sku: 'LAWN P1' });
+
+    // The won quote keeps 9,500, the gap shown as its discount; the order lists the items.
+    const won = await quote('SHA-QT-24-502');
+    expect(won.status).toBe('accepted');
+    expect(won.options[0]).toMatchObject({ net_total: '9500.00', discount_pct: '5.0000' });
+    expect(won.lines_review).toMatch(/shown as a discount/);
+    const so = await t.db
+      .selectFrom('sales_orders')
+      .select(['id', 'net_total', 'subtotal', 'discount_amount'])
+      .where('quotation_id', '=', won.id)
+      .executeTakeFirstOrThrow();
+    expect(so).toMatchObject({
+      net_total: '9500.00',
+      subtotal: '10000.00',
+      discount_amount: '500.00',
+    });
+    const soLines = await t.db
+      .selectFrom('sales_order_lines')
+      .select(['model', 'quantity', 'invoiced_qty', 'product_id'])
+      .where('sales_order_id', '=', so.id)
+      .orderBy('line_no')
+      .execute();
+    expect(soLines.map((l) => l.model)).toEqual(['LAWN-P1', 'Cable']);
+    expect(soLines[1]).toMatchObject({ quantity: '4.0000', invoiced_qty: '4.0000' });
+    expect(soLines[0].product_id).not.toBeNull();
+
+    // Accepted: prices are locked, but a line's model and wording can be corrected,
+    // and the order follows.
+    const cable = won.options[0].sections[0].lines[1];
+    await admin.put(`/quotations/${won.id}`).send({ projectName: 'X' }).expect(409);
+    const fixed = (
+      await admin
+        .patch(`/quotations/${won.id}/lines/${cable.id}`)
+        .send({ model: 'CAB-4', description: 'Cat6 cabling' })
+        .expect(200)
+    ).body;
+    expect(fixed.options[0].sections[0].lines[1]).toMatchObject({
+      model: 'CAB-4',
+      description: 'Cat6 cabling',
+      line_total: cable.line_total,
+    });
+    expect(fixed.options[0].net_total).toBe('9500.00');
+    const soCable = await t.db
+      .selectFrom('sales_order_lines')
+      .select(['model', 'description'])
+      .where('sales_order_id', '=', so.id)
+      .where('line_no', '=', 20)
+      .executeTakeFirstOrThrow();
+    expect(soCable).toEqual({ model: 'CAB-4', description: 'Cat6 cabling' });
+
+    // Checked by a person: off the list.
+    const checked = (await admin.post(`/quotations/${won.id}/lines-checked`).expect(201)).body;
+    expect(checked.lines_checked_at).not.toBeNull();
+
+    // Nothing left to do on a second run.
+    const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(again.totals).toMatchObject({ quotes_filled: 0, orders_itemised: 0 });
+  });
+
   it('needs the migration load permission', async () => {
     await createUser(t, 'golive-sales@test.local', ['sales_engineer']);
     const sales = await as(t, 'golive-sales@test.local');

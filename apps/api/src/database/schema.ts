@@ -489,6 +489,10 @@ export interface QuotationsTable {
   costing_hash: string | null;
   costing_applied_at: TimestampNullable;
   costing_echo: Generated<boolean>;
+  /** Why the lines need a person's check (taken from a tab that differs from the quote). */
+  lines_review: string | null;
+  lines_checked_by: string | null;
+  lines_checked_at: TimestampNullable;
 }
 
 export interface QuotationOptionsTable {
