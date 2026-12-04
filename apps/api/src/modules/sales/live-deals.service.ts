@@ -43,6 +43,8 @@ export interface QuoteRow {
   after: string | null;
   sheet: string | null;
   difference: string | null;
+  /** The workbook does not match what was quoted: the quote keeps what it has, for review. */
+  held?: boolean;
   notes: string[];
 }
 
@@ -81,7 +83,8 @@ export class LiveDealsService {
             history_invoices: history.totals.invoices,
             history_receipts: history.totals.receipts,
             quotes_filled: quotes.filter((q) => q.after !== null).length,
-            quotes_without_sheet: quotes.filter((q) => q.after === null).length,
+            quotes_held_for_review: quotes.filter((q) => q.held).length,
+            quotes_without_sheet: quotes.filter((q) => q.after === null && !q.held).length,
             quotes_off_by_more_than_1pct: quotes.filter(
               (q) =>
                 q.difference !== null && D(q.difference).abs().gt(D(q.before).abs().times(0.01)),
@@ -158,7 +161,8 @@ export class LiveDealsService {
           after: null,
           sheet: null,
           difference: null,
-          notes: ['The workbook has no priced lines', ...r.notes],
+          held: true,
+          notes: [r.held],
         });
         continue;
       }
@@ -336,6 +340,15 @@ export class LiveDealsService {
       if (!warehouse) {
         row.issue = 'No warehouse set up';
         continue;
+      }
+      // A VAT that doesn't fit its net is a keying error in the archive (e.g. 700 net, 16,300 VAT).
+      {
+        const n0 = D(d.net_amount ?? 0);
+        const v0 = D(d.vat_amount ?? 0);
+        if (n0.gt(0) && v0.gt(n0.times('0.2'))) {
+          row.issue = `VAT ${v0.toFixed(2)} does not fit the net ${n0.toFixed(2)}; correct it in the archive`;
+          continue;
+        }
       }
       const clash = await trx
         .selectFrom('purchase_orders')

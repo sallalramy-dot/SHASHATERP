@@ -114,7 +114,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
           {
             customerId: beta,
             legacyQuoteNumber: 'SHA-QT-26-970',
-            value: '5000.00',
+            value: '8399.00',
             bidDate: '2026-11-01',
           },
         ],
@@ -357,6 +357,20 @@ describe('go-live of pre-ERP records (e2e)', () => {
       project_ref: 'SHA-QT-26-970',
       data: sheetData,
     });
+    // A workbook copied from another quote: its tab doesn't match what 25-980 was quoted at.
+    await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-25-980',
+      project_ref: 'SHA-QT-25-980',
+      data: {
+        options: [
+          {
+            tab: 'QT-603',
+            lines: [{ model: 'X', description: 'Other job', quantity: 1, total_aed: 1790000 }],
+          },
+        ],
+      },
+    });
     const tbBefore = (await admin.get('/finance/reports/trial-balance?asOf=2026-11-30').expect(200))
       .body;
 
@@ -366,6 +380,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       history_won: 1,
       history_lost: 1,
       quotes_filled: 1,
+      quotes_held_for_review: 1,
       purchase_orders: 1,
       purchase_orders_linked: 1,
     });
@@ -485,6 +500,44 @@ describe('go-live of pre-ERP records (e2e)', () => {
     const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
       .body;
     expect(again.totals).toMatchObject({ history_deals: 0, quotes_filled: 0, purchase_orders: 0 });
+    // The held quote kept its one line and its quoted total.
+    const kept = await t.db
+      .selectFrom('quotations as q')
+      .innerJoin('quotation_options as o', 'o.quotation_id', 'q.id')
+      .select(['q.workbook_path', 'o.net_total'])
+      .where('q.number', '=', 'SHA-QT-25-980')
+      .executeTakeFirstOrThrow();
+    expect(kept).toMatchObject({ workbook_path: null, net_total: '9000.00' });
+
+    // It is listed for review with the workbook's tabs; a person picks a tab.
+    const review = (await admin.get('/quotations/workbook-review').expect(200)).body;
+    const held = review.find((r: { number: string }) => r.number === 'SHA-QT-25-980');
+    expect(held).toMatchObject({ quoted: '9000.00', placeholder: true });
+    expect(held.tabs).toEqual([{ tab: 'QT-603', ex_works: '1790000.00', delivered: null }]);
+    expect(held.reason).toMatch(/no tab matches/);
+    const linked = (
+      await admin.post(`/quotations/${held.id}/workbook-link`).send({ tab: 'QT-603' }).expect(201)
+    ).body;
+    expect(linked).toMatchObject({ workbook_path: 'GL/SHA-QT-25-980.xlsx' });
+    expect(linked.options[0].net_total).toBe('1790000.00');
+    // The accepted quote can only take a tab that matches its total.
+    const acc = await t.db
+      .selectFrom('quotations')
+      .select('id')
+      .where('number', '=', 'SHA-QT-25-961')
+      .executeTakeFirstOrThrow();
+    await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-25-961',
+      project_ref: 'SHA-QT-25-961',
+      data: {
+        options: [
+          { tab: 'T1', lines: [{ model: 'Y', description: 'Y', quantity: 1, total_aed: 5 }] },
+        ],
+      },
+    });
+    await admin.post(`/quotations/${acc.id}/workbook-link`).send({ tab: 'T1' }).expect(409);
+    await admin.post(`/quotations/${acc.id}/workbook-link`).send({ tab: null }).expect(201);
   });
 
   it('needs the migration load permission', async () => {

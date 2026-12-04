@@ -42,7 +42,7 @@ import {
 } from '../tenders/deal-activity';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { costOption, CostingError } from './costing';
-import { costingToQuote, type SheetData } from './costing-import';
+import { costingToQuote, tabNets, type SheetData } from './costing-import';
 import { PdfData, renderQuotationPdf } from './quotation-pdf';
 
 export type Quotation = Selectable<QuotationsTable>;
@@ -83,6 +83,8 @@ export interface OptionInput {
   priceBasis?: 'delivered' | 'ex_works';
   discountPct?: string;
   discountLabel?: string | null;
+  /** Set by the workbook import: the tab the option was read from. */
+  sourceTab?: string | null;
   sections: SectionInput[];
 }
 export interface QuotationInput {
@@ -781,26 +783,45 @@ export class QuotationsService implements OnModuleInit {
    * still points at it; their sections and lines are rewritten. Then the
    * quote is costed by the ERP like any other.
    */
+  /** What a workbook would give a quote: match its tabs to the quoted totals, or follow its tabs. */
+  async readCosting(executor: Kysely<DB>, id: string, data: SheetData, mode: 'match' | 'sync') {
+    const q = await executor
+      .selectFrom('quotations')
+      .select(['status'])
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    const tree = await this.tree(executor, id);
+    const imp = costingToQuote(
+      data,
+      tree.map((o) => ({
+        name: o.name,
+        quoted: o.net_total,
+        basis: o.price_basis,
+        sourceTab: o.source_tab,
+      })),
+      mode,
+      // An accepted quote has orders and invoices on its total: it must match to the dirham.
+      q.status === 'accepted' ? () => new Decimal(1) : undefined,
+    );
+    return { tree, imp };
+  }
+
   async applyCosting(
     trx: Kysely<DB>,
     id: string,
     sheet: { id: string; data: unknown; source_path: string | null },
+    mode: 'match' | 'sync' = 'match',
   ) {
     const q = await trx
       .selectFrom('quotations')
       .select(['id', 'fx_rates'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
-    const tree = await this.tree(trx, id);
     const data = (sheet.data ?? {}) as SheetData;
-    const imp = costingToQuote(data, {
-      names: tree.map((o) => o.name),
-      quoted: tree.map((o) => o.net_total),
-      bases: tree.map((o) => (o.source_tab ? o.price_basis : null)),
-    });
+    const { tree, imp } = await this.readCosting(trx, id, data, mode);
     const before = tree.map((o) => o.net_total);
-    if (!imp.options.length) return { applied: false as const, before, notes: imp.notes };
-    const tabs = (data.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
+    if (imp.held || !imp.options.length)
+      return { applied: false as const, before, held: imp.held ?? 'No priced lines' };
     await trx
       .updateTable('quotations')
       .set({
@@ -814,7 +835,6 @@ export class QuotationsService implements OnModuleInit {
       .where('id', '=', id)
       .execute();
     for (const [i, o] of imp.options.entries()) {
-      const tab = tabs[i];
       let optionId = tree[i]?.id;
       if (optionId)
         await trx
@@ -824,7 +844,7 @@ export class QuotationsService implements OnModuleInit {
             price_basis: o.priceBasis ?? 'ex_works',
             discount_pct: o.discountPct ?? '0',
             discount_label: o.discountLabel ?? null,
-            source_tab: tab?.tab ?? null,
+            source_tab: o.sourceTab ?? null,
           })
           .where('id', '=', optionId)
           .execute();
@@ -839,7 +859,7 @@ export class QuotationsService implements OnModuleInit {
               price_basis: o.priceBasis ?? 'ex_works',
               discount_pct: o.discountPct ?? '0',
               discount_label: o.discountLabel ?? null,
-              source_tab: tab?.tab ?? null,
+              source_tab: o.sourceTab ?? null,
             })
             .returning('id')
             .executeTakeFirstOrThrow()
@@ -934,6 +954,9 @@ export class QuotationsService implements OnModuleInit {
         return `${label} is ${q.status}: the Excel change stays on the costing sheet only`;
       if (q.status === 'pending_approval')
         return `${label} is waiting for approval: withdraw it, then save the workbook again`;
+      const mode = q.workbook_path ? 'sync' : 'match';
+      const check = await this.readCosting(trx, q.id, (sheet.data ?? {}) as SheetData, mode);
+      if (check.imp.held) return `${label} not updated from Excel: ${check.imp.held}`;
       let target = q.id;
       if (q.status === 'draft') {
         if (q.costing_applied_at && q.updated_at > q.costing_applied_at)
@@ -941,7 +964,7 @@ export class QuotationsService implements OnModuleInit {
       } else {
         target = await this.reviseIn(trx, null, companyId, q.id, 'Saved in Excel');
       }
-      const r = await this.applyCosting(trx, target, sheet);
+      const r = await this.applyCosting(trx, target, sheet, mode);
       await this.audit.record(trx, null, {
         action: 'quotation.costing_from_excel',
         entityType: 'quotation',
@@ -952,6 +975,141 @@ export class QuotationsService implements OnModuleInit {
         ? `${label} updated from Excel`
         : `${q.number}: new draft revision made from the Excel save`;
     });
+  }
+
+  /** The latest costing-sheet revision of a quote number, if the archive has one. */
+  private latestSheet(executor: Kysely<DB>, companyId: string, number: string) {
+    return executor
+      .selectFrom('legacy_documents')
+      .select(['id', 'data', 'source_path'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', 'costing_sheet')
+      .where('number', '=', number)
+      .orderBy('revision', 'desc')
+      .executeTakeFirst();
+  }
+
+  /**
+   * Quotes whose workbook was not taken in because its totals don't match
+   * what was quoted (often a workbook copied from another quote): for a
+   * person to pick the right tab, or link the workbook without its lines.
+   */
+  async workbookReview(ctx: RequestContext) {
+    if (!this.canCost(ctx)) throw new ForbiddenException('You may not see costs');
+    const companyId = ctx.companyId!;
+    const quotes = await this.db
+      .selectFrom('quotations as q')
+      .innerJoin('customers as c', 'c.id', 'q.customer_id')
+      .select([
+        'q.id',
+        'q.number',
+        'q.revision',
+        'q.status',
+        'q.project_name',
+        'c.name as customer',
+      ])
+      .where('q.company_id', '=', companyId)
+      .where('q.workbook_path', 'is', null)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('legacy_documents as l')
+            .select('l.id')
+            .where('l.company_id', '=', companyId)
+            .where('l.document_type', '=', 'costing_sheet')
+            .whereRef('l.number', '=', 'q.number'),
+        ),
+      )
+      .orderBy('q.number', 'desc')
+      .execute();
+    const out = [];
+    for (const q of quotes) {
+      const sheet = await this.latestSheet(this.db, companyId, q.number);
+      if (!sheet) continue;
+      const data = (sheet.data ?? {}) as SheetData;
+      const { tree, imp } = await this.readCosting(this.db, q.id, data, 'match');
+      out.push({
+        ...q,
+        quoted: tree[0]?.net_total ?? '0',
+        options: tree.length,
+        placeholder: tree
+          .flatMap((o) => o.sections.flatMap((s) => s.lines))
+          .every((l) => l.description.includes(PLACEHOLDER)),
+        workbook: sheet.source_path,
+        tabs: tabNets(data),
+        reason: imp.held,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Link a quote to its workbook after review: with `tab`, the quote's first
+   * option takes that tab's lines (an accepted quote only when the tab
+   * matches its total, since orders and invoices stand on it); without, the
+   * workbook is linked as it is and the quote keeps its lines.
+   */
+  async linkWorkbook(ctx: RequestContext, id: string, tab: string | null) {
+    if (!this.canCost(ctx)) throw new ForbiddenException('You may not see costs');
+    const companyId = ctx.companyId!;
+    await this.db.transaction().execute(async (trx) => {
+      const q = await this.load(trx, companyId, id, true);
+      const sheet = await this.latestSheet(trx, companyId, q.number);
+      if (!sheet) throw new NotFoundException('No costing workbook on file for this quote');
+      const data = (sheet.data ?? {}) as SheetData;
+      const tree = await this.tree(trx, id);
+      if (tab) {
+        // A first link prices the tab the way the sheet has it (ex works when it has both).
+        const nets = tabNets(data).find((x) => x.tab === tab);
+        const basis =
+          tree[0]?.source_tab || !nets
+            ? (tree[0]?.price_basis ?? 'ex_works')
+            : nets.ex_works !== null
+              ? 'ex_works'
+              : 'delivered';
+        const imp = costingToQuote(
+          data,
+          tree.slice(0, 1).map((o) => ({
+            name: o.name,
+            quoted: o.net_total,
+            basis,
+            sourceTab: tab,
+          })),
+          'sync',
+        );
+        if (imp.held) throw new BadRequestException(imp.held);
+        const off = new Decimal(imp.sheetNets[0] ?? 0).minus(tree[0]?.net_total ?? 0).abs();
+        if (q.status === 'accepted' && off.gt(1))
+          throw new ConflictException(
+            `${q.number} is accepted at ${tree[0]?.net_total}; tab "${tab}" totals ${imp.sheetNets[0]}. Link the workbook without its lines, or revise the order first.`,
+          );
+        await trx
+          .updateTable('quotation_options')
+          .set({ source_tab: tab, price_basis: basis })
+          .where('id', '=', tree[0]!.id)
+          .execute();
+        const r = await this.applyCosting(trx, id, sheet, 'sync');
+        if (!r.applied) throw new BadRequestException(r.held);
+      } else {
+        await trx
+          .updateTable('quotations')
+          .set({
+            workbook_path: sheet.source_path,
+            costing_sheet_id: sheet.id,
+            costing_hash: typeof data.excel_hash === 'string' ? (data.excel_hash as string) : null,
+            costing_applied_at: new Date(),
+          })
+          .where('id', '=', id)
+          .execute();
+      }
+      await this.audit.record(trx, ctx, {
+        action: 'quotation.workbook_linked',
+        entityType: 'quotation',
+        entityId: id,
+        after: { sheet: sheet.id, tab, lines: !!tab },
+      });
+    });
+    return this.get(ctx, id);
   }
 
   /** The ERP wrote its edit into the workbook: the next save read back is that edit. */

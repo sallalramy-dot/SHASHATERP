@@ -231,6 +231,13 @@ export class SalesController {
     });
   }
 
+  /** Quotes whose costing workbook was held back because its totals don't match. */
+  @Get('quotations/workbook-review')
+  @RequirePermissions('sales.quotations.costing')
+  workbookReview(@Ctx() ctx: RequestContext) {
+    return this.quotations.workbookReview(ctx);
+  }
+
   @Get('quotations/:id')
   @RequirePermissions('sales.quotations.read')
   get(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
@@ -279,6 +286,18 @@ export class SalesController {
   @RequirePermissions('sales.quotations.costing')
   workbook(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.workbookBase(ctx, id);
+  }
+
+  /** Link a held workbook: take one tab's lines, or link it without lines. */
+  @Post('quotations/:id/workbook-link')
+  @RequirePermissions('sales.quotations.manage', 'sales.quotations.costing')
+  linkWorkbook(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ tab: z.string().trim().min(1).max(200).nullable() })))
+    b: { tab: string | null },
+  ) {
+    return this.quotations.linkWorkbook(ctx, id, b.tab);
   }
 
   /** The ERP's edit was written into the workbook: its next save is that same edit. */

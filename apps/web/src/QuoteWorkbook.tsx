@@ -4,6 +4,7 @@ import { signedInAccount, signIn, type MicrosoftApp } from './excel/graphEdit';
 import { writeCostingToExcel, type LayoutTab, type Option } from './excel/costingWriteBack';
 import { toast } from './feedback';
 import { OpenInExcel } from './OneDrive';
+import { Card, ErrorText, Status, money, post, useAction, useApi } from './ui';
 
 /**
  * The costing workbook behind a quotation (Rami, 2026-12-04: quotes are made
@@ -175,4 +176,104 @@ export async function writeQuoteToWorkbook(
       'bad',
     );
   }
+}
+
+interface ReviewRow {
+  id: string;
+  number: string;
+  revision: number;
+  status: string;
+  project_name: string;
+  customer: string;
+  quoted: string;
+  placeholder: boolean;
+  workbook: string | null;
+  tabs: { tab: string; ex_works: string | null; delivered: string | null }[];
+  reason: string | null;
+}
+
+/**
+ * Quotes whose costing workbook was held back because no tab matches what
+ * was quoted (many workbooks were copied from an older quote and still carry
+ * its tabs). Pick the tab that is this quote, or link the workbook as it is.
+ */
+export function WorkbookReview() {
+  const rows = useApi<ReviewRow[]>('/quotations/workbook-review');
+  const action = useAction();
+  const [open, setOpen] = useState(false);
+  if (rows.error) return null; // No costing permission.
+  const list = rows.data ?? [];
+  const link = (r: ReviewRow, tab: string | null) =>
+    action.run(async () => {
+      await post(`/quotations/${r.id}/workbook-link`, { tab });
+      toast(
+        tab ? `${r.number} now has the lines of tab ${tab}` : `${r.number} linked to its workbook`,
+      );
+      await rows.reload();
+    });
+  return (
+    <Card
+      title={`Quotes to check against their workbook (${list.length})`}
+      actions={
+        list.length > 0 && <button onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'}</button>
+      }
+    >
+      <p className="muted">
+        The workbook of these quotes has no tab whose total matches what was quoted, often because
+        it was copied from another quote. Pick the tab that is this quote (its lines replace the
+        one-line quote), or link the workbook as it is so Excel opens from the quote.
+      </p>
+      <ErrorText error={action.error} />
+      {open && (
+        <table>
+          <thead>
+            <tr>
+              <th>Quote</th>
+              <th>Status</th>
+              <th>Customer / project</th>
+              <th className="num">Quoted</th>
+              <th>Workbook tabs (AED, ex works)</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <a href={`#/quotations/${r.id}`}>{r.number}</a>
+                  {r.revision > 0 && <span className="muted"> Rev {r.revision}</span>}
+                </td>
+                <td>
+                  <Status value={r.status} />
+                </td>
+                <td>
+                  {r.customer}
+                  <div className="muted">{r.project_name}</div>
+                </td>
+                <td className="num">{money(r.quoted)}</td>
+                <td>
+                  {r.tabs.map((t) => (
+                    <button
+                      key={t.tab}
+                      className="link"
+                      disabled={action.busy}
+                      title={`Use tab ${t.tab} for this quote`}
+                      onClick={() => void link(r, t.tab)}
+                    >
+                      {t.tab}: {money(t.ex_works ?? t.delivered)}
+                    </button>
+                  ))}
+                </td>
+                <td>
+                  <button disabled={action.busy} onClick={() => void link(r, null)}>
+                    Link as it is
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
 }

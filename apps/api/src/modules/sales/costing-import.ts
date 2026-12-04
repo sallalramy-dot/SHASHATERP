@@ -54,6 +54,8 @@ export interface ImportedQuote {
   /** Net per option as the sheet has it (AED), to compare with the ERP's. */
   sheetNets: string[];
   notes: string[];
+  /** Why the workbook was not taken in (the quote keeps what it has), or null. */
+  held: string | null;
 }
 
 const D = (v: Decimal.Value | null | undefined) => new Decimal(v ?? 0);
@@ -81,150 +83,212 @@ function sheetAed(t: SheetTab, l: SheetLine, basis: 'ex_works' | 'delivered'): D
   return null;
 }
 
-/**
- * The price basis of a tab: the one whose total matches what the customer
- * was quoted (the quote tab's total, else the ERP's recorded value), else
- * ex works, which is the sheet's "Total AED" column.
- */
-function basisOf(t: SheetTab, quoted: Decimal | null): 'ex_works' | 'delivered' {
-  const lines = t.lines.filter((l) => !l.discount_line);
-  const ex = lines.reduce<Decimal | null>((s, l) => {
-    const v = sheetAed(t, l, 'ex_works');
-    return v === null ? s : D(s).plus(v);
-  }, null);
-  const del = lines.reduce<Decimal | null>((s, l) => {
-    const v = sheetAed(t, l, 'delivered');
-    return v === null ? s : D(s).plus(v);
-  }, null);
-  if (ex === null && del !== null) return 'delivered';
-  if (ex === null || del === null || !quoted || quoted.lte(0)) return 'ex_works';
-  const disc = t.lines
-    .filter((l) => l.discount_line)
-    .reduce((s, l) => s.plus(sheetAed(t, l, 'ex_works') ?? 0), D(0));
-  return ex.plus(disc).minus(quoted).abs().lte(del.plus(disc).minus(quoted).abs())
-    ? 'ex_works'
-    : 'delivered';
+interface TabResult {
+  tab: string;
+  option: OptionInput;
+  net: Decimal;
+  notes: string[];
 }
 
+/** One costing tab as a quote option at a price basis. */
+function tabToOption(
+  t: SheetTab,
+  basis: 'ex_works' | 'delivered',
+  fxRates: Record<string, string>,
+  name: string,
+): TabResult | null {
+  const notes: string[] = [];
+  const tabCur = tabCurrency(t);
+  const lines: LineInput[] = [];
+  let subtotal = D(0);
+  let discount = D(0);
+  const discountLabels: string[] = [];
+  for (const [li, l] of t.lines.entries()) {
+    const aed = sheetAed(t, l, basis);
+    if (l.discount_line) {
+      discount = discount.plus(D(aed ?? 0).abs());
+      discountLabels.push(String(l.description ?? l.model ?? 'Discount'));
+      continue;
+    }
+    const qty = fin(l.quantity) ? D(l.quantity) : D(0);
+    const label = String(l.model ?? l.description ?? '').slice(0, 60);
+    if (qty.lte(0)) {
+      notes.push(`${t.tab}: "${label}" has no quantity on the sheet, left out`);
+      continue;
+    }
+    let cur = (l.cost_currency ?? tabCur).toUpperCase();
+    const rate = rateToAed(t, cur);
+    let unitCost = fin(l.unit_cost)
+      ? D(l.unit_cost)
+      : fin(l.total_cost)
+        ? D(l.total_cost).div(qty)
+        : D(0);
+    const margin = Decimal.min(D(l.margin ?? 0), D('0.99'));
+    const disc = D(l.supplier_discount ?? 0);
+    const ship = D(l.shipping_pct ?? 0);
+    // What the ERP would price it at, in AED, per unit.
+    const erpRate = cur === 'AED' ? D(1) : fxRates[cur] ? D(fxRates[cur]) : null;
+    let override: string | null = null;
+    if (aed !== null) {
+      const sheetUnit = aed.div(qty);
+      const erpUnit = erpRate
+        ? unitCost
+            .times(erpRate)
+            .times(D(1).minus(disc))
+            .times(basis === 'delivered' ? D(1).plus(ship) : 1)
+            .div(D(1).minus(margin))
+        : null;
+      if (!erpUnit || erpUnit.minus(sheetUnit).abs().gt('0.005'))
+        override = sheetUnit.toDecimalPlaces(4).toString();
+      subtotal = subtotal.plus(aed);
+    } else if (!rate) {
+      notes.push(`${t.tab}: "${label}" has no price on the sheet`);
+    }
+    if (cur !== 'AED' && !fxRates[cur]) {
+      // No rate to AED anywhere on the sheet: the cost can't be converted, the price stays.
+      notes.push(`${t.tab}: "${label}" costed in ${cur} with no rate to AED; cost left at 0`);
+      cur = 'AED';
+      unitCost = D(0);
+    }
+    lines.push({
+      model: l.model ? String(l.model).slice(0, 200) : null,
+      description: String(l.description ?? l.model ?? 'Item'),
+      clientReference: l.client_description ? String(l.client_description).slice(0, 200) : null,
+      quantity: qty.toString(),
+      uom: 'EA',
+      costMethod: 'manual',
+      unitCost: unitCost.toDecimalPlaces(6).toString(),
+      costCurrency: cur,
+      supplierDiscountPct: pct(disc.toNumber()),
+      shippingPct: pct(ship.toNumber()),
+      marginPct: pct(margin.toNumber()),
+      unitPriceOverride: override,
+      sourceRef: li,
+    });
+  }
+  if (!lines.length) return null;
+  const discountPct =
+    discount.gt(0) && subtotal.gt(0)
+      ? discount.div(subtotal).times(100).toDecimalPlaces(6).toString()
+      : '0';
+  return {
+    tab: t.tab,
+    net: subtotal.minus(discount).toDecimalPlaces(2),
+    notes,
+    option: {
+      name: name.slice(0, 200),
+      priceBasis: basis,
+      discountPct,
+      discountLabel: discountLabels.length ? discountLabels.join('; ').slice(0, 200) : null,
+      sourceTab: t.tab,
+      sections: [{ title: 'Scope of supply', priceDisplay: 'itemized', lines }],
+    },
+  };
+}
+
+export interface CurrentOption {
+  name: string;
+  /** Net of the option as quoted (what the customer saw). */
+  quoted: string | null;
+  basis: 'ex_works' | 'delivered';
+  /** The workbook tab it was read from before, if any. */
+  sourceTab: string | null;
+}
+
+/**
+ * The quote options a workbook gives, or why it gives none.
+ *
+ * match (first read): many workbooks were copied from an older quote and
+ * still carry its tabs, so a tab is taken only when its total matches what
+ * the option was quoted at (within `tolerance`); a quote whose options don't
+ * all find their tab is held for review and keeps what it has.
+ *
+ * sync (a later save in Excel): each option follows the tab it was read
+ * from, by name.
+ */
 export function costingToQuote(
   sheet: SheetData,
-  current: {
-    names: string[];
-    quoted: (string | null)[];
-    /** The price basis of options read from this workbook before: kept as it is. */
-    bases?: ('ex_works' | 'delivered' | null)[];
-  },
+  current: CurrentOption[],
+  mode: 'match' | 'sync',
+  tolerance: (quoted: Decimal) => Decimal = (q) => Decimal.max(1, q.times('0.01')),
 ): ImportedQuote {
   const tabs = (sheet.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
-  const notes: string[] = [];
   const fxRates: Record<string, string> = {};
   for (const t of tabs) {
     if (t.usd_rate && !fxRates.USD) fxRates.USD = String(t.usd_rate);
     for (const [c, r] of Object.entries(t.fx ?? {}))
       if (fin(r) && !fxRates[c] && c !== 'AED') fxRates[c] = String(r);
   }
-  const quoteTotals = (sheet.quote_tabs ?? []).map((q) => q.total).filter(fin);
-  const options: OptionInput[] = [];
-  const sheetNets: string[] = [];
-  for (const [i, t] of tabs.entries()) {
-    const recorded = current.quoted[i];
-    const quoted =
-      recorded && D(recorded).gt(0)
-        ? D(recorded)
-        : quoteTotals.length === tabs.length
-          ? D(quoteTotals[i])
-          : null;
-    const basis = current.bases?.[i] ?? basisOf(t, quoted);
-    const tabCur = tabCurrency(t);
-    const lines: LineInput[] = [];
-    let subtotal = D(0);
-    let discount = D(0);
-    const discountLabels: string[] = [];
-    for (const [li, l] of t.lines.entries()) {
-      const aed = sheetAed(t, l, basis);
-      if (l.discount_line) {
-        discount = discount.plus(D(aed ?? 0).abs());
-        discountLabels.push(String(l.description ?? l.model ?? 'Discount'));
+  const held = (reason: string): ImportedQuote => ({
+    options: [],
+    fxRates,
+    sheetNets: [],
+    notes: [],
+    held: reason,
+  });
+  if (!tabs.length) return held('The workbook has no costing tab with lines');
+  const picked: TabResult[] = [];
+  if (mode === 'sync') {
+    for (const o of current) {
+      const t = tabs.find((x) => x.tab === o.sourceTab);
+      if (!t) return held(`The workbook no longer has the tab "${o.sourceTab ?? o.name}"`);
+      const r = tabToOption(t, o.basis, fxRates, o.name);
+      if (!r) return held(`Tab "${t.tab}" has no priced lines`);
+      picked.push(r);
+    }
+  } else {
+    const used = new Set<string>();
+    const misses: string[] = [];
+    for (const o of current) {
+      const q = o.quoted ? D(o.quoted) : D(0);
+      if (q.lte(0)) {
+        misses.push(`${o.name}: quoted at 0, no total to match a tab against`);
         continue;
       }
-      const qty = fin(l.quantity) ? D(l.quantity) : D(0);
-      const label = String(l.model ?? l.description ?? '').slice(0, 60);
-      if (qty.lte(0)) {
-        notes.push(`${t.tab}: "${label}" has no quantity on the sheet, left out`);
+      let best: TabResult | null = null;
+      for (const t of tabs) {
+        if (used.has(t.tab)) continue;
+        for (const b of ['ex_works', 'delivered'] as const) {
+          const r = tabToOption(t, b, fxRates, o.name);
+          if (!r) continue;
+          const off = r.net.minus(q).abs();
+          if (off.lte(tolerance(q)) && (!best || off.lt(best.net.minus(q).abs()))) best = r;
+        }
+      }
+      if (!best) {
+        const nets = tabs
+          .map((t) => tabToOption(t, 'ex_works', fxRates, t.tab))
+          .filter((r): r is TabResult => !!r)
+          .map((r) => `${r.tab} ${r.net.toFixed(2)}`);
+        misses.push(`${o.name}: quoted ${q.toFixed(2)}; no tab matches (${nets.join(', ')})`);
         continue;
       }
-      let cur = (l.cost_currency ?? tabCur).toUpperCase();
-      const rate = rateToAed(t, cur);
-      let unitCost = fin(l.unit_cost)
-        ? D(l.unit_cost)
-        : fin(l.total_cost)
-          ? D(l.total_cost).div(qty)
-          : D(0);
-      const margin = Decimal.min(D(l.margin ?? 0), D('0.99'));
-      const disc = D(l.supplier_discount ?? 0);
-      const ship = D(l.shipping_pct ?? 0);
-      // What the ERP would price it at, in AED, per unit.
-      const erpRate = cur === 'AED' ? D(1) : fxRates[cur] ? D(fxRates[cur]) : null;
-      let override: string | null = null;
-      if (aed !== null) {
-        const sheetUnit = aed.div(qty);
-        const erpUnit = erpRate
-          ? unitCost
-              .times(erpRate)
-              .times(D(1).minus(disc))
-              .times(basis === 'delivered' ? D(1).plus(ship) : 1)
-              .div(D(1).minus(margin))
-          : null;
-        if (!erpUnit || erpUnit.minus(sheetUnit).abs().gt('0.005'))
-          override = sheetUnit.toDecimalPlaces(4).toString();
-        subtotal = subtotal.plus(aed);
-      } else if (!rate) {
-        notes.push(`${t.tab}: "${label}" has no price on the sheet`);
-      }
-      if (cur !== 'AED' && !fxRates[cur]) {
-        // No rate to AED anywhere on the sheet: the cost can't be converted, the price stays.
-        notes.push(`${t.tab}: "${label}" costed in ${cur} with no rate to AED; cost left at 0`);
-        cur = 'AED';
-        unitCost = D(0);
-      }
-      lines.push({
-        model: l.model ? String(l.model).slice(0, 200) : null,
-        description: String(l.description ?? l.model ?? 'Item'),
-        clientReference: l.client_description ? String(l.client_description).slice(0, 200) : null,
-        quantity: qty.toString(),
-        uom: 'EA',
-        costMethod: 'manual',
-        unitCost: unitCost.toDecimalPlaces(6).toString(),
-        costCurrency: cur,
-        supplierDiscountPct: pct(disc.toNumber()),
-        shippingPct: pct(ship.toNumber()),
-        marginPct: pct(margin.toNumber()),
-        unitPriceOverride: override,
-        sourceRef: li,
-      });
+      used.add(best.tab);
+      picked.push(best);
     }
-    if (!lines.length) {
-      notes.push(`${t.tab}: no priced lines`);
-      continue;
-    }
-    const discountPct =
-      discount.gt(0) && subtotal.gt(0)
-        ? discount.div(subtotal).times(100).toDecimalPlaces(6).toString()
-        : '0';
-    sheetNets.push(subtotal.minus(discount).toDecimalPlaces(2).toFixed(2));
-    options.push({
-      name:
-        tabs.length === 1
-          ? (current.names[0] ?? 'Base offer')
-          : (current.names[i] && !/^Option [A-Z]$|^Base offer$/.test(current.names[i]!)
-              ? current.names[i]!
-              : t.tab
-            ).slice(0, 200),
-      priceBasis: basis,
-      discountPct,
-      discountLabel: discountLabels.length ? discountLabels.join('; ').slice(0, 200) : null,
-      sections: [{ title: 'Scope of supply', priceDisplay: 'itemized', lines }],
-    });
+    if (misses.length) return held(misses.join('; '));
   }
-  return { options, fxRates, sheetNets, notes };
+  return {
+    options: picked.map((r) => r.option),
+    fxRates,
+    sheetNets: picked.map((r) => r.net.toFixed(2)),
+    notes: picked.flatMap((r) => r.notes),
+    held: null,
+  };
+}
+
+/** Each costing tab's total (AED, ex works and delivered), for a person to pick from. */
+export function tabNets(sheet: SheetData) {
+  const tabs = (sheet.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
+  const fxRates: Record<string, string> = {};
+  for (const t of tabs) if (t.usd_rate && !fxRates.USD) fxRates.USD = String(t.usd_rate);
+  const net = (t: SheetTab, b: 'ex_works' | 'delivered') =>
+    t.lines.some((l) => !l.discount_line && sheetAed(t, l, b) !== null)
+      ? (tabToOption(t, b, fxRates, t.tab)?.net.toFixed(2) ?? null)
+      : null;
+  return tabs.map((t) => ({
+    tab: t.tab,
+    ex_works: net(t, 'ex_works'),
+    delivered: net(t, 'delivered'),
+  }));
 }
