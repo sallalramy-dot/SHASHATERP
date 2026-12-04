@@ -98,7 +98,11 @@ Numbers stay short and only identify (deal + sequence). Everything else
 - An invoice is raised only from a milestone marked done, with its proof
   attached. Amount = milestone % of the contract. An exception needs a
   manager's approval.
-- 30/60/5/5 is the default template; each project can change it.
+- Milestones follow the winning quote's payment terms (e.g. QT-571: 50 %
+  advance on PO, 50 % before pickup), each mapped to the stage that earns it.
+  When the terms can't be read as percentages adding up to 100, the project
+  starts from the 30/60/5/5 template. Templates (30/60/5/5, 30/60/10 supply
+  only, 50/50, 100 % advance) can be applied on the project page.
 
 ## 2. Internal document numbers (proposed, 2026-12-03)
 

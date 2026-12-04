@@ -846,6 +846,24 @@ function MilestonesCard({
     );
   return (
     <Card title="Milestones and billing plan">
+      <TemplatePicker
+        projectId={project.id}
+        onPick={(ms) =>
+          setRows([
+            ...rows.filter((r) => r.locked),
+            ...ms.map((m) => ({
+              id: undefined,
+              name: m.name,
+              wbsCode: '',
+              dueDate: m.dueDate ?? '',
+              billingPct: m.billingPct ?? '',
+              amount: '',
+              stage: m.stage ? String(m.stage) : '',
+              locked: false,
+            })),
+          ])
+        }
+      />
       <p className="muted small">
         Bill by percentage of the contract value or by a fixed amount. Achieved and invoiced
         milestones cannot change.
@@ -1322,5 +1340,46 @@ function LinkedDocsCard({ d }: { d: LinkedDocs }) {
         </table>
       )}
     </Card>
+  );
+}
+
+interface TemplateMilestone {
+  name: string;
+  billingPct?: string | null;
+  stage?: number | null;
+  dueDate?: string | null;
+}
+
+/** Start the billing plan from the payment terms or a template. */
+function TemplatePicker({
+  projectId,
+  onPick,
+}: {
+  projectId: string;
+  onPick: (m: TemplateMilestone[]) => void;
+}) {
+  const { data } = useApi<{ key: string; label: string; milestones: TemplateMilestone[] }[]>(
+    `/projects/${projectId}/milestone-templates`,
+  );
+  if (!data?.length) return null;
+  return (
+    <div className="toolbar">
+      <select
+        value=""
+        aria-label="Start from a template"
+        onChange={(e) => {
+          const t = data.find((x) => x.key === e.target.value);
+          if (t) onPick(t.milestones);
+        }}
+      >
+        <option value="">Start from…</option>
+        {data.map((t) => (
+          <option key={t.key} value={t.key}>
+            {t.label}
+          </option>
+        ))}
+      </select>
+      <span className="muted small">Replaces the milestones not yet done; save to keep.</span>
+    </div>
   );
 }

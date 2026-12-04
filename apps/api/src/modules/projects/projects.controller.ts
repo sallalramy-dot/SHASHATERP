@@ -158,6 +158,12 @@ export class ProjectsController {
     return this.projects.replaceWbs(ctx, id, body.nodes);
   }
 
+  @Get(':id/milestone-templates')
+  @RequirePermissions('projects.read')
+  milestoneTemplates(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.milestoneTemplates(ctx, id);
+  }
+
   @Put(':id/milestones')
   @RequirePermissions('projects.manage')
   milestones(

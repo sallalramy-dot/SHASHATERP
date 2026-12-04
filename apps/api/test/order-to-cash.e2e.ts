@@ -302,7 +302,25 @@ describe('order to cash (e2e)', () => {
 
   it('opens the project and requisitions what is not in stock', async () => {
     const pm = await as(t, PM);
-    await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    const project = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    // Billing follows the winning quote's payment terms (the default 50/50 here).
+    const so = await t.db
+      .selectFrom('sales_orders')
+      .select('payment_terms')
+      .where('id', '=', soId)
+      .executeTakeFirstOrThrow();
+    expect(so.payment_terms).toContain('50%');
+    expect(
+      project.body.milestones.map((m: { billing_pct: string; stage: number }) => [
+        Number(m.billing_pct),
+        m.stage,
+      ]),
+    ).toEqual([
+      [50, 1],
+      [50, 5],
+    ]);
+    const templates = await pm.get(`/projects/${project.body.id}/milestone-templates`).expect(200);
+    expect(templates.body[0].key).toBe('terms');
 
     const whm = await as(t, WHM);
     const res = await whm.post(`/sales-orders/${soId}/reserve`).send({ warehouseId }).expect(201);

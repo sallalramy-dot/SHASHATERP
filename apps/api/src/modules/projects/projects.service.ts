@@ -18,6 +18,7 @@ import { AuditService } from '../audit/audit.service';
 import { PostingService } from '../finance/posting.service';
 import { SequencesService } from '../organization/sequences.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
+import { MILESTONE_TEMPLATES, milestonesFromTerms } from './payment-terms';
 
 export interface ProjectInput {
   code?: string;
@@ -446,11 +447,13 @@ export class ProjectsService implements OnModuleInit {
         { code: '4', name: 'Logistics, freight and duty', category: 'logistics' },
         { code: '5', name: 'Project management and site costs', category: 'other' },
       ]);
-      // The agreed 30/60/5/5 template; edit it per contract.
+      // Billing follows the winning quote's payment terms; when they can't
+      // be read as percentages, the 30/60/5/5 template. Edit per contract.
       await this.writeMilestones(
         trx,
         project,
-        defaultMilestones(project.includes_installation, so.requested_delivery),
+        milestonesFromTerms(so.payment_terms, so.requested_delivery) ??
+          defaultMilestones(project.includes_installation, so.requested_delivery),
       );
       return projectId;
     });
@@ -565,6 +568,31 @@ export class ProjectsService implements OnModuleInit {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /** The billing templates, and the plan read from the order's payment terms. */
+  async milestoneTemplates(ctx: RequestContext, id: string) {
+    const p = await this.lock(this.db, ctx.companyId!, id);
+    const so = p.sales_order_id
+      ? await this.db
+          .selectFrom('sales_orders')
+          .select(['payment_terms', 'requested_delivery'])
+          .where('id', '=', p.sales_order_id)
+          .executeTakeFirst()
+      : undefined;
+    const fromTerms = milestonesFromTerms(so?.payment_terms, so?.requested_delivery);
+    return [
+      ...(fromTerms
+        ? [
+            {
+              key: 'terms',
+              label: `From the payment terms: ${so!.payment_terms}`,
+              milestones: fromTerms,
+            },
+          ]
+        : []),
+      ...Object.entries(MILESTONE_TEMPLATES).map(([key, t]) => ({ key, ...t })),
+    ];
   }
 
   async replaceMilestones(ctx: RequestContext, id: string, list: MilestoneInput[]) {
