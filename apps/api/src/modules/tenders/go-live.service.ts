@@ -7,6 +7,7 @@ import type { DB, MigrationPromotionsTable } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { addDays } from '../finance/invoices.service';
 import { PostingService } from '../finance/posting.service';
 import { invoiceKey, orderToCash, type O2c } from './order-to-cash';
 import { DEAL_REF } from './deal-activity';
@@ -789,6 +790,17 @@ export class GoLiveService {
           const sub = m2(d.net ?? total.div(1.05));
           const vatAmt = total.minus(sub);
           const date = d.date ?? orderDate;
+          // As printed: the customer's TRN, and due on the company's customer terms.
+          const printed = await trx
+            .selectFrom('legacy_documents')
+            .select(sql<string | null>`NULLIF(data->>'customer_trn', '')`.as('trn'))
+            .where('id', '=', d.id)
+            .executeTakeFirst();
+          const terms = await trx
+            .selectFrom('finance_settings')
+            .select('customer_terms_days')
+            .where('company_id', '=', companyId)
+            .executeTakeFirst();
           const row2 = await trx
             .insertInto('customer_invoices')
             .values({
@@ -799,6 +811,8 @@ export class GoLiveService {
               sales_order_id: soId,
               project_id: project.id,
               invoice_date: date,
+              due_date: addDays(date, terms?.customer_terms_days ?? 30),
+              customer_trn: printed?.trn ?? null,
               currency: d.currency,
               customer_reference: d.po_reference,
               subtotal: sub.toFixed(2),

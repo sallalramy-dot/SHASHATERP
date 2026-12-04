@@ -23,7 +23,8 @@ import { formatNumber, yearIn } from '../organization/sequences.service';
  *  4. Demo data: the demo opening journal is reversed; demo customers (by
  *     code), the demo bank and the demo project are made inactive or
  *     cancelled (nothing is deleted).
- *  5. Converted invoices with no due date get one from their payment terms.
+ *  5. Converted invoices get a due date on the company's customer terms and
+ *     the customer TRN printed on the archived copy.
  *
  * Runs again safely: each step only takes what is not done yet. A dry run
  * does it all in a transaction that is rolled back.
@@ -73,7 +74,8 @@ export class CleanupService {
             demo_customers_inactive: demo.customers.length,
             demo_projects_cancelled: demo.projects.length,
             demo_banks_inactive: demo.banks.length,
-            invoices_due_dated: dueDates.length,
+            invoices_due_dated: dueDates.dated,
+            invoices_trn_copied: dueDates.trn,
           },
           sales_orders: orders,
           receipts,
@@ -339,49 +341,40 @@ export class CleanupService {
   }
 
   /**
-   * Converted invoices with no due date get one from their payment terms
-   * ("30 days", "Net 60", "60 days from invoice"), read from the invoice, its
-   * order or the customer. Terms in percentages or stages give no date: the
-   * invoice stays due on its date, as ageing counts it.
+   * Converted invoices get what the printed invoice had or what the ERP would
+   * have set: a due date on the company's customer terms (as posting an
+   * invoice does), and the customer's TRN as printed on the archived copy.
    */
   private async dueDates(trx: Kysely<DB>, companyId: string) {
-    const rows = await trx
-      .selectFrom('customer_invoices as i')
-      .leftJoin('sales_orders as so', 'so.id', 'i.sales_order_id')
-      .innerJoin('customers as c', 'c.id', 'i.customer_id')
-      .select([
-        'i.id',
-        'i.number',
-        sql<string>`to_char(i.invoice_date, 'YYYY-MM-DD')`.as('date'),
-        'i.payment_terms as invoice_terms',
-        'so.payment_terms as order_terms',
-        'c.payment_terms as customer_terms',
-      ])
-      .where('i.company_id', '=', companyId)
-      .where('i.due_date', 'is', null)
-      .where('i.kind', '=', 'invoice')
+    const terms = await trx
+      .selectFrom('finance_settings')
+      .select('customer_terms_days')
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    const days = terms?.customer_terms_days ?? 30;
+    const dated = await trx
+      .updateTable('customer_invoices')
+      .set({ due_date: sql`invoice_date + ${days}::int` })
+      .where('company_id', '=', companyId)
+      .where('due_date', 'is', null)
+      .where('notes', 'like', '%Converted at go-live%')
+      .returning(['number', sql<string>`to_char(due_date, 'YYYY-MM-DD')`.as('due')])
       .execute();
-    const days = (t: string | null) => {
-      const m = /(?:net\s*(\d{1,3}))|(\d{1,3})\s*days?/i.exec(t ?? '');
-      if (!m || /%/.test(t ?? '')) return null;
-      return Number(m[1] ?? m[2]);
-    };
-    const done: { invoice: string; due: string; terms: string }[] = [];
-    for (const r of rows) {
-      const terms = [r.invoice_terms, r.order_terms, r.customer_terms].find(
-        (t) => days(t) !== null,
-      );
-      if (!terms) continue;
-      const due = new Date(Date.parse(`${r.date}T00:00:00Z`) + days(terms)! * 86_400_000)
-        .toISOString()
-        .slice(0, 10);
-      await trx
-        .updateTable('customer_invoices')
-        .set({ due_date: due })
-        .where('id', '=', r.id)
-        .execute();
-      done.push({ invoice: r.number ?? '', due, terms });
-    }
+    const trn = await sql<{ number: string; trn: string }>`
+      UPDATE customer_invoices i
+         SET customer_trn = l.data->>'customer_trn'
+        FROM legacy_documents l
+       WHERE i.company_id = ${companyId}
+         AND (i.customer_trn IS NULL OR i.customer_trn = '')
+         AND l.company_id = i.company_id
+         AND l.document_type = 'customer_invoice'
+         AND l.number = i.number
+         AND COALESCE(l.data->>'customer_trn', '') <> ''
+         AND NOT EXISTS (SELECT 1 FROM legacy_documents n
+                          WHERE n.company_id = l.company_id AND n.document_type = l.document_type
+                            AND n.number = l.number AND n.revision > l.revision)
+      RETURNING i.number, i.customer_trn AS trn`.execute(trx);
+    const done = { days, dated: dated.length, trn: trn.rows.length, examples: dated.slice(0, 5) };
     return done;
   }
 }
