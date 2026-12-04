@@ -1,4 +1,7 @@
 import { sql } from 'kysely';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { LiveDealsService } from '../src/modules/sales/live-deals.service';
 import { QuotationsService } from '../src/modules/sales/quotations.service';
 import { as, createUser, setup, teardown, TestContext } from './helpers';
 
@@ -961,6 +964,104 @@ describe('go-live of pre-ERP records (e2e)', () => {
     const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
       .body;
     expect(again.totals).toMatchObject({ quotes_filled: 0, orders_itemised: 0 });
+  });
+
+  it('gives quotes with no workbook the items of their archived quote PDF', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const omega = (await admin.post('/customers').send({ name: 'Omega Signs' }).expect(201)).body
+      .id as string;
+    const text = readFileSync(join(__dirname, 'fixtures/quote-sabha.table.txt'), 'utf8');
+    const live = t.app.get(LiveDealsService);
+    const read = jest
+      .spyOn(live, 'readPdfText')
+      .mockImplementation(async (path: string) => (/26-65[34]/.test(path) ? text : null));
+    const deal = async (number: string, value: string, title: string) => {
+      await t.db
+        .insertInto('legacy_documents')
+        .values({
+          company_id: t.companyId,
+          document_type: 'quotation',
+          number,
+          project_ref: number,
+          customer_id: omega,
+          document_date: '2026-06-12',
+          net_amount: value,
+          source_path: `GL/${number}.pdf`,
+          data: JSON.stringify({}),
+        })
+        .execute();
+      await admin
+        .post('/tenders')
+        .send({
+          title,
+          bids: [{ customerId: omega, legacyQuoteNumber: number, value, bidDate: '2026-06-12' }],
+        })
+        .expect(201);
+    };
+    // The PDF's items total what was quoted; and one recorded at a tenth of the PDF.
+    await deal('SHA-QT-26-653', '270598.81', 'Al Ain video wall');
+    await deal('SHA-QT-26-654', '27059.88', 'Al Ain video wall (copy)');
+    await admin
+      .post('/tenders/go-live')
+      .send({ from: '2026-01-01', cutover: '2026-11-30', dryRun: false })
+      .expect(201);
+
+    const run = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(run.totals).toMatchObject({ quotes_from_pdf: 2, quotes_from_pdf_priced: 1 });
+    const quote = async (number: string) => {
+      const row = await t.db
+        .selectFrom('quotations')
+        .select('id')
+        .where('number', '=', number)
+        .where('status', '!=', 'superseded')
+        .executeTakeFirstOrThrow();
+      return (await admin.get(`/quotations/${row.id}`).expect(200)).body;
+    };
+    const priced = await quote('SHA-QT-26-653');
+    expect(priced.options[0].net_total).toBe('270598.81');
+    expect(priced.options[0].sections.map((s: { title: string }) => s.title)).toEqual([
+      'Al Ain Outdoor Video Wall',
+      'Mounting Steel Structure Works & Electrical Works',
+    ]);
+    expect(priced.options[0].sections[0].lines[0]).toMatchObject({
+      model: 'LawnLED-P7.8-OUT-A-M',
+      quantity: '30.0000',
+    });
+    expect(priced.lines_review).toMatch(/items read from the archived quote PDF/);
+
+    const unpriced = await quote('SHA-QT-26-654');
+    expect(unpriced.options[0].net_total).toBe('27059.88');
+    const lines = unpriced.options[0].sections.flatMap(
+      (s: { lines: { description: string; line_total: string }[] }) => s.lines,
+    );
+    expect(lines).toHaveLength(9);
+    expect(lines.at(-1)).toMatchObject({ description: 'Price as quoted', line_total: '27059.88' });
+    expect(unpriced.lines_review).toMatch(/PDF totals 270598.81 .* records 27059.88/);
+
+    // No line anywhere says it is a stand-in; the ones left are flagged instead.
+    const said = await t.db
+      .selectFrom('quotation_lines')
+      .select('id')
+      .where('description', 'like', '%as quoted before the ERP%')
+      .execute();
+    expect(said).toHaveLength(0);
+    const left = await t.db
+      .selectFrom('quotations as q')
+      .innerJoin('quotation_options as o', 'o.quotation_id', 'q.id')
+      .innerJoin('quotation_sections as s', 's.option_id', 'o.id')
+      .innerJoin('quotation_lines as l', 'l.section_id', 's.id')
+      .select(['q.number', 'q.lines_review'])
+      .where('l.stand_in', '=', true)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .execute();
+    expect(left.length).toBeGreaterThan(0);
+    for (const q of left) expect(q.lines_review).toBeTruthy();
+
+    const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(again.totals).toMatchObject({ quotes_from_pdf: 0 });
+    read.mockRestore();
   });
 
   it('needs the migration load permission', async () => {

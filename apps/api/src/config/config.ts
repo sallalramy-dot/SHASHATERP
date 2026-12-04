@@ -45,6 +45,8 @@ const schema = z
      * open the original PDF or spreadsheet of a migrated record. Optional.
      */
     MIGRATION_SOURCE_ROOT: z.string().optional(),
+    /** pdftotext (xpdf or poppler), to read the item tables of archived quote PDFs. */
+    PDFTOTEXT: z.string().default('pdftotext'),
 
     /**
      * Live link to SHASHAT's OneDrive through Microsoft Graph (app-only): an

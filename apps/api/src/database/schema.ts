@@ -552,6 +552,8 @@ export interface QuotationLinesTable {
   line_total: NumericDefault;
   /** The line's place in its costing tab of the workbook. */
   source_ref: number | null;
+  /** Made at go-live to carry a quoted price until the quote's items are known. */
+  stand_in: Generated<boolean>;
 }
 
 export interface SalesOrdersTable {
@@ -609,6 +611,8 @@ export interface SalesOrderLinesTable {
   line_cost: Numeric;
   delivered_qty: NumericDefault;
   invoiced_qty: NumericDefault;
+  /** Copied from a quote's go-live stand-in line: the order's items are not known yet. */
+  stand_in: Generated<boolean>;
 }
 
 // ---------------------------------------------------------------------------

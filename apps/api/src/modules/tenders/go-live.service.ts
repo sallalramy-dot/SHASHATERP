@@ -555,7 +555,8 @@ export class GoLiveService {
               .values({
                 section_id: sec.id,
                 sort: 1,
-                description: `${t.title} (as quoted before the ERP; details in the archived quote)`,
+                description: t.title,
+                stand_in: true,
                 quantity: '1',
                 unit_price_override: o.net.toFixed(2),
                 unit_price: o.net.toFixed(2),

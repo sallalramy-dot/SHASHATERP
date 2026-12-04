@@ -241,6 +241,7 @@ export class SalesOrdersService {
               unit_cost:
                 option.price_basis === 'delivered' ? l.unit_cost_delivered : l.unit_cost_ex_works,
               line_cost: l.line_cost,
+              stand_in: l.stand_in,
             })),
           )
           .execute();

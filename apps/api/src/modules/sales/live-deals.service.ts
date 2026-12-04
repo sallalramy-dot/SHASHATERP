@@ -7,7 +7,12 @@ import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { GoLiveService } from '../tenders/go-live.service';
 import { ratesOn } from '../fx/fx.service';
+import { execFile } from 'node:child_process';
+import { resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { APP_CONFIG, type AppConfig } from '../../config/config';
 import { linkProducts, QuotationsService } from './quotations.service';
+import { parseQuotePdf, pdfToSections, type PdfQuote } from './quote-pdf-import';
 
 /**
  * Live deals (Rami, 2026-12-04): every deal carried over from before the ERP
@@ -18,7 +23,8 @@ import { linkProducts, QuotationsService } from './quotations.service';
  *     receipts), closed as won or lost, with no ledger effect.
  *  2. Quotes: every quote that still has the one-line stand-in from go-live
  *     gets its real options and lines from its costing workbook, and is
- *     linked to the workbook (Open in Excel, two-way sync).
+ *     linked to the workbook (Open in Excel, two-way sync); failing that,
+ *     the items of its archived quote PDF.
  *  3. Deals: status, winner and last activity follow their quotes and orders,
  *     so the pipeline and the one-year expiry see the real dates.
  *  4. Supplier POs: the archived ones become live purchase orders (closed,
@@ -58,6 +64,7 @@ export class LiveDealsService {
     private readonly audit: AuditService,
     private readonly goLive: GoLiveService,
     private readonly quotations: QuotationsService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   async run(ctx: RequestContext, opts: { dryRun: boolean }) {
@@ -74,6 +81,7 @@ export class LiveDealsService {
           dryRun: opts.dryRun,
         });
         const quotes = await this.fillQuotes(trx, ctx.companyId!);
+        const pdfs = await this.fillFromPdfs(trx, ctx.companyId!);
         const linked = await this.linkAllProducts(trx, ctx.companyId!);
         const orders = await this.orderLines(trx, ctx.companyId!);
         const deals = await this.syncDeals(trx, ctx.companyId!);
@@ -92,6 +100,9 @@ export class LiveDealsService {
             quotes_filled: quotes.filter((q) => q.after !== null).length,
             quotes_held_for_review: quotes.filter((q) => q.held).length,
             quotes_filled_to_check: quotes.filter((q) => q.review).length,
+            quotes_from_pdf: pdfs.rows.filter((r) => r.filled).length,
+            quotes_from_pdf_priced: pdfs.rows.filter((r) => r.filled === 'priced').length,
+            quotes_without_items: pdfs.withoutItems,
             quotes_without_sheet: quotes.filter((q) => q.after === null && !q.held).length,
             quotes_price_changed: quotes.filter(
               (q) => q.difference !== null && D(q.difference).abs().gt(1),
@@ -108,6 +119,7 @@ export class LiveDealsService {
           },
           history: { skipped: history.skipped, rows: history.rows },
           quotes,
+          pdf_quotes: pdfs.rows,
           purchase_orders: purchaseOrders.rows,
           orders,
         };
@@ -233,6 +245,223 @@ export class LiveDealsService {
     return r;
   }
 
+  /** The text of an archived PDF (`pdftotext -table`, or -layout where -table is not known). */
+  async readPdfText(sourcePath: string): Promise<string | null> {
+    const root = this.config.MIGRATION_SOURCE_ROOT;
+    if (!root) return null;
+    const base = resolve(root);
+    const full = resolve(base, sourcePath);
+    if (!full.startsWith(base + sep)) return null;
+    const run = promisify(execFile);
+    for (const mode of ['-table', '-layout'])
+      try {
+        const r = await run(this.config.PDFTOTEXT, [mode, '-enc', 'UTF-8', full, '-'], {
+          maxBuffer: 20 * 1024 * 1024,
+          timeout: 60_000,
+        });
+        if (r.stdout.trim()) return r.stdout;
+      } catch {
+        // xpdf has -table, poppler has not: try the next mode.
+      }
+    return null;
+  }
+
+  /**
+   * Quote options still on their go-live stand-in (no workbook to give them
+   * lines) get the items of the archived quote PDF: model, description,
+   * quantity, and the prices it prints. The quoted price stays the price:
+   * where the PDF's items total within 10% of it, the gap is a discount or
+   * an adjustment line; further apart, the items are listed unpriced with
+   * the quoted price on a line of its own. Either way the quote is flagged
+   * for a person to check. Quotes left with no item details are flagged too.
+   */
+  private async fillFromPdfs(trx: Kysely<DB>, companyId: string) {
+    const options = await trx
+      .selectFrom('quotations as q')
+      .innerJoin('quotation_options as o', 'o.quotation_id', 'q.id')
+      .innerJoin('quotation_sections as s', 's.option_id', 'o.id')
+      .innerJoin('quotation_lines as l', 'l.section_id', 's.id')
+      .select(['q.id', 'q.number', 'q.status', 'o.id as option_id', 'o.name', 'o.net_total'])
+      .select(sql<boolean>`bool_and(l.stand_in)`.as('stand_in'))
+      .where('q.company_id', '=', companyId)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .groupBy(['q.id', 'q.number', 'q.status', 'o.id', 'o.name', 'o.net_total', 'o.sort'])
+      .having(sql<boolean>`bool_and(l.stand_in)`)
+      .orderBy('q.number')
+      .orderBy('o.sort')
+      .execute();
+    const byQuote = new Map<string, typeof options>();
+    for (const o of options) byQuote.set(o.id, [...(byQuote.get(o.id) ?? []), o]);
+    const rows: {
+      number: string;
+      status: string;
+      option: string | null;
+      filled: 'priced' | 'unpriced' | null;
+      note: string;
+    }[] = [];
+    const VAT = D('1.05');
+    for (const [id, opts] of byQuote) {
+      const number = opts[0]!.number;
+      const status = opts[0]!.status;
+      const skip = (note: string) =>
+        rows.push({ number, status, option: null, filled: null, note });
+      const doc = await trx
+        .selectFrom('legacy_documents')
+        .select(['source_path'])
+        .where('company_id', '=', companyId)
+        .where('document_type', '=', 'quotation')
+        .where('number', '=', number)
+        .where('source_path', 'is not', null)
+        .orderBy('revision', 'desc')
+        .executeTakeFirst();
+      if (!doc?.source_path) {
+        skip('no archived quote PDF');
+        continue;
+      }
+      const text = await this.readPdfText(doc.source_path);
+      const pdf: PdfQuote | null = text ? parseQuotePdf(text) : null;
+      if (!pdf) {
+        skip(text ? 'no item table found in the PDF' : 'the PDF could not be read');
+        continue;
+      }
+      // The option the PDF is: its items' total at the quoted net, or at the
+      // net of a quote that held the total with VAT; else, for a quote of one
+      // option, that option.
+      const total = pdf.itemsTotal;
+      type Pick = { o: (typeof opts)[number]; target: Decimal; gap: Decimal; vat: boolean };
+      let pick: Pick | null = null;
+      if (total.gt(0))
+        for (const o of opts) {
+          const q = D(o.net_total);
+          if (q.lte(0)) continue;
+          const ex = q.div(VAT).toDecimalPlaces(2);
+          const gap = total.minus(q).abs().div(q);
+          const vatGap = total.minus(ex).abs().div(ex);
+          const c: Pick =
+            vatGap.lte('0.005') && vatGap.lt(gap)
+              ? { o, target: ex, gap: vatGap, vat: true }
+              : { o, target: q, gap, vat: false };
+          if (!pick || c.gap.lt(pick.gap)) pick = c;
+        }
+      const priced = !!pick && pick.gap.lte('0.1') && pdf.currency === 'AED';
+      if (!priced) {
+        const only = opts.length === 1 ? opts[0]! : null;
+        if (!only) {
+          skip(
+            `the PDF's items (${total.toFixed(2)}) match none of its ${opts.length} options closely enough to tell which it is`,
+          );
+          continue;
+        }
+        pick = { o: only, target: D(only.net_total), gap: D(0), vat: false };
+      }
+      const p = pick!;
+      const sections = pdfToSections(pdf, priced, p.target);
+      let discountPct = '0';
+      let discountLabel: string | null = null;
+      const notes: string[] = [];
+      const name = p.o.name;
+      if (p.vat)
+        notes.push(
+          `${name}: the one-line quote held ${D(p.o.net_total).toFixed(2)}, which is the total with VAT; net corrected to ${p.target.toFixed(2)}`,
+        );
+      if (priced) {
+        const sub = sections
+          .flatMap((s) => s.lines)
+          .reduce(
+            (a, l) => a.plus(D(l.unitPriceOverride).times(l.quantity).toDecimalPlaces(2)),
+            D(0),
+          );
+        const diff = sub.minus(p.target);
+        if (diff.gt('0.005')) {
+          discountPct = diff.div(sub).times(100).toDecimalPlaces(4).toString();
+          discountLabel = 'Difference to the quoted price';
+        } else if (diff.lt('-0.005'))
+          sections[sections.length - 1]!.lines.push({
+            model: null,
+            description: 'Adjustment to the quoted price (from the archived quote)',
+            quantity: '1',
+            uom: 'LOT',
+            costMethod: 'manual',
+            unitCost: '0',
+            costCurrency: 'AED',
+            supplierDiscountPct: '0',
+            shippingPct: '0',
+            marginPct: '0',
+            unitPriceOverride: diff.neg().toFixed(2),
+            sourceRef: null,
+          });
+        notes.push(
+          `${name}: items read from the archived quote PDF, which prices them at ${sub.toFixed(2)} against ${p.target.toFixed(2)} quoted${diff.abs().gt(1) ? ` (shown as ${diff.gt(0) ? 'a discount' : 'an adjustment line'})` : ''}`,
+        );
+      } else
+        notes.push(
+          pdf.currency === 'USD'
+            ? `${name}: items read from the archived quote PDF, which is in USD (${total.toFixed(2)}); the quote keeps ${p.target.toFixed(2)} as one price: check the currency`
+            : `${name}: items read from the archived quote PDF, listed without prices; the PDF totals ${total.toFixed(2)} but the quote records ${p.target.toFixed(2)}: check which is right`,
+        );
+      await sql`SAVEPOINT pdf_quote`.execute(trx);
+      const nets = await this.quotations.applyPdfLines(
+        trx,
+        id,
+        p.o.option_id,
+        { discountPct, discountLabel, sections },
+        notes.join('; '),
+      );
+      const got = nets.find((n) => n.id === p.o.option_id)?.net ?? '0';
+      if (D(got).minus(p.target).abs().gt(1)) {
+        await sql`ROLLBACK TO SAVEPOINT pdf_quote`.execute(trx);
+        await sql`RELEASE SAVEPOINT pdf_quote`.execute(trx);
+        skip(
+          `the PDF's items price at ${got} in the ERP against ${p.target.toFixed(2)}: kept as it was`,
+        );
+        continue;
+      }
+      await sql`RELEASE SAVEPOINT pdf_quote`.execute(trx);
+      rows.push({
+        number,
+        status,
+        option: name,
+        filled: priced ? 'priced' : 'unpriced',
+        note: notes.join('; '),
+      });
+    }
+    // Whatever is still one line is listed for a person, saying so.
+    const left = await trx
+      .selectFrom('quotations as q')
+      .select('q.id')
+      .where('q.company_id', '=', companyId)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .where('q.lines_review', 'is', null)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('quotation_lines as l')
+            .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+            .innerJoin('quotation_options as o', 'o.id', 's.option_id')
+            .select('l.id')
+            .whereRef('o.quotation_id', '=', 'q.id')
+            .where('l.stand_in', '=', true),
+        ),
+      )
+      .execute();
+    for (const q of left)
+      await this.quotations.addReview(
+        trx,
+        q.id,
+        'Item details are not on file: the quote keeps one line with the quoted price; see the archived quote',
+      );
+    const withoutItems = await trx
+      .selectFrom('quotations as q')
+      .select((eb) => eb.fn.count<string>('q.id').distinct().as('n'))
+      .innerJoin('quotation_options as o', 'o.quotation_id', 'q.id')
+      .innerJoin('quotation_sections as s', 's.option_id', 'o.id')
+      .innerJoin('quotation_lines as l', 'l.section_id', 's.id')
+      .where('q.company_id', '=', companyId)
+      .where('q.status', 'not in', ['superseded', 'cancelled'])
+      .where('l.stand_in', '=', true)
+      .executeTakeFirstOrThrow();
+    return { rows, withoutItems: Number(withoutItems.n) };
+  }
+
   /** Quote lines whose model is a product's SKU get that product; how many lines have one. */
   private async linkAllProducts(trx: Kysely<DB>, companyId: string) {
     const quotes = await trx
@@ -288,20 +517,22 @@ export class LiveDealsService {
     for (const so of orders) {
       const lines = await trx
         .selectFrom('sales_order_lines')
-        .select(['id', 'description', 'quantity', 'invoiced_qty', 'delivered_qty'])
+        .select(['id', 'description', 'quantity', 'invoiced_qty', 'delivered_qty', 'stand_in'])
         .where('sales_order_id', '=', so.id)
         .execute();
       // Only the go-live stand-ins; an order already itemised is left alone.
       if (
         !lines.length ||
-        !lines.every((l) =>
-          /^(Customer PO |Invoiced beyond the POs on file$|As ordered and invoiced$)/.test(
-            l.description,
-          ),
+        !lines.every(
+          (l) =>
+            l.stand_in ||
+            /^(Customer PO |Invoiced beyond the POs on file$|As ordered and invoiced$)/.test(
+              l.description,
+            ),
         )
       )
         continue;
-      if (await this.quotations.isPlaceholder(trx, so.quotation_id)) continue;
+
       const items = await trx
         .selectFrom('quotation_lines as l')
         .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
@@ -317,12 +548,15 @@ export class LiveDealsService {
           'l.unit_cost_ex_works',
           'l.unit_cost_delivered',
           'l.line_cost',
+          'l.stand_in',
         ])
         .where('s.option_id', '=', so.option_id)
         .orderBy('s.sort')
         .orderBy('l.sort')
         .execute();
       const keep = (why: string) => rows.push({ order: so.number, itemised: false, why });
+      // The accepted option has no items yet: nothing to take.
+      if (items.length && items.every((l) => l.stand_in)) continue;
       if (!items.length) {
         keep('the accepted option has no lines');
         continue;
@@ -368,6 +602,7 @@ export class LiveDealsService {
               unit_cost_ex_works: '0',
               unit_cost_delivered: '0',
               line_cost: '0',
+              stand_in: false,
             },
           ]
         : [];
@@ -391,6 +626,7 @@ export class LiveDealsService {
             line_cost: l.line_cost,
             delivered_qty: full ? l.quantity : '0',
             invoiced_qty: full ? l.quantity : '0',
+            stand_in: l.stand_in,
           })),
         )
         .execute();

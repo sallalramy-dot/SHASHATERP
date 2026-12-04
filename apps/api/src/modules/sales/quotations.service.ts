@@ -112,7 +112,6 @@ export interface QuotationInput {
 
 const COSTING = 'sales.quotations.costing';
 /** The text of the one-line stand-in a quote got at go-live. */
-export const PLACEHOLDER = 'as quoted before the ERP';
 const EDITABLE: QuotationStatus[] = ['draft', 'approved'];
 
 /** Line fields only users with the costing permission may see or change. */
@@ -818,12 +817,12 @@ export class QuotationsService implements OnModuleInit {
   // The costing workbook behind a quote
   // -------------------------------------------------------------------------
 
-  /** True when every line of the quote is the one-line stand-in made at go-live. */
+  /** True when every line of the quote is a one-line stand-in made at go-live. */
   async isPlaceholder(executor: Kysely<DB>, id: string) {
     const lines = (await this.tree(executor, id)).flatMap((o) =>
       o.sections.flatMap((s) => s.lines),
     );
-    return lines.length > 0 && lines.every((l) => l.description.includes(PLACEHOLDER));
+    return lines.length > 0 && lines.every((l) => l.stand_in);
   }
 
   /**
@@ -925,41 +924,7 @@ export class QuotationsService implements OnModuleInit {
             .returning('id')
             .executeTakeFirstOrThrow()
         ).id;
-      await trx.deleteFrom('quotation_sections').where('option_id', '=', optionId).execute();
-      for (const [si, sec] of o.sections.entries()) {
-        const section = await trx
-          .insertInto('quotation_sections')
-          .values({
-            option_id: optionId,
-            sort: si + 1,
-            title: sec.title,
-            price_display: sec.priceDisplay ?? 'itemized',
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
-        await trx
-          .insertInto('quotation_lines')
-          .values(
-            sec.lines.map((l, li) => ({
-              section_id: section.id,
-              sort: li + 1,
-              model: l.model ?? null,
-              description: l.description,
-              client_reference: l.clientReference ?? null,
-              quantity: l.quantity,
-              uom: l.uom ?? 'EA',
-              cost_method: 'manual' as const,
-              unit_cost: l.unitCost ?? '0',
-              cost_currency: l.costCurrency ?? 'AED',
-              supplier_discount_pct: l.supplierDiscountPct ?? '0',
-              shipping_pct: l.shippingPct ?? '0',
-              margin_pct: l.marginPct ?? '0',
-              unit_price_override: l.unitPriceOverride ?? null,
-              source_ref: l.sourceRef ?? null,
-            })),
-          )
-          .execute();
-      }
+      await this.writeSections(trx, optionId, o.sections);
     }
     await linkProducts(trx, id);
     await this.recost(trx, id);
@@ -974,6 +939,86 @@ export class QuotationsService implements OnModuleInit {
       optionIndex: imp.optionIndex ?? imp.options.map((_, k) => k),
       quotedNets: imp.quotedNets ?? null,
     };
+  }
+
+  /** Replace an option's sections and lines (cost inputs as given; recost after). */
+  private async writeSections(trx: Kysely<DB>, optionId: string, sections: SectionInput[]) {
+    await trx.deleteFrom('quotation_sections').where('option_id', '=', optionId).execute();
+    for (const [si, sec] of sections.entries()) {
+      const section = await trx
+        .insertInto('quotation_sections')
+        .values({
+          option_id: optionId,
+          sort: si + 1,
+          title: sec.title,
+          description: sec.description ?? null,
+          price_display: sec.priceDisplay ?? 'itemized',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx
+        .insertInto('quotation_lines')
+        .values(
+          sec.lines.map((l, li) => ({
+            section_id: section.id,
+            sort: li + 1,
+            model: l.model ?? null,
+            description: l.description,
+            client_reference: l.clientReference ?? null,
+            quantity: l.quantity,
+            uom: l.uom ?? 'EA',
+            cost_method: 'manual' as const,
+            unit_cost: l.unitCost ?? '0',
+            cost_currency: l.costCurrency ?? 'AED',
+            supplier_discount_pct: l.supplierDiscountPct ?? '0',
+            shipping_pct: l.shippingPct ?? '0',
+            margin_pct: l.marginPct ?? '0',
+            unit_price_override: l.unitPriceOverride ?? null,
+            source_ref: l.sourceRef ?? null,
+          })),
+        )
+        .execute();
+    }
+  }
+
+  /**
+   * Give one option of a quote the items read from its archived quote PDF
+   * (when it has no workbook to take them from), and flag the quote for a
+   * person to check. Returns the option nets after costing, by position.
+   */
+  async applyPdfLines(
+    trx: Kysely<DB>,
+    id: string,
+    optionId: string,
+    option: { discountPct: string; discountLabel: string | null; sections: SectionInput[] },
+    review: string,
+  ) {
+    await trx
+      .updateTable('quotation_options')
+      .set({ discount_pct: option.discountPct, discount_label: option.discountLabel })
+      .where('id', '=', optionId)
+      .where('quotation_id', '=', id)
+      .execute();
+    await this.writeSections(trx, optionId, option.sections);
+    await this.addReview(trx, id, review);
+    await linkProducts(trx, id);
+    await this.recost(trx, id);
+    return (await this.tree(trx, id)).map((o) => ({ id: o.id, net: o.net_total }));
+  }
+
+  /** Add to what a person should check on a quote's lines (and ask for a new check). */
+  async addReview(trx: Kysely<DB>, id: string, review: string) {
+    const q = await trx
+      .selectFrom('quotations')
+      .select(['lines_review'])
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    const all = [q.lines_review, review].filter(Boolean).join('; ');
+    await trx
+      .updateTable('quotations')
+      .set({ lines_review: all, lines_checked_by: null, lines_checked_at: null })
+      .where('id', '=', id)
+      .execute();
   }
 
   /**
@@ -1105,7 +1150,7 @@ export class QuotationsService implements OnModuleInit {
         options: tree.length,
         placeholder: tree
           .flatMap((o) => o.sections.flatMap((s) => s.lines))
-          .every((l) => l.description.includes(PLACEHOLDER)),
+          .every((l) => l.stand_in),
         workbook: sheet.source_path,
         tabs: tabNets(data),
         reason: imp.held,
