@@ -72,7 +72,7 @@ Numbers stay short and only identify (deal + sequence). Everything else
 | Quotes                  | SHA-QT-26-691-01, -02                               |
 | Won                     | quote -02, option 2                                 |
 | Sales order             | SHA-SO-26-691-001                                   |
-| Project 691, stages 1–9 | see below                                           |
+| Project SHA-26-691      | stages 1–9, see below                               |
 | Supplier PO             | SHA-PO-26-691-013 (stock: SHA-PO-26-014)            |
 | Goods received          | GRN-26-0001 (deal in a field)                       |
 | Supplier invoice        | BILL-26-0001                                        |
@@ -80,6 +80,14 @@ Numbers stay short and only identify (deal + sequence). Everything else
 | Invoice / credit note   | SHA-INV-26-691-070 / SHA-CN-26-691-001              |
 | Customer receipt        | RV-26-0001, linked to the invoice and deal          |
 | Deal page 691           | all documents, % complete, invoiced vs paid, profit |
+
+### Project reference (Rami, 2026-12-04)
+
+- The project reference is `SHA-YY-DEAL`, e.g. `SHA-26-735`. YY is the year
+  the deal opened (for a deal made from archived quotes, the year of its first
+  quote: SHA-QT-25-547 → SHA-25-547). It never changes.
+- Documents under the deal are `SHA-<TYPE>-YY-DEAL-NNN`, where YY is the
+  document's own year: the project reference follows the type.
 
 ### Project stages and billing milestones
 

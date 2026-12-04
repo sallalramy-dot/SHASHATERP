@@ -319,6 +319,9 @@ describe('order to cash (e2e)', () => {
       [50, 1],
       [50, 5],
     ]);
+    // A project from a deal's order takes the deal's reference, SHA-YY-DEAL.
+    expect(project.body.code).toMatch(/^SHA-\d{2}-\d+$/);
+    expect(project.body.code).toBe(`SHA-${project.body.code.slice(4, 6)}-${project.body.deal_no}`);
     const templates = await pm.get(`/projects/${project.body.id}/milestone-templates`).expect(200);
     expect(templates.body[0].key).toBe('terms');
 

@@ -19,6 +19,7 @@ import { PostingService } from '../finance/posting.service';
 import { SequencesService } from '../organization/sequences.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
 import { MILESTONE_TEMPLATES, milestonesFromTerms } from './payment-terms';
+import { DEAL_REF } from '../tenders/deal-activity';
 
 export interface ProjectInput {
   code?: string;
@@ -387,12 +388,12 @@ export class ProjectsService implements OnModuleInit {
         .where('status', '!=', 'cancelled')
         .executeTakeFirst();
       if (existing) throw new ConflictException(`Project ${existing.code} already exists`);
-      // The project is the deal: its code is the Deal ID (docs/standards.md).
+      // The project reference is the deal's: SHA-YY-DEAL (docs/standards.md).
       const deal = so.quotation_id
         ? await trx
             .selectFrom('quotations as q')
             .innerJoin('tenders as t', 't.id', 'q.tender_id')
-            .select(['t.id', 't.deal_no'])
+            .select(['t.id', 't.deal_no', DEAL_REF.as('ref')])
             .where('q.id', '=', so.quotation_id)
             .executeTakeFirst()
         : undefined;
@@ -402,9 +403,9 @@ export class ProjectsService implements OnModuleInit {
           .selectFrom('projects')
           .select('id')
           .where('company_id', '=', companyId)
-          .where('code', '=', String(deal.deal_no))
+          .where('code', '=', deal.ref)
           .executeTakeFirst())
-          ? String(deal.deal_no)
+          ? deal.ref
           : undefined;
       const projectId = await this.createIn(trx, ctx, {
         code: input.code ?? dealCode ?? so.project_reference ?? undefined,

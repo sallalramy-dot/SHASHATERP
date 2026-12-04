@@ -13,7 +13,7 @@ import { DATABASE, Database } from '../../database/database';
 import type { DB, DealStage, LostReasonCode } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
-import { touchDeals } from './deal-activity';
+import { DEAL_REF, touchDeals } from './deal-activity';
 import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
 
 export interface BidInput {
@@ -237,6 +237,7 @@ export class TendersService {
         't.last_activity_at',
         't.expiry_extended_to',
         EXPIRES_ON.as('expires_on'),
+        DEAL_REF.as('deal_ref'),
         'w.integrator_name as winner',
         sql<number>`(SELECT count(*)::int FROM tender_bids b WHERE b.tender_id = t.id)`.as('bids'),
         sql<string | null>`(SELECT max(b.value) FROM tender_bids b WHERE b.tender_id = t.id)`.as(
@@ -337,7 +338,7 @@ export class TendersService {
     const t = await this.db
       .selectFrom('tenders as t')
       .selectAll('t')
-      .select(EXPIRES_ON.as('expires_on'))
+      .select([EXPIRES_ON.as('expires_on'), DEAL_REF.as('deal_ref')])
       .where('t.company_id', '=', ctx.companyId!)
       .where('t.id', '=', id)
       .executeTakeFirst();

@@ -31,6 +31,7 @@ import { DocumentsService } from '../documents/documents.service';
 import { SequencesService, yearIn } from '../organization/sequences.service';
 import { TendersService } from '../tenders/tenders.service';
 import {
+  DEAL_REF,
   markDealQuoted,
   newDeal,
   nextQuoteNumber,
@@ -382,7 +383,16 @@ export class QuotationsService implements OnModuleInit {
           opportunity_id: input.opportunityId ?? null,
           tender_id: deal.id,
           project_name: input.projectName,
-          project_reference: input.projectReference ?? opportunity?.project_reference ?? null,
+          project_reference:
+            input.projectReference ??
+            opportunity?.project_reference ??
+            (
+              await trx
+                .selectFrom('tenders as t')
+                .select(DEAL_REF.as('ref'))
+                .where('t.id', '=', deal.id)
+                .executeTakeFirstOrThrow()
+            ).ref,
           customer_reference: input.customerReference ?? null,
           ...(input.quoteDate && { quote_date: input.quoteDate }),
           validity_days: input.validityDays ?? settings.validity_days,

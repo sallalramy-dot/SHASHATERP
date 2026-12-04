@@ -522,6 +522,8 @@ describe('commercial modules (e2e)', () => {
       // The order wins the deal for this quote.
       const deal = await sales.get(`/tenders/${q.body.deal.id}`).expect(200);
       expect(deal.body.status).toBe('won');
+      // The project reference is SHA-YY-DEAL.
+      expect(deal.body.deal_ref).toMatch(new RegExp(`^SHA-\\d{2}-${dealNo}$`));
       expect(deal.body.quotations.map((x: { number: string }) => x.number)).toContain(
         q.body.number,
       );

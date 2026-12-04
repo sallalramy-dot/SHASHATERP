@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { DB, DealStage } from '../../database/schema';
 
 /** Something happened on a deal: its 1-year expiry clock restarts. */
@@ -132,3 +132,18 @@ export async function syncQuoteBid(
     .where('quote_number', '=', q.number)
     .execute();
 }
+
+/**
+ * The project reference of a deal: SHA-YY-DEAL (Rami, 2026-12-04), e.g.
+ * SHA-26-735. YY is the year the deal opened: the year of its first quote
+ * number for a deal made from archived quotes (SHA-QT-25-547 → SHA-25-547),
+ * else the year the deal was created (Dubai time). Use with the tenders
+ * table aliased as `t`.
+ */
+export const DEAL_REF = sql<string>`'SHA-' || COALESCE(
+  (SELECT min(substring(n FROM '^SHA-QT-(\d\d)-'))
+     FROM tender_bids b
+     CROSS JOIN LATERAL (VALUES (b.quote_number), (b.legacy_quote_number)) v(n)
+    WHERE b.tender_id = t.id
+      AND n ~ ('^SHA-QT-\d\d-' || t.deal_no || '(-|$)')),
+  to_char(t.created_at AT TIME ZONE 'Asia/Dubai', 'YY')) || '-' || t.deal_no`;

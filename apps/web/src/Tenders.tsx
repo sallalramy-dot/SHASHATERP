@@ -33,6 +33,8 @@ interface TenderRow {
   id: string;
   number: string;
   deal_no: string;
+  /** Project reference SHA-YY-DEAL. */
+  deal_ref: string;
   sales_stage: DealStage;
   deal_type: 'project' | 'rental';
   lost_reason_code: string | null;
@@ -283,6 +285,7 @@ export function Tenders() {
             <tr key={r.id} className="clickable" onClick={() => go(`/tenders/${r.id}`)}>
               <td>
                 <strong>{r.deal_no}</strong>
+                <div className="muted small">{r.deal_ref}</div>
                 {r.status === 'open' && (
                   <div>
                     <span className="tag">{DEAL_STAGE_LABEL[r.sales_stage]}</span>
@@ -761,7 +764,7 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
     <section>
       <div className="toolbar">
         <h2 className="grow">
-          Deal {t.deal_no} · {t.title}
+          Deal {t.deal_no} · {t.title} <span className="muted">{t.deal_ref}</span>
         </h2>
         <Status value={t.status} />
         <button onClick={() => history.back()}>Back</button>
