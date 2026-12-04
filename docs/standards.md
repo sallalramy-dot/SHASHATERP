@@ -87,7 +87,10 @@ Numbers stay short and only identify (deal + sequence). Everything else
   the deal opened (for a deal made from archived quotes, the year of its first
   quote: SHA-QT-25-547 → SHA-25-547). It never changes.
 - Documents under the deal are `SHA-<TYPE>-YY-DEAL-NNN`, where YY is the
-  document's own year: the project reference follows the type.
+  year the document is issued: the project reference follows the type. A deal
+  opened in 2025 and invoiced in 2026 gives project `SHA-25-547` and invoice
+  `SHA-INV-26-547-001`. The deal number ties them together; the year shows
+  when each document was actually issued (Rami confirmed 2026-12-04).
 
 ### Project stages and billing milestones
 
