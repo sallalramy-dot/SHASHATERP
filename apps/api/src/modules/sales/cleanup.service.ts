@@ -220,7 +220,11 @@ export class CleanupService {
     return changes.map(({ from, to }) => ({ from, to }));
   }
 
-  /** A converted receipt with money left over pays the one open invoice that matches it exactly. */
+  /**
+   * A converted receipt with money left over pays the customer's open
+   * invoice of exactly that amount, or all their open invoices when together
+   * they come to exactly that amount. Anything else stays on account, listed.
+   */
   private async applyReceipts(trx: Kysely<DB>, companyId: string) {
     const open = await trx
       .selectFrom('payments')
@@ -236,33 +240,43 @@ export class CleanupService {
     const done: { receipt: string; invoice: string; amount: string }[] = [];
     for (const p of open) {
       const left = new Decimal(p.amount).minus(p.allocated);
-      const hits = await trx
+      const openInvoices = await trx
         .selectFrom('customer_invoices')
-        .select(['id', 'number'])
+        .select(['id', 'number', sql<string>`total - amount_paid`.as('open')])
         .where('company_id', '=', companyId)
         .where('customer_id', '=', p.party_id)
         .where('status', 'in', ['posted', 'partially_paid'])
-        .where(sql<boolean>`total - amount_paid = ${left.toFixed(2)}::numeric`)
+        .orderBy('invoice_date')
         .execute();
-      if (hits.length !== 1) continue;
-      const inv = hits[0];
-      await trx
-        .insertInto('payment_allocations')
-        .values({
-          company_id: companyId,
-          payment_id: p.id,
-          invoice_id: inv.id,
-          amount: left.toFixed(2),
-          applied: true,
-        })
-        .execute();
-      await settleInvoice(trx, inv.id, left);
+      // The one invoice open for exactly that amount; else all of them, when together they are.
+      const exact = openInvoices.filter((i) => new Decimal(i.open).eq(left));
+      const all = openInvoices.reduce((t, i) => t.plus(i.open), new Decimal(0));
+      const pays =
+        exact.length === 1 ? exact : all.eq(left) && openInvoices.length ? openInvoices : [];
+      if (!pays.length) continue;
+      for (const inv of pays) {
+        await trx
+          .insertInto('payment_allocations')
+          .values({
+            company_id: companyId,
+            payment_id: p.id,
+            invoice_id: inv.id,
+            amount: new Decimal(inv.open).toFixed(2),
+            applied: true,
+          })
+          .execute();
+        await settleInvoice(trx, inv.id, new Decimal(inv.open));
+      }
       await trx
         .updateTable('payments')
         .set({ allocated: new Decimal(p.allocated).plus(left).toFixed(2), updated_at: new Date() })
         .where('id', '=', p.id)
         .execute();
-      done.push({ receipt: p.number, invoice: inv.number ?? '', amount: left.toFixed(2) });
+      done.push({
+        receipt: p.number,
+        invoice: pays.map((i) => i.number ?? '').join(', '),
+        amount: left.toFixed(2),
+      });
     }
     return done;
   }
