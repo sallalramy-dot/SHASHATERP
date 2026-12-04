@@ -305,6 +305,16 @@ describe('go-live of pre-ERP records (e2e)', () => {
       total_amount: '10500.00',
       data: { project: 'LED panels for SHA-QT-21-401' },
     });
+    // Keyed wrongly in the archive: net 700, no VAT, total 17,000.
+    await ins({
+      document_type: 'supplier_po',
+      number: 'SHA-22-06',
+      supplier_id: supplier,
+      party_name: 'Panel Works',
+      document_date: '2022-02-01',
+      net_amount: '700.00',
+      total_amount: '17000.00',
+    });
     await admin
       .post('/tenders')
       .send({
@@ -444,6 +454,9 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .executeTakeFirstOrThrow();
     expect(po).toMatchObject({ status: 'closed', project_id: project.id });
     expect(Number(po.total)).toBe(10500);
+    expect(
+      run.purchase_orders.find((r: { number: string }) => r.number === 'SHA-22-06').issue,
+    ).toMatch(/don't fit together/);
 
     // The open quote has its workbook lines; the hand-typed price is kept.
     const q = await t.db

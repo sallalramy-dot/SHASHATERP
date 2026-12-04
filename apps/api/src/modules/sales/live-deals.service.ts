@@ -341,14 +341,16 @@ export class LiveDealsService {
         row.issue = 'No warehouse set up';
         continue;
       }
-      // A VAT that doesn't fit its net is a keying error in the archive (e.g. 700 net, 16,300 VAT).
-      {
-        const n0 = D(d.net_amount ?? 0);
-        const v0 = D(d.vat_amount ?? 0);
-        if (n0.gt(0) && v0.gt(n0.times('0.2'))) {
-          row.issue = `VAT ${v0.toFixed(2)} does not fit the net ${n0.toFixed(2)}; correct it in the archive`;
-          continue;
-        }
+      // The amounts as the archive has them; a VAT that doesn't fit its net
+      // (e.g. 700 net with a 17,000 total) is a keying error to fix there.
+      const net = D(
+        d.net_amount ?? (d.total_amount ? D(d.total_amount).div(1.05) : 0),
+      ).toDecimalPlaces(2);
+      const vat = D(d.vat_amount ?? D(d.total_amount ?? net).minus(net)).toDecimalPlaces(2);
+      const total = D(d.total_amount ?? net.plus(vat)).toDecimalPlaces(2);
+      if (vat.lt(0) || (net.gt(0) && vat.gt(net.times('0.2'))) || (net.lte(0) && vat.gt(0))) {
+        row.issue = `Net ${net.toFixed(2)}, VAT ${vat.toFixed(2)}, total ${total.toFixed(2)} don't fit together; correct it in the archive`;
+        continue;
       }
       const clash = await trx
         .selectFrom('purchase_orders')
@@ -394,11 +396,6 @@ export class LiveDealsService {
         }
         break;
       }
-      const net = D(
-        d.net_amount ?? (d.total_amount ? D(d.total_amount).div(1.05) : 0),
-      ).toDecimalPlaces(2);
-      const vat = D(d.vat_amount ?? D(d.total_amount ?? net).minus(net)).toDecimalPlaces(2);
-      const total = D(d.total_amount ?? net.plus(vat)).toDecimalPlaces(2);
       const aed = (d.currency ?? 'AED') === 'AED';
       const description = String(
         data.project ?? data.description ?? 'As ordered before the ERP',
