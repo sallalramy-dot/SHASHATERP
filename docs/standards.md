@@ -66,20 +66,20 @@ Numbers stay short and only identify (deal + sequence). Everything else
 
 ### Full cycle (example deal 691)
 
-| Step                    | Document / number                                   |
-| ----------------------- | --------------------------------------------------- |
-| Requirement             | Deal 691                                            |
-| Quotes                  | SHA-QT-26-691-01, -02                               |
-| Won                     | quote -02, option 2                                 |
-| Sales order             | SHA-SO-26-691-001                                   |
-| Project SHA-26-691      | stages 1–9, see below                               |
-| Supplier PO             | SHA-PO-26-691-013 (stock: SHA-PO-26-014)            |
-| Goods received          | GRN-26-0001 (deal in a field)                       |
-| Supplier invoice        | BILL-26-0001                                        |
-| Delivery note           | SHA-DN-26-691-012                                   |
-| Invoice / credit note   | SHA-INV-26-691-070 / SHA-CN-26-691-001              |
-| Customer receipt        | RV-26-0001, linked to the invoice and deal          |
-| Deal page 691           | all documents, % complete, invoiced vs paid, profit |
+| Step                  | Document / number                                   |
+| --------------------- | --------------------------------------------------- |
+| Requirement           | Deal 691                                            |
+| Quotes                | SHA-QT-26-691-01, -02                               |
+| Won                   | quote -02, option 2                                 |
+| Sales order           | SHA-SO-26-691-001                                   |
+| Project SHA-26-691    | stages 1–9, see below                               |
+| Supplier PO           | SHA-PO-26-691-013 (stock: SHA-PO-26-014)            |
+| Goods received        | GRN-26-0001 (deal in a field)                       |
+| Supplier invoice      | BILL-26-0001                                        |
+| Delivery note         | SHA-DN-26-691-012                                   |
+| Invoice / credit note | SHA-INV-26-691-070 / SHA-CN-26-691-001              |
+| Customer receipt      | RV-26-0001, linked to the invoice and deal          |
+| Deal page 691         | all documents, % complete, invoiced vs paid, profit |
 
 ### Project reference (Rami, 2026-12-04)
 
