@@ -141,9 +141,9 @@ export async function syncQuoteBid(
  * table aliased as `t`.
  */
 export const DEAL_REF = sql<string>`'SHA-' || COALESCE(
-  (SELECT min(substring(n FROM '^SHA-QT-(\d\d)-'))
+  (SELECT min(substring(n FROM '^SHA-QT-(\\d\\d)-'))
      FROM tender_bids b
      CROSS JOIN LATERAL (VALUES (b.quote_number), (b.legacy_quote_number)) v(n)
     WHERE b.tender_id = t.id
-      AND n ~ ('^SHA-QT-\d\d-' || t.deal_no || '(-|$)')),
+      AND n ~ ('^SHA-QT-\\d\\d-' || t.deal_no || '(-|$)')),
   to_char(t.created_at AT TIME ZONE 'Asia/Dubai', 'YY')) || '-' || t.deal_no`;

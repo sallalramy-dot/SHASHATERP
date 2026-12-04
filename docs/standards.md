@@ -92,6 +92,23 @@ Numbers stay short and only identify (deal + sequence). Everything else
   `SHA-INV-26-547-001`. The deal number ties them together; the year shows
   when each document was actually issued (Rami confirmed 2026-12-04).
 
+### Deals carried over from before the ERP (Rami, 2026-12-04)
+
+- Every carried-over deal runs as a live record, not a legacy one. Deals of
+  2025–26 went live on 2 Dec; the older ones (2020–24) are live too, closed
+  as won (sales order, project, invoices, receipts) or lost.
+- Those older years were settled outside the ERP: nothing of them reaches
+  the ledger. An invoice the archive still shows open is marked "settled
+  before the ERP" and listed for review.
+- History orders and POs are numbered `SHA-SO-YY-DEAL-NNN` with YY the year
+  issued, so this year's counters are not touched. Supplier POs keep their
+  printed number and become closed purchase orders on their project.
+- Each quote carries the real lines of its costing workbook and is edited in
+  the ERP. The workbook stays one click away (Open sheet, Excel online,
+  desktop app). An ERP save is written into the workbook when the person is
+  signed in with Microsoft; a save in Excel updates a draft, or makes a new
+  draft revision of a sent quote. Accepted quotes are not changed from Excel.
+
 ### Project stages and billing milestones
 
 | Stage                      | Done when                     | Default milestone |

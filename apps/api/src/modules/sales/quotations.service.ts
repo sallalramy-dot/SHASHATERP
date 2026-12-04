@@ -7,6 +7,7 @@ import {
   Injectable,
   NotFoundException,
   OnModuleInit,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,6 +31,7 @@ import { CrmService } from '../crm/crm.service';
 import { DocumentsService } from '../documents/documents.service';
 import { SequencesService, yearIn } from '../organization/sequences.service';
 import { TendersService } from '../tenders/tenders.service';
+import { OneDriveService } from '../onedrive/onedrive.service';
 import {
   DEAL_REF,
   markDealQuoted,
@@ -40,6 +42,7 @@ import {
 } from '../tenders/deal-activity';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { costOption, CostingError } from './costing';
+import { costingToQuote, type SheetData } from './costing-import';
 import { PdfData, renderQuotationPdf } from './quotation-pdf';
 
 export type Quotation = Selectable<QuotationsTable>;
@@ -64,6 +67,8 @@ export interface LineInput {
   shippingPct?: string;
   marginPct?: string;
   unitPriceOverride?: string | null;
+  /** Set by the workbook import: the line's place in its costing tab. */
+  sourceRef?: number | null;
 }
 export interface SectionInput {
   title: string;
@@ -104,6 +109,8 @@ export interface QuotationInput {
 }
 
 const COSTING = 'sales.quotations.costing';
+/** The text of the one-line stand-in a quote got at go-live. */
+export const PLACEHOLDER = 'as quoted before the ERP';
 const EDITABLE: QuotationStatus[] = ['draft', 'approved'];
 
 /** Line fields only users with the costing permission may see or change. */
@@ -164,9 +171,14 @@ export class QuotationsService implements OnModuleInit {
     private readonly crm: CrmService,
     private readonly documents: DocumentsService,
     private readonly tenders: TendersService,
+    @Optional() private readonly onedrive?: OneDriveService,
   ) {}
 
   onModuleInit() {
+    // A costing workbook saved in Excel brings its live quote up to date.
+    this.onedrive?.onCostingSaved((companyId, number, sheet) =>
+      this.costingSaved(companyId, number, sheet),
+    );
     this.approvals.onOutcome('quotation', async (trx, ctx, outcome) => {
       // Requests from the generic endpoint may carry non-UUID ids.
       if (!isUuid(outcome.documentId)) return;
@@ -513,8 +525,20 @@ export class QuotationsService implements OnModuleInit {
           .selectAll('l')
           .where('o.quotation_id', '=', id)
           .execute();
+        const tabs = await trx
+          .selectFrom('quotation_options')
+          .select(['id', 'source_tab'])
+          .where('quotation_id', '=', id)
+          .execute();
         await trx.deleteFrom('quotation_options').where('quotation_id', '=', id).execute();
-        await this.writeTree(trx, ctx, id, input.options, new Map(existing.map((l) => [l.id, l])));
+        await this.writeTree(
+          trx,
+          ctx,
+          id,
+          input.options,
+          new Map(existing.map((l) => [l.id, l])),
+          new Map(tabs.map((o) => [o.id, o.source_tab])),
+        );
       }
       await this.recost(trx, id);
 
@@ -671,62 +695,291 @@ export class QuotationsService implements OnModuleInit {
 
   /** New revision: copies everything into Rev n+1 (draft) and supersedes this one. */
   async revise(ctx: RequestContext, id: string, reason?: string | null) {
-    const companyId = ctx.companyId!;
-    const newId = await this.db.transaction().execute(async (trx) => {
-      const q = await this.load(trx, companyId, id, true);
-      if (!['approved', 'sent', 'rejected', 'declined'].includes(q.status)) {
-        throw new ConflictException(
-          q.status === 'draft'
-            ? 'A draft can be edited directly'
-            : `A ${q.status.replace('_', ' ')} quotation cannot be revised`,
-        );
-      }
-      const latest = await trx
-        .selectFrom('quotations')
-        .select((eb) => eb.fn.max('revision').as('r'))
-        .where('company_id', '=', companyId)
-        .where('number', '=', q.number)
-        .executeTakeFirstOrThrow();
-      await trx
-        .updateTable('quotations')
-        .set({ status: 'superseded', updated_at: new Date() })
-        .where('id', '=', id)
-        .execute();
-      const {
-        id: _id,
-        created_at: _c,
-        updated_at: _u,
-        approval_request_id: _a,
-        sent_at: _s,
-        sent_document_id: _d,
-        accepted_option_id: _o,
-        declined_reason: _r,
-        ...copy
-      } = q;
-      const row = await trx
-        .insertInto('quotations')
-        .values({
-          ...copy,
-          fx_rates: JSON.stringify(q.fx_rates),
-          revision: Number(latest.r) + 1,
-          status: 'draft',
-          approval_round: 0,
-          quote_date: new Date().toISOString().slice(0, 10),
-          created_by: ctx.user!.id,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      await this.copyTree(trx, id, row.id);
-      await touchDeals(trx, { tenderId: q.tender_id });
-      await this.audit.record(trx, ctx, {
-        action: 'quotation.revised',
-        entityType: 'quotation',
-        entityId: row.id,
-        after: { from: id, revision: Number(latest.r) + 1, reason: reason ?? null },
-      });
-      return row.id;
-    });
+    const newId = await this.db
+      .transaction()
+      .execute((trx) => this.reviseIn(trx, ctx, ctx.companyId!, id, reason));
     return this.get(ctx, newId);
+  }
+
+  /** A new draft revision of a quotation; ctx null when the system revises (a workbook save). */
+  private async reviseIn(
+    trx: Kysely<DB>,
+    ctx: RequestContext | null,
+    companyId: string,
+    id: string,
+    reason?: string | null,
+  ) {
+    const q = await this.load(trx, companyId, id, true);
+    if (!['approved', 'sent', 'rejected', 'declined'].includes(q.status)) {
+      throw new ConflictException(
+        q.status === 'draft'
+          ? 'A draft can be edited directly'
+          : `A ${q.status.replace('_', ' ')} quotation cannot be revised`,
+      );
+    }
+    const latest = await trx
+      .selectFrom('quotations')
+      .select((eb) => eb.fn.max('revision').as('r'))
+      .where('company_id', '=', companyId)
+      .where('number', '=', q.number)
+      .executeTakeFirstOrThrow();
+    await trx
+      .updateTable('quotations')
+      .set({ status: 'superseded', updated_at: new Date() })
+      .where('id', '=', id)
+      .execute();
+    const {
+      id: _id,
+      created_at: _c,
+      updated_at: _u,
+      approval_request_id: _a,
+      sent_at: _s,
+      sent_document_id: _d,
+      accepted_option_id: _o,
+      declined_reason: _r,
+      ...copy
+    } = q;
+    const row = await trx
+      .insertInto('quotations')
+      .values({
+        ...copy,
+        fx_rates: JSON.stringify(q.fx_rates),
+        revision: Number(latest.r) + 1,
+        status: 'draft',
+        approval_round: 0,
+        quote_date: new Date().toISOString().slice(0, 10),
+        created_by: ctx?.user?.id ?? null,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await this.copyTree(trx, id, row.id);
+    await touchDeals(trx, { tenderId: q.tender_id });
+    await this.audit.record(trx, ctx, {
+      action: 'quotation.revised',
+      entityType: 'quotation',
+      entityId: row.id,
+      after: { from: id, revision: Number(latest.r) + 1, reason: reason ?? null },
+    });
+    return row.id;
+  }
+
+  // -------------------------------------------------------------------------
+  // The costing workbook behind a quote
+  // -------------------------------------------------------------------------
+
+  /** True when every line of the quote is the one-line stand-in made at go-live. */
+  async isPlaceholder(executor: Kysely<DB>, id: string) {
+    const lines = (await this.tree(executor, id)).flatMap((o) =>
+      o.sections.flatMap((s) => s.lines),
+    );
+    return lines.length > 0 && lines.every((l) => l.description.includes(PLACEHOLDER));
+  }
+
+  /**
+   * Replace a quote's options and lines with those of its costing workbook.
+   * Options are kept (by position) so a sales order on an accepted option
+   * still points at it; their sections and lines are rewritten. Then the
+   * quote is costed by the ERP like any other.
+   */
+  async applyCosting(
+    trx: Kysely<DB>,
+    id: string,
+    sheet: { id: string; data: unknown; source_path: string | null },
+  ) {
+    const q = await trx
+      .selectFrom('quotations')
+      .select(['id', 'fx_rates'])
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    const tree = await this.tree(trx, id);
+    const data = (sheet.data ?? {}) as SheetData;
+    const imp = costingToQuote(data, {
+      names: tree.map((o) => o.name),
+      quoted: tree.map((o) => o.net_total),
+      bases: tree.map((o) => (o.source_tab ? o.price_basis : null)),
+    });
+    const before = tree.map((o) => o.net_total);
+    if (!imp.options.length) return { applied: false as const, before, notes: imp.notes };
+    const tabs = (data.options ?? []).filter((t) => t && Array.isArray(t.lines) && t.lines.length);
+    await trx
+      .updateTable('quotations')
+      .set({
+        fx_rates: JSON.stringify({ ...q.fx_rates, ...imp.fxRates }),
+        workbook_path: sheet.source_path,
+        costing_sheet_id: sheet.id,
+        costing_hash: typeof data.excel_hash === 'string' ? data.excel_hash : null,
+        costing_applied_at: new Date(),
+        costing_echo: false,
+      })
+      .where('id', '=', id)
+      .execute();
+    for (const [i, o] of imp.options.entries()) {
+      const tab = tabs[i];
+      let optionId = tree[i]?.id;
+      if (optionId)
+        await trx
+          .updateTable('quotation_options')
+          .set({
+            name: o.name,
+            price_basis: o.priceBasis ?? 'ex_works',
+            discount_pct: o.discountPct ?? '0',
+            discount_label: o.discountLabel ?? null,
+            source_tab: tab?.tab ?? null,
+          })
+          .where('id', '=', optionId)
+          .execute();
+      else
+        optionId = (
+          await trx
+            .insertInto('quotation_options')
+            .values({
+              quotation_id: id,
+              sort: i + 1,
+              name: o.name,
+              price_basis: o.priceBasis ?? 'ex_works',
+              discount_pct: o.discountPct ?? '0',
+              discount_label: o.discountLabel ?? null,
+              source_tab: tab?.tab ?? null,
+            })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        ).id;
+      await trx.deleteFrom('quotation_sections').where('option_id', '=', optionId).execute();
+      for (const [si, sec] of o.sections.entries()) {
+        const section = await trx
+          .insertInto('quotation_sections')
+          .values({
+            option_id: optionId,
+            sort: si + 1,
+            title: sec.title,
+            price_display: sec.priceDisplay ?? 'itemized',
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        await trx
+          .insertInto('quotation_lines')
+          .values(
+            sec.lines.map((l, li) => ({
+              section_id: section.id,
+              sort: li + 1,
+              model: l.model ?? null,
+              description: l.description,
+              client_reference: l.clientReference ?? null,
+              quantity: l.quantity,
+              uom: l.uom ?? 'EA',
+              cost_method: 'manual' as const,
+              unit_cost: l.unitCost ?? '0',
+              cost_currency: l.costCurrency ?? 'AED',
+              supplier_discount_pct: l.supplierDiscountPct ?? '0',
+              shipping_pct: l.shippingPct ?? '0',
+              margin_pct: l.marginPct ?? '0',
+              unit_price_override: l.unitPriceOverride ?? null,
+              source_ref: l.sourceRef ?? null,
+            })),
+          )
+          .execute();
+      }
+    }
+    await this.recost(trx, id);
+    const after = (await this.tree(trx, id)).map((o) => o.net_total);
+    return { applied: true as const, before, after, sheetNets: imp.sheetNets, notes: imp.notes };
+  }
+
+  /**
+   * A costing workbook was saved in Excel (or the in-ERP sheet) and read back
+   * as a new costing-sheet revision: bring its quote up to date. A draft is
+   * updated in place, unless it was edited in the ERP since it was last read
+   * (the ERP edit stands); a sent quote gets a new draft revision; an accepted
+   * or closed quote is left alone. Returns what happened, in words.
+   */
+  async costingSaved(
+    companyId: string,
+    number: string,
+    sheet: { id: string; data: unknown; source_path: string | null },
+  ): Promise<string | null> {
+    return this.db.transaction().execute(async (trx) => {
+      const q = await trx
+        .selectFrom('quotations')
+        .selectAll()
+        .where('company_id', '=', companyId)
+        .where((eb) =>
+          eb.or([
+            eb('number', '=', number),
+            ...(sheet.source_path ? [eb('workbook_path', '=', sheet.source_path)] : []),
+          ]),
+        )
+        .where('status', 'not in', ['superseded', 'cancelled'])
+        .orderBy('revision', 'desc')
+        .forUpdate()
+        .executeTakeFirst();
+      if (!q) return null;
+      const hash = (sheet.data as { excel_hash?: unknown } | null)?.excel_hash;
+      const sameSheet = typeof hash === 'string' && hash === q.costing_hash;
+      if (sameSheet || q.costing_echo) {
+        // Nothing new, or the ERP's own edit coming back from Excel.
+        await trx
+          .updateTable('quotations')
+          .set({
+            costing_sheet_id: sheet.id,
+            costing_hash: typeof hash === 'string' ? hash : q.costing_hash,
+            costing_echo: false,
+            costing_applied_at: new Date(),
+          })
+          .where('id', '=', q.id)
+          .execute();
+        return null;
+      }
+      const label = `${q.number} rev ${q.revision}`;
+      if (q.status === 'accepted')
+        return `${label} is ${q.status}: the Excel change stays on the costing sheet only`;
+      if (q.status === 'pending_approval')
+        return `${label} is waiting for approval: withdraw it, then save the workbook again`;
+      let target = q.id;
+      if (q.status === 'draft') {
+        if (q.costing_applied_at && q.updated_at > q.costing_applied_at)
+          return `${label} was edited in the ERP since the workbook was read: the ERP draft was kept`;
+      } else {
+        target = await this.reviseIn(trx, null, companyId, q.id, 'Saved in Excel');
+      }
+      const r = await this.applyCosting(trx, target, sheet);
+      await this.audit.record(trx, null, {
+        action: 'quotation.costing_from_excel',
+        entityType: 'quotation',
+        entityId: target,
+        after: { sheet: sheet.id, before: r.before, after: r.applied ? r.after : null },
+      });
+      return target === q.id
+        ? `${label} updated from Excel`
+        : `${q.number}: new draft revision made from the Excel save`;
+    });
+  }
+
+  /** The ERP wrote its edit into the workbook: the next save read back is that edit. */
+  async workbookWritten(ctx: RequestContext, id: string) {
+    const q = await this.load(this.db, ctx.companyId!, id);
+    if (!q.workbook_path) throw new ConflictException('This quotation has no workbook');
+    await this.db
+      .updateTable('quotations')
+      .set({ costing_echo: true })
+      .where('id', '=', id)
+      .execute();
+    return { ok: true };
+  }
+
+  /** What the ERP last read from the workbook, to write an ERP edit back into it. */
+  async workbookBase(ctx: RequestContext, id: string) {
+    if (!this.canCost(ctx)) throw new ForbiddenException('You may not see costs');
+    const q = await this.load(this.db, ctx.companyId!, id);
+    if (!q.workbook_path || !q.costing_sheet_id) return { path: null, options: [] };
+    const sheet = await this.db
+      .selectFrom('legacy_documents')
+      .select(['data', 'source_path'])
+      .where('id', '=', q.costing_sheet_id)
+      .executeTakeFirst();
+    return {
+      path: q.workbook_path,
+      options: ((sheet?.data ?? {}) as SheetData).options ?? [],
+    };
   }
 
   async decline(ctx: RequestContext, id: string, reason: string) {
@@ -900,6 +1153,7 @@ export class QuotationsService implements OnModuleInit {
     quotationId: string,
     options: OptionInput[],
     previous: Map<string, LineRow>,
+    sourceTabs = new Map<string, string | null>(),
   ) {
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!, trx);
@@ -935,6 +1189,7 @@ export class QuotationsService implements OnModuleInit {
           price_basis: o.priceBasis ?? 'delivered',
           discount_pct: o.discountPct ?? '0',
           discount_label: o.discountLabel ?? null,
+          source_tab: o.id ? (sourceTabs.get(o.id) ?? null) : null,
         })
         .execute();
       for (const [si, s] of o.sections.entries()) {
@@ -1000,6 +1255,8 @@ export class QuotationsService implements OnModuleInit {
                 uom: l.uom ?? 'EA',
                 print_mode: l.printMode ?? 'show',
                 unit_price_override: l.unitPriceOverride ?? null,
+                // Where the line sits in the costing workbook, to write edits back.
+                source_ref: prev?.source_ref ?? null,
                 ...cost,
               };
             }),

@@ -1,3 +1,4 @@
+import { QuotationsService } from '../src/modules/sales/quotations.service';
 import { as, createUser, setup, teardown, TestContext } from './helpers';
 
 /**
@@ -253,6 +254,237 @@ describe('go-live of pre-ERP records (e2e)', () => {
         .expect(201)
     ).body;
     expect(again.totals).toMatchObject({ inquiries: 0, opening_journal: null });
+  });
+
+  it('brings every other deal live, fills quotes from their workbooks and links supplier POs', async () => {
+    const admin = await as(t, 'admin@test.local');
+    const gamma = (await admin.post('/customers').send({ name: 'Gamma Contracting' }).expect(201))
+      .body.id as string;
+    const supplier = (
+      await admin.post('/suppliers').send({ name: 'Panel Works', currency: 'AED' }).expect(201)
+    ).body.id as string;
+    const ins = (v: Record<string, unknown>) =>
+      t.db
+        .insertInto('legacy_documents')
+        .values({
+          company_id: t.companyId,
+          data: JSON.stringify(v.data ?? {}),
+          source_path: `GL/${String(v.number)}.${v.document_type === 'costing_sheet' ? 'xlsx' : 'pdf'}`,
+          ...(v as { document_type: 'quotation'; number: string }),
+          ...(v.data ? { data: JSON.stringify(v.data) } : {}),
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    // A 2021 job, won and invoiced, its last invoice never marked paid in the archive.
+    await ins({
+      document_type: 'quotation',
+      number: 'SHA-QT-21-401',
+      project_ref: 'SHA-QT-21-401',
+      customer_id: gamma,
+      document_date: '2021-04-01',
+      net_amount: '40000.00',
+    });
+    await ins({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-21-044',
+      project_ref: 'SHA-QT-21-401',
+      customer_id: gamma,
+      document_date: '2021-06-01',
+      net_amount: '40000.00',
+      total_amount: '42000.00',
+    });
+    await ins({
+      document_type: 'supplier_po',
+      number: 'SHA-21-07',
+      supplier_id: supplier,
+      party_name: 'Panel Works',
+      project_ref: 'SHA-QT-21-401',
+      document_date: '2021-05-01',
+      net_amount: '10000.00',
+      vat_amount: '500.00',
+      total_amount: '10500.00',
+      data: { project: 'LED panels for SHA-QT-21-401' },
+    });
+    await admin
+      .post('/tenders')
+      .send({
+        title: 'Old stadium',
+        bids: [
+          {
+            customerId: gamma,
+            legacyQuoteNumber: 'SHA-QT-21-401',
+            value: '40000.00',
+            bidDate: '2021-04-01',
+          },
+        ],
+      })
+      .expect(201);
+    // The workbook behind the open 2026 quote: one USD tab, two lines.
+    const sheetData = {
+      excel_hash: 'h1',
+      options: [
+        {
+          tab: 'QT-970',
+          usd_rate: 3.7,
+          lines: [
+            {
+              model: 'LED-P2',
+              description: 'Indoor LED wall',
+              quantity: 2,
+              unit_cost: 500,
+              supplier_discount: 0,
+              shipping_pct: 0.1,
+              margin: 0.5,
+              total_aed: 7400,
+              total_aed_delivered: 8140,
+            },
+            {
+              model: 'Install',
+              description: 'Installation, priced by hand',
+              quantity: 1,
+              unit_cost: 100,
+              margin: 0.3,
+              total_aed: 999,
+              total_aed_delivered: 999,
+            },
+          ],
+        },
+      ],
+    };
+    await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-26-970',
+      project_ref: 'SHA-QT-26-970',
+      data: sheetData,
+    });
+    const tbBefore = (await admin.get('/finance/reports/trial-balance?asOf=2026-11-30').expect(200))
+      .body;
+
+    const dry = (await admin.post('/migration/live-deals').send({ dryRun: true }).expect(201)).body;
+    expect(dry.totals).toMatchObject({
+      history_deals: 2,
+      history_won: 1,
+      history_lost: 1,
+      quotes_filled: 1,
+      purchase_orders: 1,
+      purchase_orders_linked: 1,
+    });
+    expect(
+      await t.db
+        .selectFrom('purchase_orders')
+        .select('id')
+        .where('number', '=', 'SHA-21-07')
+        .execute(),
+    ).toHaveLength(0);
+
+    const run = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(run.totals).toMatchObject({ history_deals: 2, quotes_filled: 1, purchase_orders: 1 });
+
+    // The old job: order, project closed, invoice settled before the ERP, no ledger effect.
+    const deal = await t.db
+      .selectFrom('tenders')
+      .select(['id', 'deal_no', 'status'])
+      .where('title', '=', 'Old stadium')
+      .executeTakeFirstOrThrow();
+    expect(deal.status).toBe('won');
+    const so = await t.db
+      .selectFrom('sales_orders')
+      .select(['id', 'number'])
+      .where('quotation_number', '=', 'SHA-QT-21-401')
+      .executeTakeFirstOrThrow();
+    expect(so.number).toBe(`SHA-SO-21-${deal.deal_no}-001`);
+    const project = await t.db
+      .selectFrom('projects')
+      .select(['id', 'code', 'status', 'stage', 'tender_id'])
+      .where('sales_order_id', '=', so.id)
+      .executeTakeFirstOrThrow();
+    expect(project).toMatchObject({ status: 'closed', stage: 9, tender_id: deal.id });
+    expect(project.code).toBe(`SHA-21-${deal.deal_no}`);
+    const inv = await t.db
+      .selectFrom('customer_invoices')
+      .select(['status', 'amount_paid', 'journal_id'])
+      .where('number', '=', 'SHA-INV-21-044')
+      .executeTakeFirstOrThrow();
+    expect(inv).toMatchObject({ status: 'paid', journal_id: null });
+    expect(Number(inv.amount_paid)).toBe(42000);
+    const tbAfter = (await admin.get('/finance/reports/trial-balance?asOf=2026-11-30').expect(200))
+      .body;
+    expect(tbAfter.rows).toEqual(tbBefore.rows);
+
+    // The kiosk quoted in 2024 with no PO: lost, expired.
+    const kiosk = await t.db
+      .selectFrom('tenders')
+      .select(['status', 'lost_reason_code', 'last_activity_at'])
+      .where('title', '=', 'Old kiosk')
+      .executeTakeFirstOrThrow();
+    expect(kiosk).toMatchObject({ status: 'lost', lost_reason_code: 'expired' });
+    expect(kiosk.last_activity_at.toISOString().slice(0, 10)).toBe('2024-03-01');
+
+    // The supplier PO is a live, closed purchase order on the project.
+    const po = await t.db
+      .selectFrom('purchase_orders')
+      .select(['status', 'project_id', 'total'])
+      .where('number', '=', 'SHA-21-07')
+      .executeTakeFirstOrThrow();
+    expect(po).toMatchObject({ status: 'closed', project_id: project.id });
+    expect(Number(po.total)).toBe(10500);
+
+    // The open quote has its workbook lines; the hand-typed price is kept.
+    const q = await t.db
+      .selectFrom('quotations')
+      .select(['id', 'workbook_path', 'status'])
+      .where('number', '=', 'SHA-QT-26-970')
+      .executeTakeFirstOrThrow();
+    expect(q.workbook_path).toBe('GL/SHA-QT-26-970.xlsx');
+    const full = (await admin.get(`/quotations/${q.id}`).expect(200)).body;
+    const lines = full.options[0].sections[0].lines;
+    expect(lines.map((l: { model: string }) => l.model)).toEqual(['LED-P2', 'Install']);
+    expect(lines[0]).toMatchObject({ unit_price_override: null, unit_price: '3700.00' });
+    expect(Number(lines[1].unit_price_override)).toBe(999);
+    expect(full.options[0]).toMatchObject({ price_basis: 'ex_works', net_total: '8399.00' });
+
+    // Saved in Excel: the sent quote gets a new draft revision with the new lines.
+    const quotes = t.app.get(QuotationsService);
+    const changed = structuredClone(sheetData);
+    changed.excel_hash = 'h2';
+    changed.options[0]!.lines[0]!.quantity = 3;
+    changed.options[0]!.lines[0]!.total_aed = 11100;
+    const sheet2 = await ins({
+      document_type: 'costing_sheet',
+      number: 'SHA-QT-26-970',
+      project_ref: 'SHA-QT-26-970',
+      revision: 1,
+      data: changed,
+    });
+    const msg = await quotes.costingSaved(t.companyId, 'SHA-QT-26-970', {
+      id: sheet2.id,
+      data: changed,
+      source_path: 'GL/SHA-QT-26-970.xlsx',
+    });
+    expect(msg).toMatch(/new draft revision/);
+    const rev = await t.db
+      .selectFrom('quotations')
+      .select(['id', 'revision', 'status'])
+      .where('number', '=', 'SHA-QT-26-970')
+      .orderBy('revision', 'desc')
+      .executeTakeFirstOrThrow();
+    expect(rev).toMatchObject({ revision: 1, status: 'draft' });
+    const revBody = (await admin.get(`/quotations/${rev.id}`).expect(200)).body;
+    expect(revBody.options[0].net_total).toBe('12099.00');
+    // The same save read again changes nothing.
+    expect(
+      await quotes.costingSaved(t.companyId, 'SHA-QT-26-970', {
+        id: sheet2.id,
+        data: changed,
+        source_path: 'GL/SHA-QT-26-970.xlsx',
+      }),
+    ).toBeNull();
+
+    // Nothing left to do on a second run.
+    const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(again.totals).toMatchObject({ history_deals: 0, quotes_filled: 0, purchase_orders: 0 });
   });
 
   it('needs the migration load permission', async () => {

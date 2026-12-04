@@ -9,6 +9,7 @@ import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
 import { PostingService } from '../finance/posting.service';
 import { invoiceKey, orderToCash, type O2c } from './order-to-cash';
+import { DEAL_REF } from './deal-activity';
 
 /**
  * Go-live of the pre-ERP records (Rami, 2026-12-02): every inquiry of the
@@ -35,6 +36,14 @@ export interface GoLiveOptions {
   /** Opening-balance date; today when omitted. */
   cutover?: string | null;
   dryRun: boolean;
+  /**
+   * History run (Rami, 2026-12-04: every carried-over deal runs live): the
+   * deals left out of the go-live window become live records too, closed as
+   * won or lost. They were settled outside the ERP, so nothing reaches the
+   * ledger: invoices still open in the archive are marked settled before the
+   * ERP (and listed), receipts count only what they paid, no opening journal.
+   */
+  history?: boolean;
 }
 
 type Outcome = 'won' | 'lost' | 'open';
@@ -124,7 +133,7 @@ export class GoLiveService {
     }
   }
 
-  private async convert(trx: Kysely<DB>, ctx: RequestContext, opts: GoLiveOptions) {
+  async convert(trx: Kysely<DB>, ctx: RequestContext, opts: GoLiveOptions) {
     const companyId = ctx.companyId!;
     const userId = ctx.user?.id ?? null;
     const cutover = opts.cutover ?? (await this.posting.today(trx, companyId));
@@ -163,10 +172,13 @@ export class GoLiveService {
     };
 
     const tenders = await trx
-      .selectFrom('tenders')
+      .selectFrom('tenders as t')
       .select([
         'id',
         'number',
+        'deal_no',
+        DEAL_REF.as('deal_ref'),
+        sql<boolean>`EXISTS (SELECT 1 FROM quotations q WHERE q.tender_id = t.id)`.as('has_quote'),
         'title',
         'end_client',
         'project_ref',
@@ -274,6 +286,8 @@ export class GoLiveService {
 
     for (const t of tenders) {
       if (done('tender', t.id)) continue;
+      // A history run leaves deals that already have a quote in the ERP to the ERP.
+      if (opts.history && t.has_quote) continue;
       const c = o2c.get(t.id)!;
       const mine = bids.filter((b) => b.tender_id === t.id);
       const years = [t.project_ref, ...mine.flatMap((b) => [b.quote_number, b.legacy_quote_number])]
@@ -286,7 +300,8 @@ export class GoLiveService {
         ...c.invoices.map((d) => d.date),
         ...c.receipts.map((r) => r.received_on ?? r.as_of),
       ].filter((d): d is string => !!d);
-      if (!years.some((y) => y >= fromYear) && !dates.some((d) => d >= opts.from)) continue;
+      if (!opts.history && !years.some((y) => y >= fromYear) && !dates.some((d) => d >= opts.from))
+        continue;
 
       const issues: string[] = [];
       const liveOrders = c.orders.filter((d) => !d.cancelled);
@@ -484,6 +499,7 @@ export class GoLiveService {
               status: outcome === 'won' ? 'accepted' : outcome === 'lost' ? 'declined' : 'sent',
               customer_id: customer,
               opportunity_id: opportunityId,
+              tender_id: t.id,
               project_name: t.title,
               project_reference: t.project_ref,
               quote_date: quoteDate,
@@ -594,7 +610,8 @@ export class GoLiveService {
             .sort()[0] ??
           cutover;
         const fullyInvoiced = liveInvoices.length > 0 && c.to_invoice <= 1;
-        const paid = fullyInvoiced && c.received >= c.invoiced - 1;
+        // History: what the archive still shows open was settled outside the ERP.
+        const paid = fullyInvoiced && (opts.history || c.received >= c.invoiced - 1);
         const poNumbers = liveOrders.map((d) => d.number).join(', ');
         let soId: string;
         const liveSo = await trx
@@ -612,7 +629,9 @@ export class GoLiveService {
             .insertInto('sales_orders')
             .values({
               company_id: companyId,
-              number: await this.sequences.next(trx, companyId, 'sales_order'),
+              number: opts.history
+                ? await this.historyNumber(trx, companyId, 'SO', orderDate, t.deal_no)
+                : await this.sequences.next(trx, companyId, 'sales_order'),
               status: fullyInvoiced
                 ? 'completed'
                 : liveInvoices.length
@@ -683,7 +702,7 @@ export class GoLiveService {
         }
 
         // Project.
-        const code = winQuote.number.replace(/^SHA-QT-/, 'SHA-');
+        const code = opts.history ? t.deal_ref : winQuote.number.replace(/^SHA-QT-/, 'SHA-');
         const project =
           (await trx
             .selectFrom('projects')
@@ -697,7 +716,15 @@ export class GoLiveService {
               company_id: companyId,
               code,
               name: t.title,
-              status: paid ? 'completed' : 'active',
+              status: opts.history
+                ? paid
+                  ? 'closed'
+                  : 'completed'
+                : paid
+                  ? 'completed'
+                  : 'active',
+              tender_id: t.id,
+              ...(opts.history ? { stage: paid ? 9 : 7, stage_changed_at: new Date() } : {}),
               customer_id: winQuote.customer,
               sales_order_id: soId,
               start_date: orderDate,
@@ -729,6 +756,7 @@ export class GoLiveService {
           string,
           {
             id: string;
+            number: string;
             customer: string;
             date: string;
             total: Decimal;
@@ -799,7 +827,15 @@ export class GoLiveService {
           invoiceNumbers.push(d.number);
           const rec = { id: row2.id, customer, total, paid: D(0) };
           createdInvoices.push(rec);
-          inv.set(invoiceKey(d.number), { id: row2.id, customer, date, total, paid: D(0), rec });
+          inv.set(invoiceKey(d.number), {
+            id: row2.id,
+            number: d.number,
+            customer,
+            date,
+            total,
+            paid: D(0),
+            rec,
+          });
           row.invoices++;
         }
 
@@ -839,6 +875,15 @@ export class GoLiveService {
           }
           const date = r.received_on ?? r.as_of ?? cutover;
           const allocated = m2(r.amount).minus(left);
+          if (opts.history && left.gt(0)) {
+            // Settled outside the ERP: only what pays the converted invoices comes in.
+            issues.push(
+              `AED ${left.toFixed(2)} of a receipt matched no converted invoice; left in the archive`,
+            );
+            left = D(0);
+            if (allocated.lte(0)) continue;
+          }
+          const amount = opts.history ? allocated : m2(r.amount);
           const pay = await trx
             .insertInto('payments')
             .values({
@@ -851,8 +896,8 @@ export class GoLiveService {
               bank_account_id: bankId,
               payment_date: date,
               currency: 'AED',
-              amount: m2(r.amount).toFixed(2),
-              amount_base: m2(r.amount).toFixed(2),
+              amount: amount.toFixed(2),
+              amount_base: amount.toFixed(2),
               allocated: allocated.toFixed(2),
               method: /cheque|chq/i.test(r.note ?? '') ? 'cheque' : 'bank_transfer',
               reference:
@@ -881,7 +926,7 @@ export class GoLiveService {
               })
               .execute();
           await promote('legacy_receipt', r.id, 'payment', pay.id);
-          createdPayments.push({ customer, amount: m2(r.amount), allocated });
+          createdPayments.push({ customer, amount, allocated });
           row.receipts++;
           if (left.gt(0)) {
             row.unapplied = m2(D(row.unapplied).plus(left)).toNumber();
@@ -891,6 +936,21 @@ export class GoLiveService {
           }
         }
         for (const x of inv.values()) {
+          if (opts.history && x.paid.lt(x.total)) {
+            issues.push(
+              `${x.number}: AED ${x.total.minus(x.paid).toFixed(2)} open in the archive, marked settled before the ERP`,
+            );
+            await trx
+              .updateTable('customer_invoices')
+              .set({
+                notes:
+                  'Issued before the ERP and settled outside it (no payment on file). Converted as history.',
+              })
+              .where('id', '=', x.id)
+              .execute();
+            x.paid = x.total;
+            x.rec.paid = x.total;
+          }
           await trx
             .updateTable('customer_invoices')
             .set({
@@ -935,7 +995,7 @@ export class GoLiveService {
       }));
     const net = lines.reduce((s, l) => s.plus(l.debit), D(0));
     let journal: string | null = null;
-    if (lines.length) {
+    if (lines.length && !opts.history) {
       const runId = randomUUID();
       const j = await this.posting.post(trx, ctx, {
         date: cutover,
@@ -959,7 +1019,7 @@ export class GoLiveService {
     }
 
     // Numbering continues after the converted invoices of this year.
-    await this.bumpInvoiceCounter(trx, companyId, invoiceNumbers, cutover);
+    if (!opts.history) await this.bumpInvoiceCounter(trx, companyId, invoiceNumbers, cutover);
 
     const sum = (k: keyof GoLiveRow) =>
       m2(rows.reduce((s, r) => s.plus(Number(r[k]) || 0), D(0))).toNumber();
@@ -1001,6 +1061,32 @@ export class GoLiveService {
       .where('number', '=', number)
       .executeTakeFirstOrThrow();
     return q.opportunity_id ?? q.id;
+  }
+
+  /**
+   * A document number for a history record: SHA-<TYPE>-YY-DEAL-NNN with YY the
+   * year it was issued and NNN counting within the deal, so the running
+   * counters of the current year are not touched.
+   */
+  async historyNumber(
+    trx: Kysely<DB>,
+    companyId: string,
+    type: 'SO' | 'PO',
+    date: string,
+    deal: string | number | null,
+  ) {
+    const base = `SHA-${type}-${date.slice(2, 4)}-${deal ? `${deal}-` : 'H'}`;
+    const table = type === 'SO' ? 'sales_orders' : 'purchase_orders';
+    const taken = await trx
+      .selectFrom(table)
+      .select('number')
+      .where('company_id', '=', companyId)
+      .where('number', 'like', `${base}%`)
+      .execute();
+    let n = taken.length + 1;
+    const used = new Set(taken.map((r) => r.number));
+    while (used.has(`${base}${String(n).padStart(3, '0')}`)) n++;
+    return `${base}${String(n).padStart(3, '0')}`;
   }
 
   /** Numbering the conversion uses, for a company set up before these existed. */

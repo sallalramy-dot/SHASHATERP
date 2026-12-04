@@ -483,6 +483,12 @@ export interface QuotationsTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** The OneDrive path of the costing workbook behind the quote, if any. */
+  workbook_path: string | null;
+  costing_sheet_id: string | null;
+  costing_hash: string | null;
+  costing_applied_at: TimestampNullable;
+  costing_echo: Generated<boolean>;
 }
 
 export interface QuotationOptionsTable {
@@ -503,6 +509,8 @@ export interface QuotationOptionsTable {
   vat_amount: NumericDefault;
   grand_total: NumericDefault;
   margin_pct: NumericNullable;
+  /** The costing tab of the workbook this option was read from. */
+  source_tab: string | null;
 }
 
 export interface QuotationSectionsTable {
@@ -538,6 +546,8 @@ export interface QuotationLinesTable {
   unit_price: NumericDefault;
   line_cost: NumericDefault;
   line_total: NumericDefault;
+  /** The line's place in its costing tab of the workbook. */
+  source_ref: number | null;
 }
 
 export interface SalesOrdersTable {
@@ -2773,7 +2783,8 @@ export interface MigrationPromotionsTable {
     | 'project'
     | 'customer_invoice'
     | 'payment'
-    | 'journal';
+    | 'journal'
+    | 'purchase_order';
   target_id: string;
   created_by: string | null;
   created_at: Timestamp;

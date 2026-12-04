@@ -21,6 +21,7 @@ import { zbody } from '../../common/zod-validation.pipe';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { QuotationsService } from './quotations.service';
 import { SalesOrdersService } from './sales-orders.service';
+import { LiveDealsService } from './live-deals.service';
 
 const num = (int: number, scale: number) =>
   z
@@ -182,6 +183,7 @@ export class SalesController {
     private readonly quotations: QuotationsService,
     private readonly orders: SalesOrdersService,
     private readonly settings: SalesSettingsService,
+    private readonly liveDealsService: LiveDealsService,
   ) {}
 
   // Settings --------------------------------------------------------------
@@ -270,6 +272,33 @@ export class SalesController {
   @RequirePermissions('sales.quotations.manage', 'documents.upload')
   send(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.send(ctx, id);
+  }
+
+  /** What the ERP last read from the quote's costing workbook (to write an ERP edit back). */
+  @Get('quotations/:id/workbook')
+  @RequirePermissions('sales.quotations.costing')
+  workbook(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.workbookBase(ctx, id);
+  }
+
+  /** The ERP's edit was written into the workbook: its next save is that same edit. */
+  @Post('quotations/:id/workbook-written')
+  @RequirePermissions('sales.quotations.manage')
+  workbookWritten(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.workbookWritten(ctx, id);
+  }
+
+  /**
+   * Live deals: carried-over deals become live (history closed as won or lost),
+   * quotes get their workbook lines, supplier POs become purchase orders.
+   */
+  @Post('migration/live-deals')
+  @RequirePermissions('migration.load')
+  liveDeals(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(z.object({ dryRun: z.boolean() }))) b: { dryRun: boolean },
+  ) {
+    return this.liveDealsService.run(ctx, b);
   }
 
   @Post('quotations/:id/revise')

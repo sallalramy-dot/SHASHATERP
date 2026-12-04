@@ -100,7 +100,7 @@ export const poKey = (n: string) =>
     .replace(/^\s*L?PO\s*(NUMBER)?\s*[:#]\s*/, '')
     .replace(/[^A-Z0-9]/g, '');
 const PO_KEY_SQL = (x: ReturnType<typeof sql>) =>
-  sql`regexp_replace(regexp_replace(upper(${x}), '^\s*L?PO\s*(NUMBER)?\s*[:#]\s*', ''), '[^A-Z0-9]', '', 'g')`;
+  sql`regexp_replace(regexp_replace(upper(${x}), '^\\s*L?PO\\s*(NUMBER)?\\s*[:#]\\s*', ''), '[^A-Z0-9]', '', 'g')`;
 
 export async function orderToCash(
   db: Kysely<DB>,

@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
 import { ProposalButton, RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
+import { useQuoteWorkbook, WorkbookLinks, writeQuoteToWorkbook } from './QuoteWorkbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -64,6 +65,8 @@ interface Line {
   unit_cost_ex_works?: string;
   unit_cost_delivered?: string;
   line_cost?: string;
+  /** The line's place in its costing tab of the workbook. */
+  source_ref?: number | null;
 }
 interface Section {
   id: string;
@@ -89,6 +92,8 @@ interface Option {
   cost_delivered?: string;
   price_ex_works?: string;
   margin_pct?: string | null;
+  /** The workbook tab the option was read from. */
+  source_tab?: string | null;
   sections: Section[];
 }
 interface Quotation {
@@ -119,6 +124,8 @@ interface Quotation {
   sent_at: string | null;
   sent_document_id: string | null;
   declined_reason: string | null;
+  /** The costing workbook behind the quote (OneDrive path), if any. */
+  workbook_path?: string | null;
   customer: { id: string; code: string; name: string };
   contact: { id: string; name: string } | null;
   salesperson: { id: string; display_name: string } | null;
@@ -506,6 +513,7 @@ export function QuotationPage({
   const [tab, setTab] = useState(0);
   const [converting, setConverting] = useState(false);
   const action = useAction();
+  const wb = useQuoteWorkbook(q?.workbook_path);
   // Spreadsheet keys on the line tables: Enter/arrows, Ctrl+D, and pasting
   // blocks from Excel (rows past the end become new lines).
   const linesRef = useRef<HTMLDivElement>(null);
@@ -735,6 +743,8 @@ export function QuotationPage({
         }),
       });
       setData(saved);
+      // The same edit into the costing workbook, so the quote stays one in both places.
+      if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);
       return saved;
     });
   const act = (path: string, body: object = {}) =>
@@ -787,6 +797,7 @@ export function QuotationPage({
           {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
         </h2>
         <Status value={q.status} />
+        <WorkbookLinks wb={wb} canCost={canCost} />
         <span className="grow" />
         {canEdit && (
           <button

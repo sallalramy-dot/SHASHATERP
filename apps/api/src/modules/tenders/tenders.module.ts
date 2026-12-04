@@ -6,6 +6,6 @@ import { GoLiveService } from './go-live.service';
 @Module({
   controllers: [TendersController],
   providers: [TendersService, GoLiveService],
-  exports: [TendersService],
+  exports: [TendersService, GoLiveService],
 })
 export class TendersModule {}
