@@ -77,7 +77,9 @@ export class LiveDealsService {
         const report = {
           dry_run: opts.dryRun,
           totals: {
-            history_deals: history.totals.inquiries,
+            // Deals brought live by this run; ones with no customer are listed, not counted.
+            history_deals: history.rows.filter((r) => r.quotations.length > 0).length,
+            history_without_customer: history.rows.filter((r) => !r.quotations.length).length,
             history_won: history.totals.won,
             history_lost: history.totals.lost,
             history_quotations: history.totals.quotations,
@@ -285,6 +287,7 @@ export class LiveDealsService {
            AND t.closed_at < t.created_at + interval '1 day')
       UPDATE tenders t SET closed_at = d.at
         FROM d WHERE d.id = t.id AND d.at < t.created_at - interval '1 day'
+         AND d.at IS DISTINCT FROM t.closed_at
       RETURNING t.id`.execute(trx);
     // The latest real date on the deal: bids, quotes, orders, invoices, activities.
     const dated = await sql<{ id: string }>`

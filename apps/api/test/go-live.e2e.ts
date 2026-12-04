@@ -534,7 +534,12 @@ describe('go-live of pre-ERP records (e2e)', () => {
     // Nothing left to do on a second run.
     const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
       .body;
-    expect(again.totals).toMatchObject({ history_deals: 0, quotes_filled: 0, purchase_orders: 0 });
+    expect(again.totals).toMatchObject({
+      history_deals: 0,
+      quotes_filled: 0,
+      purchase_orders: 0,
+      deals_close_dated: 0,
+    });
     // The held quote kept its one line and its quoted total.
     const kept = await t.db
       .selectFrom('quotations as q')
