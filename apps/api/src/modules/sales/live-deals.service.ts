@@ -272,7 +272,6 @@ export class LiveDealsService {
         'so.net_total',
         'so.status',
         'o.id as option_id',
-        'o.subtotal as option_subtotal',
         'o.net_total as option_net',
         'o.price_basis',
       ])
@@ -328,7 +327,9 @@ export class LiveDealsService {
         keep('the accepted option has no lines');
         continue;
       }
-      if (D(so.option_net).minus(so.net_total).abs().gt(1)) {
+      // Within 1% (a rounded PO, a small change): the items stand, the PO's value with them.
+      const apart = D(so.net_total).minus(so.option_net);
+      if (apart.abs().gt(1) && apart.abs().gt(D(so.option_net).times('0.01'))) {
         keep(
           `order value ${so.net_total} is not the accepted option's ${so.option_net} (the POs differ from the quote): keeps its PO lines`,
         );
@@ -352,10 +353,29 @@ export class LiveDealsService {
         continue;
       }
       await trx.deleteFrom('sales_order_lines').where('sales_order_id', '=', so.id).execute();
+      // Ordered above the quote: the difference is a line of its own.
+      const extra = apart.gt('0.005')
+        ? [
+            {
+              title: items[items.length - 1]!.title,
+              product_id: null,
+              model: null,
+              description: 'Adjustment to the ordered value (customer PO)',
+              quantity: '1',
+              uom: 'LOT',
+              unit_price: apart.toFixed(2),
+              line_total: apart.toFixed(2),
+              unit_cost_ex_works: '0',
+              unit_cost_delivered: '0',
+              line_cost: '0',
+            },
+          ]
+        : [];
+      const all = [...items, ...extra];
       await trx
         .insertInto('sales_order_lines')
         .values(
-          items.map((l, i) => ({
+          all.map((l, i) => ({
             sales_order_id: so.id,
             line_no: (i + 1) * 10,
             section_title: l.title,
@@ -374,12 +394,13 @@ export class LiveDealsService {
           })),
         )
         .execute();
-      // The order's value stands (its invoices are on it): any cent apart sits in its discount.
+      // The order's value stands (its invoices are on it): ordered below the quote sits in its discount.
+      const sum = all.reduce((a, l) => a.plus(l.line_total), D(0));
       await trx
         .updateTable('sales_orders')
         .set({
-          subtotal: Decimal.max(D(so.option_subtotal), D(so.net_total)).toFixed(2),
-          discount_amount: Decimal.max(D(so.option_subtotal).minus(so.net_total), 0).toFixed(2),
+          subtotal: sum.toFixed(2),
+          discount_amount: Decimal.max(sum.minus(so.net_total), 0).toFixed(2),
           updated_at: new Date(),
         })
         .where('id', '=', so.id)
@@ -387,7 +408,7 @@ export class LiveDealsService {
       rows.push({
         order: so.number,
         itemised: true,
-        why: `${items.length} lines from the accepted quote`,
+        why: `${items.length} lines from the accepted quote${extra.length ? `, plus ${apart.toFixed(2)} ordered above it` : ''}`,
       });
     }
     return rows;

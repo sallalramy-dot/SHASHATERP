@@ -837,7 +837,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
         ],
       },
     });
-    // Won and invoiced at 9,500: the workbook says 10,000 (a discount given on the PDF).
+    // Won: quoted at 9,500, the workbook says 10,000 (a discount given on the PDF).
     await ins({
       document_type: 'quotation',
       number: 'SHA-QT-24-502',
@@ -852,8 +852,9 @@ describe('go-live of pre-ERP records (e2e)', () => {
       project_ref: 'SHA-QT-24-502',
       customer_id: delta,
       document_date: '2024-08-01',
-      net_amount: '9500.00',
-      total_amount: '9975.00',
+      // Ordered and invoiced 20 above the quote.
+      net_amount: '9520.00',
+      total_amount: '9996.00',
     });
     await admin
       .post('/tenders')
@@ -914,8 +915,8 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .where('quotation_id', '=', won.id)
       .executeTakeFirstOrThrow();
     expect(so).toMatchObject({
-      net_total: '9500.00',
-      subtotal: '10000.00',
+      net_total: '9520.00',
+      subtotal: '10020.00',
       discount_amount: '500.00',
     });
     const soLines = await t.db
@@ -924,7 +925,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .where('sales_order_id', '=', so.id)
       .orderBy('line_no')
       .execute();
-    expect(soLines.map((l) => l.model)).toEqual(['LAWN-P1', 'Cable']);
+    expect(soLines.map((l) => l.model)).toEqual(['LAWN-P1', 'Cable', null]);
     expect(soLines[1]).toMatchObject({ quantity: '4.0000', invoiced_qty: '4.0000' });
     expect(soLines[0].product_id).not.toBeNull();
 
