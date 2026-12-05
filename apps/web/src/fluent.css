@@ -646,6 +646,9 @@ button.success {
 .tile-maintenance {
   background: #616161;
 }
+.tile-quality {
+  background: #0b6a0b;
+}
 .tile-governance {
   background: #13294b;
 }

@@ -555,6 +555,15 @@ describe('supply chain (e2e)', () => {
         accepted_qty: '8.0000',
         rejected_qty: '2.0000',
       });
+      // ISO 9001 8.7: the rejection opened an NCR against the supplier and receipt.
+      const ncr = await t.db
+        .selectFrom('ncrs')
+        .select(['number', 'source', 'quantity', 'supplier_id', 'purchase_order_id', 'status'])
+        .where('goods_receipt_id', '=', grn.body.id)
+        .executeTakeFirstOrThrow();
+      expect(ncr).toMatchObject({ source: 'incoming', quantity: '2.0000', status: 'open' });
+      expect(ncr.supplier_id).toBeTruthy();
+      expect(ncr.purchase_order_id).toBeTruthy();
       await stores
         .post(`/goods-receipts/${grn.body.id}/lines/${lineId}/inspect`)
         .send({ acceptedQty: '1', rejectedQty: '0' })

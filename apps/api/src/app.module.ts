@@ -35,6 +35,7 @@ import { TimelineModule } from './modules/timeline/timeline.module';
 import { PresalesModule } from './modules/presales/presales.module';
 import { FxModule } from './modules/fx/fx.module';
 import { OutboundModule } from './modules/outbound/outbound.module';
+import { QualityModule } from './modules/quality/quality.module';
 
 /**
  * Modular monolith: each business area is a Nest module with its own
@@ -67,6 +68,7 @@ import { OutboundModule } from './modules/outbound/outbound.module';
     HrModule,
     MaintenanceModule,
     ServiceModule,
+    QualityModule,
     GovernanceModule,
     HomeModule,
     PlatformModule,

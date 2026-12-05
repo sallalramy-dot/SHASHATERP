@@ -20,6 +20,7 @@ import { DocumentsService } from '../documents/documents.service';
 import { WarehousesService } from '../inventory/warehouses.service';
 import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+import { QualityRegisterService, qualityFlag } from '../quality/quality-register.service';
 import { poRef, renderPoPdf } from './po-pdf';
 import { RequisitionsService } from './requisitions.service';
 import { fxToBase, SuppliersService } from './suppliers.service';
@@ -87,6 +88,7 @@ export class PurchaseOrdersService implements OnModuleInit {
     private readonly requisitions: RequisitionsService,
     private readonly warehouses: WarehousesService,
     private readonly documents: DocumentsService,
+    private readonly quality: QualityRegisterService,
   ) {}
 
   onModuleInit() {
@@ -169,6 +171,8 @@ export class PurchaseOrdersService implements OnModuleInit {
         's.name as supplier_name',
         's.code as supplier_code',
         's.status as supplier_status',
+        's.quality_status as supplier_quality_status',
+        's.quality_next_review as supplier_quality_next_review',
         'w.code as warehouse_code',
         'w.name as warehouse_name',
         'pr.number as requisition_number',
@@ -198,6 +202,8 @@ export class PurchaseOrdersService implements OnModuleInit {
       ...po,
       lines,
       receipts,
+      // ISO 9001 8.4: Quality's view of the supplier, shown on the PO.
+      supplier_quality: qualityFlag(po.supplier_quality_status, po.supplier_quality_next_review),
       approval: await this.approvals.summary(companyId, po.approval_request_id),
     };
   }
@@ -223,6 +229,7 @@ export class PurchaseOrdersService implements OnModuleInit {
     if (!supplier) throw new UnprocessableEntityException('Unknown supplier');
     if (supplier.status === 'blocked')
       throw new UnprocessableEntityException(`${supplier.name} is blocked`);
+    await this.quality.supplierCheck(trx, companyId, supplier.id);
     const warehouse = input.warehouseId
       ? await this.warehouses.warehouse(trx, companyId, input.warehouseId)
       : await this.warehouses.defaultWarehouse(trx, companyId);
@@ -365,6 +372,7 @@ export class PurchaseOrdersService implements OnModuleInit {
           .executeTakeFirst();
         if (!s) throw new UnprocessableEntityException('Unknown supplier');
         if (s.status === 'blocked') throw new UnprocessableEntityException(`${s.name} is blocked`);
+        await this.quality.supplierCheck(trx, companyId, s.id);
         const received = await trx
           .selectFrom('purchase_order_lines')
           .select('id')
@@ -432,6 +440,7 @@ export class PurchaseOrdersService implements OnModuleInit {
       if (!['draft', 'rejected'].includes(po.status))
         throw new ConflictException(`This PO is ${po.status.replace('_', ' ')}`);
       const supplier = await this.suppliers.requireApproved(trx, companyId, po.supplier_id);
+      await this.quality.supplierCheck(trx, companyId, po.supplier_id);
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
       const round = po.approval_round + 1;
@@ -485,6 +494,7 @@ export class PurchaseOrdersService implements OnModuleInit {
     if (po.status !== 'approved') throw new ConflictException('Only an approved PO can be issued');
     await this.assertApproved(this.db, po);
     await this.suppliers.requireApproved(this.db, companyId, po.supplier_id);
+    await this.quality.supplierCheck(this.db, companyId, po.supplier_id);
     const { buffer, fileName } = await this.pdf(ctx, id);
     const doc = await this.documents.upload(
       ctx,
