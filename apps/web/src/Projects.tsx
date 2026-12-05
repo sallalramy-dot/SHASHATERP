@@ -66,7 +66,26 @@ interface Milestone {
   proof_file_name: string | null;
   proof_goods_issue_id: string | null;
   proof_delivery_note: string | null;
+  proof_kind: ProofKind | null;
 }
+type ProofKind =
+  | 'contract'
+  | 'drawing'
+  | 'delivery'
+  | 'tc_certificate'
+  | 'handover_certificate'
+  | 'dlp_certificate'
+  | 'any';
+/** What proves a milestone, and the file types that count (G6). */
+const PROOF: Record<ProofKind, { label: string; categories: string[] | null }> = {
+  contract: { label: 'Customer PO or contract', categories: ['contract'] },
+  drawing: { label: 'Approved drawings / submittals', categories: ['drawing'] },
+  delivery: { label: 'Signed delivery note', categories: [] },
+  tc_certificate: { label: 'T&C / SAT certificate', categories: ['tc_certificate'] },
+  handover_certificate: { label: 'Handover certificate', categories: ['handover_certificate'] },
+  dlp_certificate: { label: 'Final acceptance (end of DLP)', categories: ['dlp_certificate'] },
+  any: { label: 'Any project document', categories: null },
+};
 interface LinkedDocs {
   quotations: { id: string; number: string; revision: number; status: string; party: string }[];
   purchase_orders: {
@@ -1243,9 +1262,23 @@ function MarkDone({
   );
   const action = useAction();
   if (!open) return <button onClick={() => setOpen(true)}>Mark done…</button>;
-  const signed = project.documents.deliveries.filter((d) => d.pod_document_id);
+  const kind = PROOF[milestone.proof_kind ?? 'any'];
+  const signed =
+    milestone.proof_kind === 'delivery' || milestone.proof_kind === 'any' || !milestone.proof_kind
+      ? project.documents.deliveries.filter((d) => d.pod_document_id)
+      : [];
+  // A file proves one milestone only, and only a file of the right type.
+  const usedIds = new Set(
+    project.milestones.filter((x) => x.id !== milestone.id).map((x) => x.proof_document_id),
+  );
+  const files = (docs.data ?? []).filter(
+    (d) =>
+      !usedIds.has(d.id) &&
+      (kind.categories === null || kind.categories.includes(d.category ?? '')),
+  );
   return (
     <div>
+      <div className="muted small">Proof needed: {kind.label}</div>
       <select value={proof} onChange={(e) => setProof(e.target.value)} aria-label="Proof">
         <option value="">Proof…</option>
         {signed.map((d) => (
@@ -1253,7 +1286,7 @@ function MarkDone({
             Signed delivery note {d.number}
           </option>
         ))}
-        {docs.data?.map((d) => (
+        {files.map((d) => (
           <option key={d.id} value={`doc:${d.id}`}>
             {d.file_name}
             {d.category ? ` (${d.category})` : ''}
@@ -1278,8 +1311,11 @@ function MarkDone({
         Done
       </button>{' '}
       <button onClick={() => setOpen(false)}>Cancel</button>
-      {docs.data && !docs.data.length && !signed.length && (
-        <div className="muted small">Upload the certificate or PO under Files first.</div>
+      {docs.data && !files.length && !signed.length && (
+        <div className="muted small">
+          Nothing to pick yet: upload the {kind.label.toLowerCase()} under Files and choose that
+          type.
+        </div>
       )}
       <ErrorText error={action.error} />
     </div>

@@ -987,8 +987,9 @@ export async function seed(db: Database, opts: SeedOptions) {
       .onConflict((oc) => oc.doNothing())
       .execute();
 
-    // Illustrative DoA for quotations (AED): line manager always,
-    // Operations Director from 100,000, CEO from 500,000.
+    // Starter DoA for quotations (AED, agreed placeholders 2026-12-03): line
+    // manager always; Operations Director from 250,000 or a margin under
+    // 50 %; CEO from 1,000,000 or a margin under 40 %.
     const hasPolicy = await trx
       .selectFrom('approval_policies')
       .select('id')
@@ -1022,7 +1023,8 @@ export async function seed(db: Database, opts: SeedOptions) {
             name: 'Operations Director',
             approver_kind: 'role',
             approver_role_id: roleIds.ops_director,
-            min_amount: '100000.00',
+            min_amount: '250000.00',
+            below_margin_pct: '50',
           },
           {
             policy_id: policy.id,
@@ -1030,7 +1032,8 @@ export async function seed(db: Database, opts: SeedOptions) {
             name: 'CEO',
             approver_kind: 'role',
             approver_role_id: roleIds.ceo,
-            min_amount: '500000.00',
+            min_amount: '1000000.00',
+            below_margin_pct: '40',
           },
         ])
         .execute();

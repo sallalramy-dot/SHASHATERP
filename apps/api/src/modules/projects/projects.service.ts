@@ -9,7 +9,14 @@ import {
 import Decimal from 'decimal.js';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
-import type { DB, ProjectStage, ProjectStatus, WbsCategory } from '../../database/schema';
+import type {
+  DB,
+  ProofKind,
+  ProjectStage,
+  ProjectStatus,
+  WbsCategory,
+} from '../../database/schema';
+import { toBase } from '../finance/settlement';
 import type { RequestContext } from '../../common/auth-context';
 import { emitEvent } from '../../common/domain-events';
 import { isUuid, likePattern } from '../../common/columns';
@@ -56,6 +63,46 @@ export interface MilestoneInput {
   notes?: string | null;
   /** The project stage that earns the milestone (1–9). */
   stage?: number | null;
+  /** What proves it; defaults from the stage. */
+  proofKind?: ProofKind | null;
+}
+
+/** Document categories that prove each kind of milestone (G6, 2026-12-05). */
+export const PROOF_CATEGORIES: Record<Exclude<ProofKind, 'any' | 'delivery'>, string[]> = {
+  contract: ['contract'],
+  drawing: ['drawing'],
+  tc_certificate: ['tc_certificate'],
+  handover_certificate: ['handover_certificate'],
+  dlp_certificate: ['dlp_certificate'],
+};
+export const PROOF_LABELS: Record<ProofKind, string> = {
+  contract: 'the customer PO or contract',
+  drawing: 'the approved drawings / submittals',
+  delivery: 'a delivery note signed by the customer',
+  tc_certificate: 'the testing and commissioning (SAT) certificate',
+  handover_certificate: 'the handover / acceptance certificate',
+  dlp_certificate: 'the final acceptance (end of DLP) certificate',
+  any: 'a document filed on the project',
+};
+
+/** The proof a milestone at this stage needs by default. */
+export function proofKindForStage(stage: number | null): ProofKind {
+  switch (stage) {
+    case 1:
+      return 'contract';
+    case 2:
+      return 'drawing';
+    case 5:
+      return 'delivery';
+    case 6:
+      return 'tc_certificate';
+    case 7:
+      return 'handover_certificate';
+    case 8:
+      return 'dlp_certificate';
+    default:
+      return 'any';
+  }
 }
 
 /** The 9 project stages (docs/standards.md). */
@@ -645,14 +692,29 @@ export class ProjectsService implements OnModuleInit {
         throw new ConflictException(
           `"${m.name}" is earned at stage ${m.stage} (${PROJECT_STAGES[m.stage as ProjectStage]}); the project is at stage ${p.stage}`,
         );
+      const kind: ProofKind = m.proof_kind ?? proofKindForStage(m.stage);
       if (!input.proofDocumentId && !input.proofGoodsIssueId)
-        throw new UnprocessableEntityException(
-          'Attach the proof: a document on the project or a signed delivery note',
-        );
+        throw new UnprocessableEntityException(`Attach the proof: ${PROOF_LABELS[kind]}`);
+      if (kind === 'delivery' && !input.proofGoodsIssueId)
+        throw new UnprocessableEntityException(`"${m.name}" is proven by ${PROOF_LABELS.delivery}`);
       if (input.proofDocumentId) {
+        if (kind === 'delivery')
+          throw new UnprocessableEntityException(
+            `"${m.name}" is proven by ${PROOF_LABELS.delivery}, not a file`,
+          );
+        const used = await trx
+          .selectFrom('project_milestones')
+          .select('name')
+          .where('proof_document_id', '=', input.proofDocumentId)
+          .where('id', '!=', m.id)
+          .executeTakeFirst();
+        if (used)
+          throw new UnprocessableEntityException(
+            `That document already proves "${used.name}"; each milestone needs its own proof`,
+          );
         const doc = await trx
           .selectFrom('documents')
-          .select('id')
+          .select(['id', 'category'])
           .where('id', '=', input.proofDocumentId)
           .where('company_id', '=', companyId)
           .where('archived_at', 'is', null)
@@ -673,6 +735,10 @@ export class ProjectsService implements OnModuleInit {
         if (!doc)
           throw new UnprocessableEntityException(
             'The proof must be a document filed on this project or its sales order',
+          );
+        if (kind !== 'any' && !PROOF_CATEGORIES[kind].includes(doc.category ?? ''))
+          throw new UnprocessableEntityException(
+            `"${m.name}" is proven by ${PROOF_LABELS[kind]}: file it under that type first`,
           );
       }
       if (input.proofGoodsIssueId) {
@@ -714,6 +780,9 @@ export class ProjectsService implements OnModuleInit {
           proof_goods_issue_id: input.proofGoodsIssueId ?? null,
         },
       });
+      // Delivery proven: what was billed in advance becomes revenue.
+      if (input.proofGoodsIssueId || (m.stage ?? 0) >= 5)
+        await this.releaseAdvanceRevenue(trx, ctx, id);
       await emitEvent(trx, {
         companyId,
         type: 'project.milestone_achieved',
@@ -770,6 +839,8 @@ export class ProjectsService implements OnModuleInit {
             `Waiting for payment: ${unpaid.map((i) => i.number).join(', ')}`,
           );
       }
+      // Handed over: anything still billed in advance becomes revenue.
+      if (to >= 7) await this.releaseAdvanceRevenue(trx, ctx, id);
       await trx
         .updateTable('projects')
         .set({
@@ -815,6 +886,111 @@ export class ProjectsService implements OnModuleInit {
       .where('status', '!=', 'cancelled')
       .executeTakeFirst();
     return p?.id ?? null;
+  }
+
+  /**
+   * Whether an invoice bills a milestone earned before delivery while the
+   * project's revenue is not yet released: its net is billing in advance.
+   */
+  async isAdvanceBilling(trx: Kysely<DB>, inv: { milestone_id: string | null }) {
+    if (!inv.milestone_id) return false;
+    const m = await trx
+      .selectFrom('project_milestones as m')
+      .innerJoin('projects as p', 'p.id', 'm.project_id')
+      .select(['m.stage', 'p.revenue_released_at'])
+      .where('m.id', '=', inv.milestone_id)
+      .executeTakeFirst();
+    return !!m && m.stage !== null && m.stage < 5 && !m.revenue_released_at;
+  }
+
+  /** The contract value billing may reach (approved variations included). */
+  async contractValue(trx: Kysely<DB>, projectId: string) {
+    const p = await trx
+      .selectFrom('projects')
+      .select(['contract_value', 'sales_order_id'])
+      .where('id', '=', projectId)
+      .executeTakeFirstOrThrow();
+    const vo = await this.approvedVariations(trx, projectId);
+    return {
+      value: new Decimal(p.contract_value ?? 0).plus(vo),
+      salesOrderId: p.sales_order_id,
+    };
+  }
+
+  /** Net value of approved variation orders (none until variations exist). */
+  protected async approvedVariations(_trx: Kysely<DB>, _projectId: string) {
+    return new Decimal(0);
+  }
+
+  /**
+   * Move what the project billed in advance to revenue, once delivery is
+   * proven: Dr billing in advance / Cr each line's revenue account. Runs once
+   * per invoice; later advance invoices of the project go straight to revenue.
+   */
+  async releaseAdvanceRevenue(trx: Kysely<DB>, ctx: RequestContext, projectId: string) {
+    const companyId = ctx.companyId!;
+    const invoices = await trx
+      .selectFrom('customer_invoices')
+      .select(['id', 'number', 'kind', 'currency', 'fx_rate', 'project_id'])
+      .where('project_id', '=', projectId)
+      .where('revenue_deferred', '=', true)
+      .where('revenue_released_at', 'is', null)
+      .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+      .execute();
+    const date = await this.posting.today(trx, companyId);
+    for (const inv of invoices) {
+      const credit = inv.kind === 'credit_note';
+      const lines = await trx
+        .selectFrom('customer_invoice_lines')
+        .select(['account_id', 'line_total', 'description', 'project_id', 'wbs_id'])
+        .where('invoice_id', '=', inv.id)
+        .execute();
+      const fx = new Decimal(inv.fx_rate);
+      const gl = [];
+      for (const l of lines) {
+        const net = toBase(l.line_total, fx);
+        if (net.isZero()) continue;
+        const common = {
+          description: `Revenue on delivery: ${l.description}`.slice(0, 300),
+          projectId: l.project_id ?? inv.project_id,
+          wbsId: l.wbs_id,
+          currency: inv.currency,
+          amountCurrency: l.line_total,
+          fxRate: fx,
+        };
+        gl.push({
+          account: { key: 'billing_in_advance' as const },
+          ...(credit ? { credit: net } : { debit: net }),
+          ...common,
+        });
+        gl.push({
+          account: l.account_id,
+          ...(credit ? { debit: net } : { credit: net }),
+          ...common,
+        });
+      }
+      const journal = gl.length
+        ? await this.posting.post(trx, ctx, {
+            date,
+            sourceType: 'revenue_release',
+            sourceId: inv.id,
+            sourceNumber: inv.number,
+            description: `Revenue released on delivery: ${inv.number}`,
+            lines: gl,
+          })
+        : null;
+      await trx
+        .updateTable('customer_invoices')
+        .set({ revenue_released_at: new Date(), revenue_release_journal_id: journal?.id ?? null })
+        .where('id', '=', inv.id)
+        .execute();
+    }
+    await trx
+      .updateTable('projects')
+      .set({ revenue_released_at: new Date() })
+      .where('id', '=', projectId)
+      .where('revenue_released_at', 'is', null)
+      .execute();
   }
 
   /** Whether the project bills by milestones (it has any). */
@@ -1361,6 +1537,7 @@ export class ProjectsService implements OnModuleInit {
         amount: m.amount ?? null,
         notes: m.notes ?? null,
         stage: m.stage ?? null,
+        proof_kind: m.proofKind ?? proofKindForStage(m.stage ?? null),
         sort_order: (i + 1) * 10,
       };
       const prior = m.id ? existing.find((e) => e.id === m.id) : undefined;

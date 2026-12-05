@@ -77,6 +77,18 @@ const milestonesBody = z.object({
         amount: num(14, 2).nullable().optional(),
         notes: text(2000),
         stage: z.number().int().min(1).max(9).nullable().optional(),
+        proofKind: z
+          .enum([
+            'contract',
+            'drawing',
+            'delivery',
+            'tc_certificate',
+            'handover_certificate',
+            'dlp_certificate',
+            'any',
+          ])
+          .nullable()
+          .optional(),
       }),
     )
     .max(100),

@@ -9,6 +9,8 @@ export interface PolicyStepInput {
   approverRoleId?: string | null;
   approverUserId?: string | null;
   minAmount?: string | null;
+  /** Also applies when the document's margin (%) is below this (quotations). */
+  belowMarginPct?: string | null;
   /** Hours before a reminder; at twice this the step escalates. */
   dueHours?: number | null;
 }
@@ -58,6 +60,7 @@ export class PoliciesService {
         's.approver_user_id',
         'u.display_name as approver_user_name',
         's.min_amount',
+        's.below_margin_pct',
         's.due_hours',
       ])
       .where(
@@ -135,6 +138,7 @@ export class PoliciesService {
             approver_role_id: s.approverKind === 'role' ? s.approverRoleId! : null,
             approver_user_id: s.approverKind === 'user' ? s.approverUserId! : null,
             min_amount: s.minAmount ?? null,
+            below_margin_pct: s.belowMarginPct ?? null,
             due_hours: s.dueHours ?? null,
           })),
         )
@@ -203,6 +207,15 @@ export class PoliciesService {
       if (v < last)
         throw new BadRequestException('Step thresholds must not decrease along the chain');
       last = v;
+    }
+    // Margin floors must not rise along the chain: a higher level applies to
+    // thinner margins than a lower one.
+    let floor = 101;
+    for (const s of steps) {
+      if (s.belowMarginPct == null) continue;
+      const v = Number(s.belowMarginPct);
+      if (v > floor) throw new BadRequestException('Margin floors must not rise along the chain');
+      floor = v;
     }
   }
 }

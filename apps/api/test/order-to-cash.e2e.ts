@@ -27,6 +27,7 @@ describe('order to cash (e2e)', () => {
   const FIN = 'finance@test.local';
   const ACC = 'accountant@test.local';
   const PM = 'pm@test.local';
+  const TRS = 'treasury@test.local';
   const APPROVERS = [MGR, OPS, CEO, PROC, FIN, WHM];
 
   let today: string;
@@ -89,6 +90,7 @@ describe('order to cash (e2e)', () => {
     const finId = await createUser(t, FIN, ['finance_manager'], { managerId: ceoId });
     await createUser(t, ACC, ['accountant'], { managerId: finId });
     await createUser(t, PM, ['project_manager'], { managerId: opsId });
+    await createUser(t, TRS, ['treasury'], { managerId: finId });
 
     // Capture outgoing email instead of sending it.
     sent = [];
@@ -539,7 +541,9 @@ describe('order to cash (e2e)', () => {
       .send({ code: 'BANK-AED', name: 'Current account', bankName: 'Test Bank', currency: 'AED' })
       .expect(201);
     const acc = await as(t, ACC);
-    const pay = await acc
+    // Receipts are recorded by treasury, not the accountant who invoiced.
+    const trs = await as(t, TRS);
+    const pay = await trs
       .post('/finance/payments')
       .send({
         direction: 'in',
@@ -550,7 +554,7 @@ describe('order to cash (e2e)', () => {
         allocations: [{ invoiceId, amount: '4200.00' }],
       })
       .expect(201);
-    await acc.post(`/finance/payments/${pay.body.id}/post`).expect(201);
+    await trs.post(`/finance/payments/${pay.body.id}/post`).expect(201);
     expect((await acc.get(`/finance/invoices/${invoiceId}`)).body.status).toBe('paid');
 
     const sales = await as(t, SALES);

@@ -470,7 +470,7 @@ describe('projects and finance (e2e)', () => {
         .post('/documents')
         .field('entityType', 'project')
         .field('entityId', projectId)
-        .field('category', 'customer_po')
+        .field('category', 'contract')
         .attach('file', Buffer.from('customer PO'), { filename: 'PO.pdf' })
         .expect(201);
       // Delivery is earned at stage 5; the project is at stage 1.

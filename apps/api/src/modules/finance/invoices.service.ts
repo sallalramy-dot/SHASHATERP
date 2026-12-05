@@ -655,6 +655,20 @@ export class InvoicesService implements OnModuleInit {
       }
       if (new Decimal(inv.total).lte(0))
         throw new UnprocessableEntityException(`The ${this.label(inv)} total must be above zero`);
+      if (!credit) await this.checkContractCap(trx, inv);
+      // Milestones earned before delivery are billing in advance, not sales
+      // (docs/assumptions.md): their net waits on the liability account until
+      // the project's delivery is proven.
+      let deferRevenue = false;
+      if (!credit) deferRevenue = await this.projects.isAdvanceBilling(trx, inv);
+      else if (inv.original_invoice_id) {
+        const orig = await trx
+          .selectFrom('customer_invoices')
+          .select(['revenue_deferred', 'revenue_released_at'])
+          .where('id', '=', inv.original_invoice_id)
+          .executeTakeFirst();
+        deferRevenue = !!orig?.revenue_deferred && !orig.revenue_released_at;
+      }
       if (credit) {
         const check = await this.approvals.check(
           companyId,
@@ -699,7 +713,7 @@ export class InvoicesService implements OnModuleInit {
         const vat = toBase(l.vat_amount, fx);
         base = base.plus(net).plus(vat);
         glLines.push({
-          account: l.account_id,
+          account: deferRevenue ? { key: 'billing_in_advance' } : l.account_id,
           ...side(net, 'credit'),
           description: l.description,
           projectId: l.project_id ?? inv.project_id,
@@ -750,6 +764,7 @@ export class InvoicesService implements OnModuleInit {
           customer_trn: customer.vat_trn,
           total_base: base.toFixed(2),
           journal_id: journal?.id ?? null,
+          revenue_deferred: deferRevenue,
           posted_at: new Date(),
           posted_by: ctx.user!.id,
           updated_at: new Date(),
@@ -807,6 +822,68 @@ export class InvoicesService implements OnModuleInit {
     });
     await this.storePdf(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /**
+   * An order is never billed beyond its contract (G1, 2026-12-05): posted
+   * invoices less credit notes, plus this one, must stay within the contract
+   * value (the project's, including approved variations, else the sales
+   * order's net). Going over needs a variation order, not an override.
+   */
+  private async checkContractCap(
+    trx: Kysely<DB>,
+    inv: {
+      id: string;
+      project_id: string | null;
+      sales_order_id: string | null;
+      subtotal: string;
+      currency: string;
+    },
+  ) {
+    const projectId = await this.projects.projectOfInvoice(trx, inv);
+    let contract: Decimal | null = null;
+    let orderId = inv.sales_order_id;
+    if (projectId) {
+      const c = await this.projects.contractValue(trx, projectId);
+      contract = c.value;
+      orderId = orderId ?? c.salesOrderId;
+    } else if (orderId) {
+      const so = await trx
+        .selectFrom('sales_orders')
+        .select(['net_total', 'currency'])
+        .where('id', '=', orderId)
+        .executeTakeFirst();
+      if (so && so.currency === inv.currency) contract = new Decimal(so.net_total);
+    }
+    if (contract === null || contract.lte(0)) return;
+    const rows = await trx
+      .selectFrom('customer_invoices')
+      .select(['kind', 'subtotal'])
+      .where('id', '!=', inv.id)
+      .where('currency', '=', inv.currency)
+      .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+      .where((eb) =>
+        eb.or([
+          ...(projectId ? [eb('project_id', '=', projectId)] : []),
+          ...(orderId ? [eb('sales_order_id', '=', orderId)] : []),
+        ]),
+      )
+      .execute();
+    const billed = rows.reduce(
+      (n, r) => (r.kind === 'credit_note' ? n.minus(r.subtotal) : n.plus(r.subtotal)),
+      new Decimal(0),
+    );
+    const after = billed.plus(inv.subtotal);
+    if (after.gt(contract.plus('0.01'))) {
+      const f = (d: Decimal) =>
+        d
+          .toNumber()
+          .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      throw new ConflictException(
+        `This invoice would bill ${inv.currency} ${f(after)} against a contract of ${inv.currency} ${f(contract)} ` +
+          `(already billed ${inv.currency} ${f(billed)}). Approve a variation order or issue a credit note first.`,
+      );
+    }
   }
 
   async cancel(ctx: RequestContext, id: string) {

@@ -642,6 +642,12 @@ export class QuotationsService implements OnModuleInit {
         .where('id', '=', q.customer_id)
         .executeTakeFirstOrThrow();
       const round = q.approval_round + 1;
+      // The thinnest option decides the margin approval levels.
+      const margins = tree
+        .map((o) => o.margin_pct)
+        .filter((m): m is string => m !== null && m !== undefined)
+        .map((m) => new Decimal(m));
+      const marginPct = margins.length ? Decimal.min(...margins).toFixed(4) : null;
       const request = await this.approvals.submit(
         ctx,
         {
@@ -652,6 +658,7 @@ export class QuotationsService implements OnModuleInit {
           title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}`,
           amount: q.approval_amount,
           currency: q.currency,
+          marginPct,
           materialFields: await this.materialFields(trx, q),
         },
         trx,

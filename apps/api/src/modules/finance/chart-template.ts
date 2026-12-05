@@ -37,6 +37,20 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
   },
   { code: '1200', name: 'Trade receivables', type: 'asset', subtype: 'receivable', parent: '1000' },
   {
+    code: '1210',
+    name: 'Retention receivable',
+    type: 'asset',
+    subtype: 'current_asset',
+    parent: '1000',
+  },
+  {
+    code: '1220',
+    name: 'Unbilled revenue (contract asset)',
+    type: 'asset',
+    subtype: 'current_asset',
+    parent: '1000',
+  },
+  {
     code: '1250',
     name: 'Advances to suppliers',
     type: 'asset',
@@ -155,6 +169,13 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
   {
     code: '2400',
     name: 'Customer advances',
+    type: 'liability',
+    subtype: 'current_liability',
+    parent: '2000',
+  },
+  {
+    code: '2410',
+    name: 'Billing in advance (contract liability)',
     type: 'liability',
     subtype: 'current_liability',
     parent: '2000',
@@ -391,6 +412,11 @@ export const MAPPING_KEYS = {
   vat_payable: { label: 'VAT payable to FTA (return settlement)', code: '2210' },
   vat_refundable: { label: 'VAT refundable (return settlement)', code: '1450' },
   revenue: { label: 'Default sales revenue', code: '4100' },
+  billing_in_advance: {
+    label: 'Billing in advance (milestones invoiced before delivery)',
+    code: '2410',
+  },
+  retention_receivable: { label: 'Retention receivable (held by the customer)', code: '1210' },
   cogs: { label: 'Cost of goods sold (issues without a project)', code: '5100' },
   project_materials: { label: 'Project materials (issues to a project)', code: '5200' },
   project_services: { label: 'Project subcontract and services', code: '5210' },

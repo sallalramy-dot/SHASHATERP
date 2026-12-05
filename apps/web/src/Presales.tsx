@@ -382,6 +382,9 @@ const CATEGORIES = [
   { value: 'datasheet', label: 'Datasheet' },
   { value: 'proposal', label: 'Proposal' },
   { value: 'contract', label: 'Contract / PO' },
+  { value: 'tc_certificate', label: 'T&C / SAT certificate' },
+  { value: 'handover_certificate', label: 'Handover certificate' },
+  { value: 'dlp_certificate', label: 'Final acceptance (end of DLP)' },
   { value: 'photo', label: 'Site photo' },
   { value: 'other', label: 'Other' },
 ];

@@ -166,6 +166,7 @@ export interface ApprovalPolicyStepsTable {
   approver_user_id: string | null;
   min_amount: NumericNullable;
   due_hours: number | null;
+  below_margin_pct: NumericNullable;
 }
 
 export interface ApprovalRequestsTable {
@@ -180,6 +181,7 @@ export interface ApprovalRequestsTable {
   material_snapshot: Json<Record<string, unknown>>;
   amount: NumericNullable;
   currency: string | null;
+  margin_pct: NumericNullable;
   title: string;
   status: Generated<'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled' | 'superseded'>;
   initiator_id: string;
@@ -1296,6 +1298,7 @@ export interface ProjectsTable {
   stage_changed_at: TimestampNullable;
   includes_installation: Generated<boolean>;
   dlp_ends_on: DateNullable;
+  revenue_released_at: TimestampNullable;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -1336,7 +1339,17 @@ export interface ProjectMilestonesTable {
   proof_document_id: string | null;
   proof_goods_issue_id: string | null;
   achieved_by: string | null;
+  proof_kind: ProofKind | null;
 }
+
+export type ProofKind =
+  | 'contract'
+  | 'drawing'
+  | 'delivery'
+  | 'tc_certificate'
+  | 'handover_certificate'
+  | 'dlp_certificate'
+  | 'any';
 
 export type JournalStatus =
   'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'cancelled';
@@ -1436,6 +1449,9 @@ export interface CustomerInvoicesTable {
   milestone_exception: string | null;
   milestone_exception_by: string | null;
   milestone_exception_at: TimestampNullable;
+  revenue_deferred: Generated<boolean>;
+  revenue_released_at: TimestampNullable;
+  revenue_release_journal_id: string | null;
   original_invoice_id: string | null;
   invoice_date: DateCol;
   due_date: DateNullable;
