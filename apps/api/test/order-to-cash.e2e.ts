@@ -565,10 +565,11 @@ describe('order to cash (e2e)', () => {
       ),
     ).toBe(true);
 
-    // Five documents went out by email, each kept with its record, and each
-    // fits on one page (no blank trailing page).
+    // Five documents went out by email, each kept with its record. The
+    // quotation is a cover, its price schedule and the terms page; the other
+    // documents each fit on one page (no blank trailing page).
     expect(sent).toHaveLength(5);
-    expect(sent.map((m) => pages(m.attachments![0].content))).toEqual([1, 1, 1, 1, 1]);
+    expect(sent.map((m) => pages(m.attachments![0].content))).toEqual([3, 1, 1, 1, 1]);
     const kept = await t.db
       .selectFrom('outbound_emails')
       .select(['document_type', 'status'])

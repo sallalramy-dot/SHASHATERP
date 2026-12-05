@@ -85,6 +85,10 @@ interface Option {
   price_basis: 'delivered' | 'ex_works';
   discount_pct: string;
   discount_label: string | null;
+  /** Marked "Recommended" on the printed summary page. */
+  recommended?: boolean;
+  /** Key figures printed on the summary page, one "Label: value" per line. */
+  highlights?: string | null;
   subtotal: string;
   discount_amount: string;
   net_total: string;
@@ -120,6 +124,8 @@ interface Quotation {
   delivery_terms: string | null;
   warranty_terms: string | null;
   notes: string | null;
+  /** Proposal summary printed on the summary page. */
+  summary?: string | null;
   internal_notes: string | null;
   contact_email: string | null;
   approval_amount: string | null;
@@ -398,6 +404,7 @@ type Header = {
   deliveryTerms: string;
   warrantyTerms: string;
   notes: string;
+  summary: string;
   internalNotes: string;
   contactEmail: string;
   fx: string;
@@ -416,6 +423,7 @@ function headerOf(q: Quotation): Header {
     deliveryTerms: q.delivery_terms ?? '',
     warrantyTerms: q.warranty_terms ?? '',
     notes: q.notes ?? '',
+    summary: q.summary ?? '',
     internalNotes: q.internal_notes ?? '',
     contactEmail: q.contact_email ?? '',
     fx: Object.entries(q.fx_rates ?? {})
@@ -450,6 +458,8 @@ function optionsBody(options: Option[], canCost: boolean) {
     priceBasis: o.price_basis,
     discountPct: o.discount_pct.trim() || '0',
     discountLabel: o.discount_label || null,
+    recommended: !!o.recommended,
+    highlights: o.highlights?.trim() || null,
     sections: o.sections.map((s) => ({
       title: s.title,
       description: s.description || null,
@@ -766,6 +776,7 @@ export function QuotationPage({
           deliveryTerms: nul(header.deliveryTerms),
           warrantyTerms: nul(header.warrantyTerms),
           notes: nul(header.notes),
+          summary: nul(header.summary),
           internalNotes: nul(header.internalNotes),
           contactEmail: nul(header.contactEmail),
           ...(canCost && { fxRates: parseFx(header.fx) }),
@@ -1021,6 +1032,13 @@ export function QuotationPage({
           <Field label="Warranty" wide>
             <input {...h('warrantyTerms')} />
           </Field>
+          <Field label="Proposal summary (first lines the customer reads)" wide>
+            <textarea
+              rows={3}
+              {...h('summary')}
+              placeholder="What we propose, why it fits the project, and the choice between the options."
+            />
+          </Field>
           <Field label="Notes printed on the quotation (scope, exclusions)" wide>
             <textarea rows={3} {...h('notes')} />
           </Field>
@@ -1108,6 +1126,35 @@ export function QuotationPage({
               onChange={(e) => setOption({ discount_label: e.target.value })}
             />
           </Field>
+          <Field label="Key figures on the summary page (one 'Label: value' per line)" wide>
+            <textarea
+              rows={3}
+              value={option.highlights ?? ''}
+              disabled={!canEdit}
+              placeholder={'Pixel pitch: 1.5 mm\nResolution: 3840 × 2160\nBrightness: 800 nits'}
+              onChange={(e) => setOption({ highlights: e.target.value })}
+            />
+          </Field>
+          {options.length > 1 && (
+            <Field label="Recommended option">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={!!option.recommended}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    setOptions(
+                      options.map((o, i) => ({
+                        ...o,
+                        recommended: i === tab ? e.target.checked : false,
+                      })),
+                    )
+                  }
+                />{' '}
+                Mark this option as recommended
+              </label>
+            </Field>
+          )}
         </div>
         {canEdit && options.length > 1 && (
           <button
