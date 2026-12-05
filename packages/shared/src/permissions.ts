@@ -77,6 +77,11 @@ export const PERMISSIONS = {
   'inventory.inspections.manage': 'Record incoming inspection results',
   'inventory.movements.manage': 'Transfer stock, reserve it and issue it to sales orders',
   'inventory.adjustments.manage': 'Run stock counts, prepare and post stock adjustments',
+
+  // Production (light production orders; MES-ready)
+  'production.orders.read': 'View production orders',
+  'production.orders.manage': 'Plan, release, issue materials to and complete production orders',
+  'production.fat.manage': 'Record factory acceptance tests (FAT) of production orders',
   // Projects
   'projects.read': 'View projects, WBS, milestones and progress',
   'projects.manage':

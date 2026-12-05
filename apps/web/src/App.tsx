@@ -119,6 +119,8 @@ const MovementsPage = lazyScreen(() => import('./Stores'), 'MovementsPage');
 const NewReceipt = lazyScreen(() => import('./Stores'), 'NewReceipt');
 const ReceiptList = lazyScreen(() => import('./Stores'), 'ReceiptList');
 const ReceiptPage = lazyScreen(() => import('./Stores'), 'ReceiptPage');
+const ProductionList = lazyScreen(() => import('./Production'), 'ProductionList');
+const ProductionPage = lazyScreen(() => import('./Production'), 'ProductionPage');
 const StockPage = lazyScreen(() => import('./Stores'), 'StockPage');
 const WarehousesPage = lazyScreen(() => import('./Stores'), 'WarehousesPage');
 
@@ -315,6 +317,11 @@ export function App() {
       icon: 'engineering',
       items: [
         { path: 'products', label: 'Products & BoMs', show: can('engineering.products.read') },
+        {
+          path: 'production-orders',
+          label: 'Production orders',
+          show: can('production.orders.read'),
+        },
       ],
     },
     {
@@ -679,6 +686,16 @@ export function App() {
         return <ReportsPage />;
       case 'finance-settings':
         return <FinanceSettings canManage={can('finance.settings.manage')} />;
+      case 'production-orders':
+        return id ? (
+          <ProductionPage
+            id={id}
+            canManage={can('production.orders.manage')}
+            canFat={can('production.fat.manage')}
+          />
+        ) : (
+          <ProductionList canManage={can('production.orders.manage')} />
+        );
       case 'stock':
         return <StockPage />;
       case 'goods-receipts':
@@ -1113,6 +1130,7 @@ const pageIcon: Record<string, IconName> = {
   suppliers: 'building',
   stock: 'stores',
   'goods-receipts': 'truck',
+  'production-orders': 'engineering',
   'stock-movements': 'swap',
   'stock-adjustments': 'admin',
   'stock-counts': 'list',

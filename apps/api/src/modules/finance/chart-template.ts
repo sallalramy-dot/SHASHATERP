@@ -67,6 +67,13 @@ export const CHART_TEMPLATE: TemplateAccount[] = [
 
   { code: '1300', name: 'Inventory', type: 'asset', subtype: 'inventory', parent: '1000' },
   {
+    code: '1320',
+    name: 'Work in progress (production)',
+    type: 'asset',
+    subtype: 'inventory',
+    parent: '1000',
+  },
+  {
     code: '1400',
     name: 'VAT recoverable (input VAT)',
     type: 'asset',
@@ -402,6 +409,7 @@ export const MAPPING_KEYS = {
   receivable: { label: 'Trade receivables', code: '1200' },
   payable: { label: 'Trade payables', code: '2100' },
   inventory: { label: 'Inventory', code: '1300' },
+  wip: { label: 'Work in progress (production orders)', code: '1320' },
   grni: { label: 'Goods received not invoiced', code: '2150' },
   landed_accrual: {
     label: 'Freight, duty and clearing accruals (landed costs at receipt)',

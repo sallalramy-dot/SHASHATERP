@@ -767,7 +767,14 @@ export interface SerialGenealogyTable {
 }
 
 export type MoveType =
-  'receipt' | 'inspection' | 'transfer' | 'issue' | 'adjustment' | 'supplier_return';
+  | 'receipt'
+  | 'inspection'
+  | 'transfer'
+  | 'issue'
+  | 'adjustment'
+  | 'supplier_return'
+  | 'production_issue'
+  | 'production_receipt';
 
 export interface StockMovesTable {
   id: Generated<string>;
@@ -1044,6 +1051,7 @@ export interface GoodsReceiptLinesTable {
   inspection_notes: string | null;
   inspected_by: string | null;
   inspected_at: TimestampNullable;
+  put_away_qty: NumericDefault;
 }
 
 export interface StockTransfersTable {
@@ -1210,6 +1218,69 @@ export interface ProductionOrdersTable {
   project_reference: string | null;
   mes_reference: string | null;
   created_at: Timestamp;
+  notes: string | null;
+  created_by: string | null;
+  released_at: TimestampNullable;
+  released_by: string | null;
+  quantity_done: NumericDefault;
+  material_cost: NumericDefault;
+  fat_result: 'passed' | 'failed' | null;
+  fat_at: TimestampNullable;
+  fat_by: string | null;
+  fat_document_id: string | null;
+  fat_notes: string | null;
+  completed_at: TimestampNullable;
+  unit_cost: NumericNullable;
+  updated_at: Generated<Date>;
+}
+
+export interface ProductionOrderComponentsTable {
+  id: Generated<string>;
+  production_order_id: string;
+  product_id: string;
+  quantity_required: Numeric;
+  quantity_issued: NumericDefault;
+}
+
+export interface InventorySettingsTable {
+  company_id: string;
+  inspect_categories: Generated<string[]>;
+  inspect_project_goods: Generated<boolean>;
+  updated_by: string | null;
+  updated_at: Generated<Date>;
+}
+
+export interface InstallationCheckItem {
+  item: string;
+  done: boolean;
+  by?: string | null;
+  at?: string | null;
+  note?: string | null;
+}
+
+export interface ProjectInstallationsTable {
+  project_id: string;
+  checklist: Json<InstallationCheckItem[]>;
+  started_at: Generated<Date>;
+  started_by: string | null;
+  signed_off_at: TimestampNullable;
+  signed_off_by: string | null;
+  customer_signatory: string | null;
+  sign_off_document_id: string | null;
+  updated_at: Generated<Date>;
+}
+
+export interface ProjectSnagsTable {
+  id: Generated<string>;
+  project_id: string;
+  description: string;
+  location: string | null;
+  status: Generated<'open' | 'closed'>;
+  raised_by: string | null;
+  raised_at: Generated<Date>;
+  closed_by: string | null;
+  closed_at: TimestampNullable;
+  closing_note: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1307,6 +1378,7 @@ export interface ProjectsTable {
   stage_changed_at: TimestampNullable;
   includes_installation: Generated<boolean>;
   dlp_ends_on: DateNullable;
+  closed_at: TimestampNullable;
   revenue_released_at: TimestampNullable;
   created_by: string | null;
   created_at: Timestamp;
@@ -2933,6 +3005,10 @@ export interface DB {
   'reporting.pipeline_by_stage': PipelineByStageView;
   'reporting.order_backlog': OrderBacklogView;
   production_orders: ProductionOrdersTable;
+  production_order_components: ProductionOrderComponentsTable;
+  inventory_settings: InventorySettingsTable;
+  project_installations: ProjectInstallationsTable;
+  project_snags: ProjectSnagsTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;
   finance_settings: FinanceSettingsTable;

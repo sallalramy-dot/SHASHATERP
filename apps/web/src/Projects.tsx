@@ -149,6 +149,33 @@ interface Project extends ProjectRow {
   dlp_ends_on: string | null;
   stages: Record<string, string>;
   documents: LinkedDocs;
+  closed_at?: string | null;
+  installation: Installation | null;
+  production: {
+    id: string;
+    number: string;
+    status: string;
+    quantity: string;
+    fat_result: string | null;
+    sku: string;
+  }[];
+}
+interface Installation {
+  checklist: { item: string; done: boolean; at?: string | null; note?: string | null }[];
+  started_at: string;
+  signed_off_at: string | null;
+  signed_off_by_name: string | null;
+  customer_signatory: string | null;
+  sign_off_file_name: string | null;
+  snags: {
+    id: string;
+    description: string;
+    location: string | null;
+    status: 'open' | 'closed';
+    raised_at: string;
+    raised_by_name: string | null;
+    closing_note: string | null;
+  }[];
 }
 interface Costs {
   contract_value: string;
@@ -550,6 +577,30 @@ export function ProjectPage({
         approval={p.approval}
         note="The budget becomes the project's cost baseline once approved."
       />
+      {p.production?.length > 0 && (
+        <Card title="Production">
+          <table className="lines">
+            <tbody>
+              {p.production.map((o) => (
+                <tr key={o.id}>
+                  <td>
+                    <Link to={`/production-orders/${o.id}`}>{o.number}</Link>
+                  </td>
+                  <td>{o.sku}</td>
+                  <td className="num">{plain(o.quantity)}</td>
+                  <td>{o.fat_result ? `FAT ${o.fat_result}` : '–'}</td>
+                  <td>
+                    <Status value={o.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {p.includes_installation && (
+        <InstallationCard project={p} canManage={canManage} onChange={setData} />
+      )}
       <RecordFiles entityType="project" entityId={p.id} />
       <RecordWorkbooks entityType="project" entityId={p.id} canCreate={canManage} />
       <div className="toolbar">
@@ -1472,5 +1523,153 @@ function TemplatePicker({
       </select>
       <span className="muted small">Replaces the milestones not yet done; save to keep.</span>
     </div>
+  );
+}
+
+/** Installation record (G8): checklist, snags and the customer's sign-off. */
+function InstallationCard({
+  project: p,
+  canManage,
+  onChange,
+}: {
+  project: Project;
+  canManage: boolean;
+  onChange: (p: Project) => void;
+}) {
+  const inst = p.installation;
+  const action = useAction();
+  const [snag, setSnag] = useState('');
+  const [signing, setSigning] = useState(false);
+  const [sign, setSign] = useState({ customerSignatory: '', documentId: '' });
+  const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
+    signing ? `/documents?entityType=project&entityId=${p.id}` : null,
+  );
+  const call = (path: string, body: object = {}) =>
+    action.run(async () => onChange(await post<Project>(`/projects/${p.id}/${path}`, body)));
+  if (!inst)
+    return (
+      <Card title="Installation record">
+        <p className="muted">
+          Checklist, snags and the customer's sign-off. Handover (stage 7) needs the signed-off
+          record.
+        </p>
+        <ErrorText error={action.error} />
+        {canManage && (
+          <button disabled={action.busy || p.stage < 4} onClick={() => call('installation')}>
+            Start the installation record
+          </button>
+        )}
+      </Card>
+    );
+  const locked = !!inst.signed_off_at || !canManage;
+  const open = inst.snags.filter((x) => x.status === 'open');
+  return (
+    <Card title="Installation record">
+      {inst.signed_off_at ? (
+        <p>
+          Signed off {date(inst.signed_off_at)} by {inst.customer_signatory} (recorded by{' '}
+          {inst.signed_off_by_name ?? '–'})
+          {inst.sign_off_file_name && ` · ${inst.sign_off_file_name}`}
+        </p>
+      ) : (
+        <p className="muted small">
+          {inst.checklist.filter((c) => c.done).length} of {inst.checklist.length} done ·{' '}
+          {open.length} open snag(s)
+        </p>
+      )}
+      <ul className="checklist">
+        {inst.checklist.map((c, index) => (
+          <li key={index}>
+            <label>
+              <input
+                type="checkbox"
+                checked={c.done}
+                disabled={locked || action.busy}
+                onChange={(e) => call('installation/check', { index, done: e.target.checked })}
+              />{' '}
+              {c.item}
+              {c.at && <span className="muted small"> · {date(c.at)}</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <h4>Snags</h4>
+      {inst.snags.length === 0 && <p className="muted small">None recorded.</p>}
+      <ul>
+        {inst.snags.map((x) => (
+          <li key={x.id}>
+            <Status value={x.status} /> {x.description}
+            {x.location && <span className="muted"> · {x.location}</span>}
+            {x.closing_note && <span className="muted"> · {x.closing_note}</span>}
+            {x.status === 'open' && !locked && (
+              <button
+                className="link"
+                disabled={action.busy}
+                onClick={() => {
+                  const note = window.prompt('How was it fixed?');
+                  if (note) void call(`snags/${x.id}/close`, { note });
+                }}
+              >
+                Close
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {!locked && (
+        <div className="buttons">
+          <input placeholder="New snag" value={snag} onChange={(e) => setSnag(e.target.value)} />
+          <button
+            disabled={action.busy || !snag.trim()}
+            onClick={async () => {
+              await call('snags', { description: snag.trim() });
+              setSnag('');
+            }}
+          >
+            Add snag
+          </button>
+          <span className="grow" />
+          <button className="primary" disabled={action.busy} onClick={() => setSigning(true)}>
+            Customer sign-off
+          </button>
+        </div>
+      )}
+      {signing && !locked && (
+        <div className="grid">
+          <Field label="Signed by (customer)">
+            <input
+              value={sign.customerSignatory}
+              onChange={(e) => setSign({ ...sign, customerSignatory: e.target.value })}
+            />
+          </Field>
+          <Field label="Signed T&C / SAT certificate (filed on the project)">
+            <select
+              value={sign.documentId}
+              onChange={(e) => setSign({ ...sign, documentId: e.target.value })}
+            >
+              <option value="">Choose…</option>
+              {(docs.data ?? [])
+                .filter((d) => d.category === 'tc_certificate')
+                .map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.file_name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !sign.documentId || sign.customerSignatory.trim().length < 2}
+              onClick={() => call('installation/sign-off', sign)}
+            >
+              Record sign-off
+            </button>
+            <button onClick={() => void docs.reload()}>Refresh files</button>
+          </div>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
   );
 }

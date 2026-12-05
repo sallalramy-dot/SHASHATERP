@@ -54,6 +54,8 @@ export const SYSTEM_ROLES: {
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'production.orders.read',
+
       'sales.credit.override',
       'hr.employees.read',
       'hr.salary.read',
@@ -94,6 +96,10 @@ export const SYSTEM_ROLES: {
     name: 'Operations Director',
     description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
+      'production.orders.read',
+      'production.orders.manage',
+      'production.fat.manage',
+
       'hr.employees.read',
       'maintenance.read',
       'service.read',
@@ -181,6 +187,8 @@ export const SYSTEM_ROLES: {
     name: 'Sales engineer',
     description: 'Customers, pipeline and quotations; sees selling prices, not costs or margins',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',
@@ -225,6 +233,9 @@ export const SYSTEM_ROLES: {
     name: 'Design engineer',
     description: 'Maintains products and bills of material',
     permissions: [
+      'production.orders.read',
+      'production.fat.manage',
+
       'org.companies.read',
       'approvals.requests.submit',
       'documents.read',
@@ -295,6 +306,9 @@ export const SYSTEM_ROLES: {
     description:
       'Warehouses, locations and reorder rules, all stock movements; approves stock adjustments',
     permissions: [
+      'production.orders.read',
+      'production.orders.manage',
+
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',
@@ -323,6 +337,8 @@ export const SYSTEM_ROLES: {
     description:
       'Receives and inspects goods, moves and issues stock, runs counts (no stock values)',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'approvals.requests.submit',
       'documents.read',
@@ -433,6 +449,8 @@ export const SYSTEM_ROLES: {
     name: 'Project manager',
     description: 'Runs projects: WBS, budgets, milestones and project costs; raises requisitions',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'iam.users.read',
       'documents.read',

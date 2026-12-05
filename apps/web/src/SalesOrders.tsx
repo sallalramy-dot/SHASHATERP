@@ -3,7 +3,7 @@ import { RecordTimeline } from './Timeline';
 import { RecordFiles } from './Presales';
 import { SalesOrderDeliveries } from './Deliveries';
 import { EmailButton } from './EmailDocument';
-import { api } from './api';
+import { api, can } from './api';
 import {
   Card,
   date,
@@ -311,6 +311,28 @@ export function SalesOrderPage({
             }
           >
             Requisition materials
+          </button>
+        )}
+        {can('production.orders.manage') && ['confirmed', 'in_progress'].includes(o.status) && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const r = await post<{ created: string[] }>(
+                  `/sales-orders/${id}/plan-production`,
+                  {},
+                );
+                if (r.created.length === 1) go(`/production-orders/${r.created[0]}`);
+                else
+                  setMessage(
+                    r.created.length
+                      ? `${r.created.length} production orders planned (Engineering › Production orders).`
+                      : 'Nothing to produce: no open line is a product built in house with a released BoM.',
+                  );
+              })
+            }
+          >
+            Plan production
           </button>
         )}
         {canProject && o.status !== 'cancelled' && (

@@ -293,6 +293,24 @@ describe('deal-to-cash controls (e2e)', () => {
     await acc.post(`/finance/invoices/${d.body.id}/post`).expect(201);
     // Invoiced after delivery: straight to sales.
     expect((await glFor(d.body.id))['2410']).toBeUndefined();
+    // Handover needs the customer's sign-off of the installation (G5, G8).
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
+    const inst = (
+      await pm
+        .post(`/projects/${projectId}/installation`)
+        .send({ items: ['Installed', 'SAT'] })
+        .expect(201)
+    ).body.installation;
+    for (const [index] of inst.checklist.entries())
+      await pm
+        .post(`/projects/${projectId}/installation/check`)
+        .send({ index, done: true })
+        .expect(201);
+    const sat = await upload('tc_certificate', 'sat.pdf');
+    await pm
+      .post(`/projects/${projectId}/installation/sign-off`)
+      .send({ customerSignatory: 'Client engineer', documentId: sat })
+      .expect(201);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(201);
     // A file already proving another milestone cannot prove this one.
     const handover = p.milestones[2];
@@ -321,6 +339,17 @@ describe('deal-to-cash controls (e2e)', () => {
       .expect(201);
     const refused = await acc.post(`/finance/invoices/${extra.body.id}/post`).expect(409);
     expect(refused.body.message).toMatch(/against a contract of AED 18,867/);
+
+    // Into the defects liability period only with its end date; not closed
+    // before it ends (G5).
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 8 }).expect(422);
+    const nextYear = `${Number(today.slice(0, 4)) + 1}${today.slice(4)}`;
+    await pm
+      .post(`/projects/${projectId}/stage`)
+      .send({ stage: 8, dlpEndsOn: nextYear })
+      .expect(201);
+    const early = await pm.post(`/projects/${projectId}/stage`).send({ stage: 9 }).expect(409);
+    expect(early.body.message).toMatch(/defects liability period runs until/);
   });
 
   it('shows the live order, invoices and money on the deal and the project (G3, G12, G13, G22)', async () => {

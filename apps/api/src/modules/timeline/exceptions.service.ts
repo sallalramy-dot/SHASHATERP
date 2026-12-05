@@ -260,6 +260,40 @@ export class ExceptionsService {
           days: null,
           at: null,
         });
+      // G18: goods left in the receiving area more than two days.
+      const waiting = await this.db
+        .selectFrom('stock_balances as b')
+        .innerJoin('locations as l', 'l.id', 'b.location_id')
+        .innerJoin('warehouses as w', 'w.id', 'l.warehouse_id')
+        .innerJoin('products as p', 'p.id', 'b.product_id')
+        .select([
+          'b.id',
+          'p.sku',
+          'p.name',
+          'b.quantity',
+          'w.code as warehouse',
+          'b.updated_at',
+          sql<string>`floor(extract(epoch from now() - b.updated_at) / 86400)`.as('days'),
+        ])
+        .where('b.company_id', '=', company)
+        .where('l.kind', '=', 'receiving')
+        .where('b.quantity', '>', '0')
+        .where('b.updated_at', '<', sql<Date>`now() - interval '2 days'`)
+        .orderBy('b.updated_at')
+        .limit(LIMIT)
+        .execute();
+      for (const b of waiting)
+        out.push({
+          id: `putaway:${b.id}`,
+          kind: 'not_put_away',
+          level: 'warn',
+          title: `${b.sku} · ${b.name}`,
+          detail: `${n(b.quantity)} waiting in receiving at ${b.warehouse}: put away`,
+          path: '/goods-receipts',
+          amount: null,
+          days: n(b.days),
+          at: b.updated_at,
+        });
     }
 
     if (can('service.read')) {

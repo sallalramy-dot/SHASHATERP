@@ -230,6 +230,84 @@ export class ProjectsController {
     return this.projects.setStage(ctx, id, body);
   }
 
+  // Installation record (G8): checklist, snags and the customer's sign-off.
+  @Post(':id/installation')
+  @RequirePermissions('projects.manage')
+  startInstallation(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ items: z.array(z.string().trim().min(1).max(200)).max(50).optional() })))
+    body: { items?: string[] },
+  ) {
+    return this.projects.startInstallation(ctx, id, body.items);
+  }
+
+  @Post(':id/installation/check')
+  @RequirePermissions('projects.manage')
+  tickInstallation(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          index: z.number().int().min(0).max(49),
+          done: z.boolean(),
+          note: z.string().max(500).nullable().optional(),
+        }),
+      ),
+    )
+    body: { index: number; done: boolean; note?: string | null },
+  ) {
+    return this.projects.tickInstallation(ctx, id, body);
+  }
+
+  @Post(':id/snags')
+  @RequirePermissions('projects.manage')
+  raiseSnag(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          description: z.string().trim().min(1).max(1000),
+          location: z.string().max(200).nullable().optional(),
+        }),
+      ),
+    )
+    body: { description: string; location?: string | null },
+  ) {
+    return this.projects.raiseSnag(ctx, id, body);
+  }
+
+  @Post(':id/snags/:snagId/close')
+  @RequirePermissions('projects.manage')
+  closeSnag(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('snagId', ParseUUIDPipe) snagId: string,
+    @Body(zbody(z.object({ note: z.string().trim().min(1).max(1000) }))) body: { note: string },
+  ) {
+    return this.projects.closeSnag(ctx, id, snagId, body.note);
+  }
+
+  @Post(':id/installation/sign-off')
+  @RequirePermissions('projects.manage')
+  signOff(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          customerSignatory: z.string().trim().min(2).max(200),
+          documentId: z.string().uuid(),
+        }),
+      ),
+    )
+    body: { customerSignatory: string; documentId: string },
+  ) {
+    return this.projects.signOffInstallation(ctx, id, body);
+  }
+
   @Post(':id/submit')
   @RequirePermissions('projects.manage', 'approvals.requests.submit')
   submit(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {

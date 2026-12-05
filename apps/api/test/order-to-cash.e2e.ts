@@ -389,7 +389,7 @@ describe('order to cash (e2e)', () => {
   it('receives the goods and delivers them with a delivery note', async () => {
     const stores = await as(t, STORES);
     const po = await stores.get(`/purchase-orders/${poId}`).expect(200);
-    await stores
+    const grn = await stores
       .post('/goods-receipts')
       .send({
         purchaseOrderId: poId,
@@ -400,6 +400,21 @@ describe('order to cash (e2e)', () => {
         })),
       })
       .expect(201);
+    // Goods bought for a customer order are inspected before use (G18) …
+    for (const l of grn.body.lines as {
+      id: string;
+      quantity: string;
+      inspection_status: string;
+    }[]) {
+      expect(l.inspection_status).toBe('pending');
+      await stores
+        .post(`/goods-receipts/${grn.body.id}/lines/${l.id}/inspect`)
+        .send({ acceptedQty: l.quantity, rejectedQty: '0' })
+        .expect(201);
+    }
+    // … and, once accepted, reserved to the order.
+    const held = await stores.get(`/stock-reservations?salesOrderId=${soId}`).expect(200);
+    expect(held.body.length).toBeGreaterThan(0);
 
     const so = await (await as(t, SALES)).get(`/sales-orders/${soId}`).expect(200);
     const gi = await stores
@@ -410,7 +425,7 @@ describe('order to cash (e2e)', () => {
         lines: so.body.lines.map((l: { id: string; quantity: string }) => ({
           productId: moduleId,
           quantity: l.quantity,
-          locationId: loc.RECV,
+          locationId: loc.STOCK,
           salesOrderLineId: l.id,
         })),
       })
@@ -575,6 +590,43 @@ describe('order to cash (e2e)', () => {
       .expect(409);
     expect(early.body.message).toMatch(/not handed over/);
     const pm = await as(t, PM);
+    // Stage gates (G5): no handover before the budget is approved and the
+    // customer has signed the installation off (G8).
+    const gated = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
+    expect(gated.body.message).toMatch(/budget/);
+    await pm.post(`/projects/${projectId}/submit`).send({}).expect(201);
+    await approveAll(projectId);
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
+    const noSignOff = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
+    expect(noSignOff.body.message).toMatch(/signed off/);
+    let p = (await pm.post(`/projects/${projectId}/installation`).send({}).expect(201)).body;
+    for (const [index] of p.installation.checklist.entries())
+      p = (
+        await pm
+          .post(`/projects/${projectId}/installation/check`)
+          .send({ index, done: true })
+          .expect(201)
+      ).body;
+    p = (
+      await pm
+        .post(`/projects/${projectId}/snags`)
+        .send({ description: 'Scratch on the frame, bay 2' })
+        .expect(201)
+    ).body;
+    const cert = await pm
+      .post('/documents')
+      .field('entityType', 'project')
+      .field('entityId', projectId)
+      .field('category', 'tc_certificate')
+      .attach('file', Buffer.from('%PDF-1.4 SAT'), { filename: 'SAT-signed.pdf' })
+      .expect(201);
+    const signOff = { customerSignatory: 'Facilities manager', documentId: cert.body.id };
+    await pm.post(`/projects/${projectId}/installation/sign-off`).send(signOff).expect(409);
+    await pm
+      .post(`/projects/${projectId}/snags/${p.installation.snags[0].id}/close`)
+      .send({ note: 'Touched up' })
+      .expect(201);
+    await pm.post(`/projects/${projectId}/installation/sign-off`).send(signOff).expect(201);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(201);
     const done = await sales
       .patch(`/sales-orders/${soId}`)

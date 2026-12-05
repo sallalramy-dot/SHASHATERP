@@ -687,6 +687,36 @@ describe('supply chain (e2e)', () => {
         ['A-01-01', '30.0000'],
         ['RECV', '70.0000'],
       ]);
+      // Put away (G18): the first receipt's 60 to storage, once only; then back
+      // to the dock for the tests below.
+      const grns = await stores.get(`/goods-receipts?purchaseOrderId=${psuPo.id}`).expect(200);
+      const first = grns.body.find((g: { number: string }) => g.number.endsWith('000001'));
+      await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(201);
+      await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(409);
+      const after = await stores.get(`/stock/balances?productId=${prod.PSU}`).expect(200);
+      expect(
+        after.body.map((b: { location_code: string; quantity: string }) => [
+          b.location_code,
+          b.quantity,
+        ]),
+      ).toEqual([
+        ['A-01-01', '30.0000'],
+        ['RECV', '10.0000'],
+        ['STOCK', '60.0000'],
+      ]);
+      await stores
+        .post('/stock-transfers')
+        .send({
+          lines: [
+            {
+              productId: prod.PSU,
+              quantity: '60',
+              fromLocationId: loc.STOCK,
+              toLocationId: loc.RECV,
+            },
+          ],
+        })
+        .expect(201);
     });
   });
 

@@ -345,6 +345,8 @@ const KIND_LABEL: Record<string, string> = {
   po_late: 'Late delivery',
   quote_expiring: 'Quotation expiring',
   below_reorder: 'Below reorder level',
+  not_put_away: 'Waiting to be put away',
+  oa_not_sent: 'Acknowledgement not sent',
   sla_breach: 'Service SLA missed',
   calibration_due: 'Calibration due',
   job_failed: 'Scheduled job failed',

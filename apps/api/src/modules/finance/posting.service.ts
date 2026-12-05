@@ -647,6 +647,16 @@ export class PostingService {
             costCategory: projectId ? 'materials' : null,
           });
           lines.push({ account: { key: 'inventory' }, credit: value, description: label });
+        } else if (m.moveType === 'production_issue' && outbound) {
+          lines.push({
+            account: { key: 'wip' },
+            debit: value,
+            description: `To production: ${label}`,
+          });
+          lines.push({ account: { key: 'inventory' }, credit: value, description: label });
+        } else if (m.moveType === 'production_receipt' && inbound) {
+          lines.push({ account: { key: 'inventory' }, debit: value, description: label });
+          lines.push({ account: { key: 'wip' }, credit: value, description: `Built: ${label}` });
         } else if (m.moveType === 'supplier_return' && outbound) {
           lines.push({ account: { key: 'grni' }, debit: value, description: `Return: ${label}` });
           lines.push({ account: { key: 'inventory' }, credit: value, description: label });

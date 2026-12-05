@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, authHeaders } from './api';
+import { api, authHeaders, can } from './api';
 import { DeliveryActions, DeliveryStatus, type GoodsIssueRow } from './Deliveries';
 import {
   ApprovalCard,
@@ -966,6 +966,18 @@ export function ReceiptPage({
       <div className="toolbar">
         <h2>{g.number}</h2>
         <span className="grow" />
+        {can('inventory.movements.manage') && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () =>
+                setData(await post<Receipt>(`/goods-receipts/${id}/put-away`, {})),
+              )
+            }
+          >
+            Put away to storage
+          </button>
+        )}
       </div>
       <Card>
         <dl className="facts">
@@ -2636,6 +2648,7 @@ export function WarehousesPage({ canManage }: { canManage: boolean }) {
   const id = selected || data?.[0]?.id || '';
   return (
     <section>
+      <InspectionRules canManage={canManage} />
       <div className="toolbar">
         <h2>Warehouses and locations</h2>
       </div>
@@ -3007,5 +3020,63 @@ export function LabelsPage({ type, ids }: { type: string; ids: string }) {
         ))}
       </div>
     </section>
+  );
+}
+
+/** Incoming inspection rules (G18). */
+function InspectionRules({ canManage }: { canManage: boolean }) {
+  const { data, setData, error } = useApi<{
+    inspect_categories: string[];
+    inspect_project_goods: boolean;
+  }>('/inventory/settings');
+  const [cats, setCats] = useState<string | null>(null);
+  const action = useAction();
+  if (!data) return <ErrorText error={error} />;
+  const save = (body: object) =>
+    action.run(async () => {
+      setData(await api('/inventory/settings', { method: 'PUT', body: JSON.stringify(body) }));
+      setCats(null);
+    });
+  return (
+    <Card title="Incoming inspection">
+      <p className="muted small">
+        Goods are received into quarantine and must pass inspection before use when the item is
+        marked "requires inspection", when its category is listed here, or (if ticked) when it was
+        bought for a customer order. Accepted goods for an order are reserved to it.
+      </p>
+      <label>
+        <input
+          type="checkbox"
+          checked={data.inspect_project_goods}
+          disabled={!canManage || action.busy}
+          onChange={(e) => save({ inspectProjectGoods: e.target.checked })}
+        />{' '}
+        Inspect everything bought for a customer order
+      </label>
+      <Field label="Item categories always inspected (comma separated)" wide>
+        <input
+          value={cats ?? data.inspect_categories.join(', ')}
+          disabled={!canManage}
+          onChange={(e) => setCats(e.target.value)}
+        />
+      </Field>
+      {canManage && cats !== null && (
+        <button
+          className="primary"
+          disabled={action.busy}
+          onClick={() =>
+            save({
+              inspectCategories: cats
+                .split(',')
+                .map((c) => c.trim())
+                .filter(Boolean),
+            })
+          }
+        >
+          Save categories
+        </button>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
   );
 }

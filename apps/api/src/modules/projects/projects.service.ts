@@ -106,6 +106,18 @@ export function proofKindForStage(stage: number | null): ProofKind {
 }
 
 /** The 9 project stages (docs/standards.md). */
+/** Starter installation checklist (G8); a project may start with its own list. */
+export const INSTALLATION_CHECKLIST = [
+  'Site ready (civil works, power, network)',
+  'Structure and mounting installed',
+  'Equipment installed',
+  'Cabling and terminations',
+  'Configuration and calibration',
+  'Site acceptance test (SAT) passed',
+  'Customer training given',
+  'As-built drawings and manuals handed over',
+];
+
 export const PROJECT_STAGES: Record<ProjectStage, string> = {
   1: 'Kick-off / PO received',
   2: 'Engineering / submittals',
@@ -319,6 +331,16 @@ export class ProjectsService implements OnModuleInit {
       approval: await this.approvals.summary(companyId, p.approval_request_id),
       stages: PROJECT_STAGES,
       documents: await this.linkedDocuments(p),
+      installation: await this.installationOf(this.db, id),
+      production: p.sales_order_id
+        ? await this.db
+            .selectFrom('production_orders as o')
+            .innerJoin('products as pr', 'pr.id', 'o.product_id')
+            .select(['o.id', 'o.number', 'o.status', 'o.quantity', 'o.fat_result', 'pr.sku'])
+            .where('o.sales_order_id', '=', p.sales_order_id)
+            .orderBy('o.created_at')
+            .execute()
+        : [],
     };
   }
 
@@ -959,9 +981,9 @@ export class ProjectsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
-      if (['cancelled', 'closed'].includes(p.status))
-        throw new ConflictException(`The project is ${p.status}`);
       const to = input.stage as ProjectStage;
+      if (p.status === 'cancelled' || (p.status === 'closed' && to >= p.stage))
+        throw new ConflictException(`The project is ${p.status}`);
       if (!PROJECT_STAGES[to]) throw new UnprocessableEntityException('Unknown stage');
       if (to === p.stage) return;
       if (to === 6 && !p.includes_installation)
@@ -970,6 +992,7 @@ export class ProjectsService implements OnModuleInit {
         );
       if (to < p.stage && !input.note?.trim())
         throw new UnprocessableEntityException('Say why the project goes back a stage');
+      if (to > p.stage) await this.checkStageGates(trx, p, to, input.dlpEndsOn ?? p.dlp_ends_on);
       if (to === 9) {
         const open = await trx
           .selectFrom('project_milestones')
@@ -999,10 +1022,30 @@ export class ProjectsService implements OnModuleInit {
           stage: to,
           stage_changed_at: new Date(),
           ...(input.dlpEndsOn !== undefined && { dlp_ends_on: input.dlpEndsOn }),
+          // G5: stage 9 closes the project; reopening returns it to active.
+          ...(to === 9 && { status: 'closed', closed_at: new Date() }),
+          ...(p.stage === 9 && to < 9 && { status: 'active', closed_at: null }),
           updated_at: new Date(),
         })
         .where('id', '=', id)
         .execute();
+      // Closed: the sales order is complete too.
+      if (to === 9 && p.sales_order_id) {
+        const so = await trx
+          .updateTable('sales_orders')
+          .set({ status: 'completed', updated_at: new Date() })
+          .where('id', '=', p.sales_order_id)
+          .where('status', 'in', ['confirmed', 'in_progress'])
+          .returning(['id', 'number'])
+          .executeTakeFirst();
+        if (so)
+          await this.audit.record(trx, ctx, {
+            action: 'sales_order.completed',
+            entityType: 'sales_order',
+            entityId: so.id,
+            after: { status: 'completed', by: `project ${p.code} closed` },
+          });
+      }
       await this.audit.record(trx, ctx, {
         action: 'project.stage_changed',
         entityType: 'project',
@@ -1019,6 +1062,301 @@ export class ProjectsService implements OnModuleInit {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * Entry checks for moving a project forward (G5). Each stage passed on the
+   * way is checked, so skipping ahead cannot dodge a gate.
+   */
+  private async checkStageGates(
+    trx: Kysely<DB>,
+    p: {
+      id: string;
+      stage: number;
+      approved_budget_cost: string | null;
+      sales_order_id: string | null;
+      includes_installation: boolean;
+    },
+    to: number,
+    dlpEndsOn: string | null,
+  ) {
+    const passing = (s: number) => p.stage < s && to >= s;
+    if (passing(3) && p.approved_budget_cost === null)
+      throw new ConflictException('Approve the project budget before procurement starts (stage 3)');
+    if (passing(5) && p.sales_order_id) {
+      const open = await trx
+        .selectFrom('production_orders')
+        .select('number')
+        .where('sales_order_id', '=', p.sales_order_id)
+        .where('status', 'in', ['planned', 'released', 'in_progress'])
+        .execute();
+      if (open.length)
+        throw new ConflictException(
+          `Production is not finished: ${open.map((o) => o.number).join(', ')}`,
+        );
+    }
+    if (passing(7)) {
+      if (p.sales_order_id) {
+        const undelivered = await trx
+          .selectFrom('sales_order_lines as l')
+          .innerJoin('products as pr', 'pr.id', 'l.product_id')
+          .select(['l.line_no', 'pr.sku'])
+          .where('l.sales_order_id', '=', p.sales_order_id)
+          .where('pr.kind', '!=', 'service')
+          .where(sql<boolean>`l.delivered_qty < l.quantity`)
+          .execute();
+        if (undelivered.length)
+          throw new ConflictException(
+            `Not delivered yet: ${undelivered.map((l) => l.sku).join(', ')}`,
+          );
+      }
+      if (p.includes_installation) {
+        const inst = await trx
+          .selectFrom('project_installations')
+          .select('signed_off_at')
+          .where('project_id', '=', p.id)
+          .executeTakeFirst();
+        if (!inst?.signed_off_at)
+          throw new ConflictException(
+            'The installation is not signed off by the customer (installation record)',
+          );
+      }
+    }
+    if (passing(8)) {
+      const handover = await trx
+        .selectFrom('project_milestones')
+        .select('name')
+        .where('project_id', '=', p.id)
+        .where('stage', '=', 7)
+        .where('status', '=', 'planned')
+        .executeTakeFirst();
+      if (handover)
+        throw new ConflictException(
+          `Mark "${handover.name}" done with the handover certificate first`,
+        );
+      if (!dlpEndsOn)
+        throw new UnprocessableEntityException('Give the date the defects liability period ends');
+    }
+    if (passing(9)) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (dlpEndsOn && dlpEndsOn > today)
+        throw new ConflictException(
+          `The defects liability period runs until ${dlpEndsOn}: close the project after it ends`,
+        );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Installation record (G8)
+  // -------------------------------------------------------------------------
+
+  private async installationOf(executor: Kysely<DB>, projectId: string) {
+    const rec = await executor
+      .selectFrom('project_installations as i')
+      .leftJoin('users as u', 'u.id', 'i.signed_off_by')
+      .leftJoin('documents as d', 'd.id', 'i.sign_off_document_id')
+      .selectAll('i')
+      .select(['u.display_name as signed_off_by_name', 'd.file_name as sign_off_file_name'])
+      .where('i.project_id', '=', projectId)
+      .executeTakeFirst();
+    if (!rec) return null;
+    const snags = await executor
+      .selectFrom('project_snags as s')
+      .leftJoin('users as r', 'r.id', 's.raised_by')
+      .selectAll('s')
+      .select('r.display_name as raised_by_name')
+      .where('s.project_id', '=', projectId)
+      .orderBy('s.raised_at')
+      .execute();
+    return { ...rec, snags };
+  }
+
+  private async installationFor(trx: Kysely<DB>, ctx: RequestContext, projectId: string) {
+    const p = await this.lock(trx, ctx.companyId!, projectId);
+    if (!p.includes_installation)
+      throw new UnprocessableEntityException('Installation is not in this contract (supply only)');
+    const rec = await trx
+      .selectFrom('project_installations')
+      .selectAll()
+      .where('project_id', '=', projectId)
+      .forUpdate()
+      .executeTakeFirst();
+    return { p, rec };
+  }
+
+  async startInstallation(ctx: RequestContext, projectId: string, items?: string[]) {
+    await this.db.transaction().execute(async (trx) => {
+      const { p, rec } = await this.installationFor(trx, ctx, projectId);
+      if (rec) throw new ConflictException('The installation record is already open');
+      if (p.stage < 4)
+        throw new ConflictException('Start the installation record from production / delivery on');
+      const list = (items?.length ? items : INSTALLATION_CHECKLIST).map((item) => ({
+        item,
+        done: false,
+      }));
+      await trx
+        .insertInto('project_installations')
+        .values({
+          project_id: projectId,
+          checklist: JSON.stringify(list),
+          started_by: ctx.user!.id,
+        })
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_started',
+        entityType: 'project',
+        entityId: projectId,
+        after: { items: list.length },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async tickInstallation(
+    ctx: RequestContext,
+    projectId: string,
+    input: { index: number; done: boolean; note?: string | null },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const list = rec.checklist;
+      if (!list[input.index]) throw new NotFoundException('No such checklist item');
+      list[input.index] = {
+        ...list[input.index],
+        done: input.done,
+        by: input.done ? ctx.user!.id : null,
+        at: input.done ? new Date().toISOString() : null,
+        note: input.note ?? list[input.index].note ?? null,
+      };
+      await trx
+        .updateTable('project_installations')
+        .set({ checklist: JSON.stringify(list), updated_at: new Date() })
+        .where('project_id', '=', projectId)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_checked',
+        entityType: 'project',
+        entityId: projectId,
+        after: { item: list[input.index].item, done: input.done },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async raiseSnag(
+    ctx: RequestContext,
+    projectId: string,
+    input: { description: string; location?: string | null },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const row = await trx
+        .insertInto('project_snags')
+        .values({
+          project_id: projectId,
+          description: input.description,
+          location: input.location ?? null,
+          raised_by: ctx.user!.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'project.snag_raised',
+        entityType: 'project',
+        entityId: projectId,
+        after: { snag: row.id, description: input.description },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async closeSnag(ctx: RequestContext, projectId: string, snagId: string, note: string) {
+    await this.db.transaction().execute(async (trx) => {
+      await this.installationFor(trx, ctx, projectId);
+      const res = await trx
+        .updateTable('project_snags')
+        .set({
+          status: 'closed',
+          closed_by: ctx.user!.id,
+          closed_at: new Date(),
+          closing_note: note,
+        })
+        .where('id', '=', snagId)
+        .where('project_id', '=', projectId)
+        .where('status', '=', 'open')
+        .executeTakeFirst();
+      if (res.numUpdatedRows === 0n) throw new NotFoundException('Open snag not found');
+      await this.audit.record(trx, ctx, {
+        action: 'project.snag_closed',
+        entityType: 'project',
+        entityId: projectId,
+        after: { snag: snagId, note },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  /**
+   * The customer signs the installation off: every checklist item done, no
+   * open snag, and the signed T&C / SAT certificate filed on the project.
+   */
+  async signOffInstallation(
+    ctx: RequestContext,
+    projectId: string,
+    input: { customerSignatory: string; documentId: string },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const open = rec.checklist.filter((c) => !c.done).map((c) => c.item);
+      if (open.length) throw new ConflictException(`Not done yet: ${open.join(', ')}`);
+      const snags = await trx
+        .selectFrom('project_snags')
+        .select('description')
+        .where('project_id', '=', projectId)
+        .where('status', '=', 'open')
+        .execute();
+      if (snags.length)
+        throw new ConflictException(
+          `${snags.length} snag(s) still open: ${snags.map((x) => x.description).join('; ')}`,
+        );
+      const doc = await trx
+        .selectFrom('documents')
+        .select(['id', 'category'])
+        .where('id', '=', input.documentId)
+        .where('company_id', '=', ctx.companyId!)
+        .where('entity_type', '=', 'project')
+        .where('entity_id', '=', projectId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (!doc || doc.category !== 'tc_certificate')
+        throw new UnprocessableEntityException(
+          'File the signed T&C / SAT certificate on the project (category "T&C / SAT certificate")',
+        );
+      await trx
+        .updateTable('project_installations')
+        .set({
+          signed_off_at: new Date(),
+          signed_off_by: ctx.user!.id,
+          customer_signatory: input.customerSignatory,
+          sign_off_document_id: doc.id,
+          updated_at: new Date(),
+        })
+        .where('project_id', '=', projectId)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_signed_off',
+        entityType: 'project',
+        entityId: projectId,
+        after: { customer_signatory: input.customerSignatory, document: doc.id },
+      });
+    });
+    return this.get(ctx, projectId);
   }
 
   /**

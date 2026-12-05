@@ -7,7 +7,8 @@ import {
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { DATABASE, Database } from '../../database/database';
-import type { InspectionStatus } from '../../database/schema';
+import { sql, type Kysely } from 'kysely';
+import type { DB, InspectionStatus } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { emitEvent } from '../../common/domain-events';
 import { likePattern } from '../../common/columns';
@@ -16,6 +17,7 @@ import { SequencesService } from '../organization/sequences.service';
 import { PostingService } from '../finance/posting.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
 import { LedgerService } from './ledger.service';
+import { StockService } from './stock.service';
 import { WarehousesService } from './warehouses.service';
 
 export interface ReceiptInput {
@@ -60,7 +62,96 @@ export class ReceiptsService {
     private readonly warehouses: WarehousesService,
     private readonly orders: PurchaseOrdersService,
     private readonly posting: PostingService,
+    private readonly stock: StockService,
   ) {}
+
+  /** Incoming inspection rules (G18): per item, per item category, customer goods. */
+  async inspectionRules(executor: Kysely<DB>, companyId: string) {
+    const row = await executor
+      .selectFrom('inventory_settings')
+      .select(['inspect_categories', 'inspect_project_goods'])
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    return {
+      inspect_categories: row?.inspect_categories ?? [],
+      inspect_project_goods: row?.inspect_project_goods ?? true,
+    };
+  }
+
+  async updateInspectionRules(
+    ctx: RequestContext,
+    input: { inspectCategories?: string[]; inspectProjectGoods?: boolean },
+  ) {
+    const before = await this.inspectionRules(this.db, ctx.companyId!);
+    const after = {
+      inspect_categories: input.inspectCategories ?? before.inspect_categories,
+      inspect_project_goods: input.inspectProjectGoods ?? before.inspect_project_goods,
+    };
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .insertInto('inventory_settings')
+        .values({ company_id: ctx.companyId!, ...after, updated_by: ctx.user!.id })
+        .onConflict((oc) =>
+          oc.column('company_id').doUpdateSet({
+            ...after,
+            updated_by: ctx.user!.id,
+            updated_at: new Date(),
+          }),
+        )
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'inventory_settings.updated',
+        entityType: 'inventory_settings',
+        entityId: ctx.companyId!,
+        before,
+        after,
+      });
+    });
+    return after;
+  }
+
+  /**
+   * Goods for a customer order that are now free in stock: reserve them to
+   * the order line (up to what the line still needs), so they are not
+   * issued to another job.
+   */
+  private async reserveForOrder(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    warehouseId: string,
+    productId: string,
+    salesOrderLineId: string | null,
+    qty: Decimal,
+  ) {
+    if (!salesOrderLineId || qty.lte(0)) return;
+    const line = await trx
+      .selectFrom('sales_order_lines as l')
+      .innerJoin('sales_orders as so', 'so.id', 'l.sales_order_id')
+      .select(['l.product_id', 'l.quantity', 'l.delivered_qty', 'so.status'])
+      .select((eb) =>
+        eb
+          .selectFrom('stock_reservations as r')
+          .select(sql<string>`coalesce(sum(r.quantity - r.issued_qty), 0)`.as('q'))
+          .whereRef('r.sales_order_line_id', '=', 'l.id')
+          .where('r.status', '=', 'active')
+          .as('reserved'),
+      )
+      .where('l.id', '=', salesOrderLineId)
+      .executeTakeFirst();
+    if (!line || line.product_id !== productId || ['completed', 'cancelled'].includes(line.status))
+      return;
+    const need = new Decimal(line.quantity).minus(line.delivered_qty).minus(line.reserved ?? 0);
+    const free = await this.ledger.available(trx, ctx.companyId!, productId, warehouseId);
+    const take = Decimal.min(need, qty, free);
+    if (take.gt(0))
+      await this.stock.reserveIn(trx, ctx, ctx.companyId!, {
+        productId,
+        warehouseId,
+        quantity: take.toString(),
+        salesOrderLineId,
+        notes: 'Reserved on receipt',
+      });
+  }
 
   list(
     ctx: RequestContext,
@@ -185,6 +276,8 @@ export class ReceiptsService {
       const fx = new Decimal(po.fx_rate);
       const receiving = await this.warehouses.locationOfKind(trx, po.warehouse_id, 'receiving');
       const quarantine = await this.warehouses.locationOfKind(trx, po.warehouse_id, 'quarantine');
+      const rules = await this.inspectionRules(trx, companyId);
+      const forCustomer = !!(po.sales_order_id || po.project_reference);
 
       const prepared: {
         input: ReceiptInput['lines'][number];
@@ -196,6 +289,7 @@ export class ReceiptsService {
           tracking: string;
           requires_inspection: boolean;
           uom: string;
+          category: string | null;
         };
         qty: Decimal;
         location: { id: string } | null;
@@ -218,9 +312,17 @@ export class ReceiptsService {
           throw new UnprocessableEntityException(`PO line ${pol.line_no} is listed twice`);
         const product = await trx
           .selectFrom('products')
-          .select(['id', 'sku', 'kind', 'tracking', 'requires_inspection', 'uom'])
+          .select(['id', 'sku', 'kind', 'tracking', 'requires_inspection', 'uom', 'category'])
           .where('id', '=', pol.product_id)
-          .executeTakeFirstOrThrow();
+          .executeTakeFirstOrThrow()
+          .then((p) => ({
+            ...p,
+            // G18: the item's own flag, its category, or goods for a customer order.
+            requires_inspection:
+              p.requires_inspection ||
+              (!!p.category && rules.inspect_categories.includes(p.category)) ||
+              (rules.inspect_project_goods && forCustomer),
+          }));
         const stocked = product.kind !== 'service';
         let location = null as null | { id: string };
         if (stocked) {
@@ -369,6 +471,15 @@ export class ReceiptsService {
               ? serialIds.map((serialId) => ({ ...common, serialId, quantity: 1 }))
               : [{ ...common, quantity: p.qty }],
           );
+          if (inspection === 'not_required')
+            await this.reserveForOrder(
+              trx,
+              ctx,
+              po.warehouse_id,
+              p.product.id,
+              p.pol.sales_order_line_id,
+              p.qty,
+            );
         } else {
           // Services and non-stock items: the cost is incurred on receipt.
           const value = p.base.plus(landed).toDecimalPlaces(2);
@@ -548,6 +659,21 @@ export class ReceiptsService {
           });
       }
       await this.ledger.post(trx, ctx, moves);
+      if (accepted.gt(0) && line.purchase_order_line_id) {
+        const pol = await trx
+          .selectFrom('purchase_order_lines')
+          .select('sales_order_line_id')
+          .where('id', '=', line.purchase_order_line_id)
+          .executeTakeFirst();
+        await this.reserveForOrder(
+          trx,
+          ctx,
+          g.warehouse_id,
+          line.product_id,
+          pol?.sales_order_line_id ?? null,
+          accepted,
+        );
+      }
       const totalAccepted = accepted.plus(line.accepted_qty);
       const totalRejected = rejected.plus(line.rejected_qty);
       const done = totalAccepted.plus(totalRejected).gte(line.quantity);
@@ -582,6 +708,112 @@ export class ReceiptsService {
           status,
           notes: input.notes ?? null,
         },
+      });
+    });
+    return this.get(ctx, receiptId);
+  }
+
+  /**
+   * Put away (G18): move what this receipt left in the receiving area to a
+   * storage location (the warehouse's default storage unless given).
+   */
+  async putAway(ctx: RequestContext, receiptId: string, toLocationId?: string | null) {
+    const companyId = ctx.companyId!;
+    await this.db.transaction().execute(async (trx) => {
+      const g = await trx
+        .selectFrom('goods_receipts')
+        .selectAll()
+        .where('id', '=', receiptId)
+        .where('company_id', '=', companyId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!g) throw new NotFoundException('Goods receipt not found');
+      const target = toLocationId
+        ? await this.warehouses.location(trx, companyId, toLocationId, g.warehouse_id)
+        : await this.warehouses.locationOfKind(trx, g.warehouse_id, 'storage');
+      if (target.kind !== 'storage')
+        throw new UnprocessableEntityException('Put away into a storage location');
+      const lines = await trx
+        .selectFrom('goods_receipt_lines as l')
+        .innerJoin('locations as loc', 'loc.id', 'l.location_id')
+        .select([
+          'l.id',
+          'l.product_id',
+          'l.lot_id',
+          'l.serial_ids',
+          'l.location_id',
+          'l.accepted_qty',
+          'l.put_away_qty',
+        ])
+        .where('l.goods_receipt_id', '=', g.id)
+        .where('loc.kind', '=', 'receiving')
+        .execute();
+      const base = {
+        moveType: 'transfer' as const,
+        toLocationId: target.id,
+        sourceType: 'goods_receipt',
+        sourceId: g.id,
+        sourceNumber: g.number,
+        reason: 'Put away',
+      };
+      const moves = [];
+      const done = new Map<string, Decimal>();
+      for (const l of lines) {
+        if (l.serial_ids.length) {
+          const here = await trx
+            .selectFrom('serials')
+            .select('id')
+            .where('id', 'in', l.serial_ids)
+            .where('location_id', '=', l.location_id)
+            .execute();
+          for (const sr of here)
+            moves.push({
+              ...base,
+              productId: l.product_id,
+              lotId: l.lot_id,
+              serialId: sr.id,
+              fromLocationId: l.location_id,
+              sourceLineId: l.id,
+              quantity: 1,
+            });
+          if (here.length) done.set(l.id, new Decimal(here.length));
+          continue;
+        }
+        const bal = await trx
+          .selectFrom('stock_balances')
+          .select('quantity')
+          .where('product_id', '=', l.product_id)
+          .where('location_id', '=', l.location_id!)
+          .where(sql<boolean>`lot_id IS NOT DISTINCT FROM ${l.lot_id}::uuid`)
+          .executeTakeFirst();
+        const qty = Decimal.min(
+          new Decimal(bal?.quantity ?? 0),
+          new Decimal(l.accepted_qty).minus(l.put_away_qty),
+        );
+        if (qty.gt(0)) done.set(l.id, qty);
+        if (qty.gt(0))
+          moves.push({
+            ...base,
+            productId: l.product_id,
+            lotId: l.lot_id,
+            fromLocationId: l.location_id,
+            sourceLineId: l.id,
+            quantity: qty,
+          });
+      }
+      if (!moves.length) throw new ConflictException('Nothing of this receipt is left to put away');
+      await this.ledger.post(trx, ctx, moves);
+      for (const [lineId, q] of done)
+        await trx
+          .updateTable('goods_receipt_lines')
+          .set({ put_away_qty: sql`put_away_qty + ${q.toString()}` })
+          .where('id', '=', lineId)
+          .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'goods_receipt.put_away',
+        entityType: 'goods_receipt',
+        entityId: g.id,
+        after: { to: target.code, moves: moves.length },
       });
     });
     return this.get(ctx, receiptId);

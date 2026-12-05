@@ -18,6 +18,7 @@ import { SalesSettingsModule } from './modules/sales-settings/sales-settings.ser
 import { FinanceCoreModule } from './modules/finance/finance-core.module';
 import { InventoryCoreModule } from './modules/inventory/inventory-core.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
+import { ProductionModule } from './modules/production/production.module';
 import { ProcurementModule } from './modules/procurement/procurement.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { FinanceModule } from './modules/finance/finance.module';
@@ -62,6 +63,7 @@ import { OutboundModule } from './modules/outbound/outbound.module';
     InventoryCoreModule,
     ProcurementModule,
     InventoryModule,
+    ProductionModule,
     ProjectsModule,
     FinanceModule,
     HrModule,

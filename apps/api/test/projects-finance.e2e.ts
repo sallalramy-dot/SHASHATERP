@@ -302,6 +302,11 @@ describe('projects and finance (e2e)', () => {
         })
         .expect(201);
       expect(net(await glFor(grn.body.id))).toEqual({ '1300': 400, '2150': -400 });
+      // Bought for the project: inspected before use (G18).
+      await stores
+        .post(`/goods-receipts/${grn.body.id}/lines/${grn.body.lines[0].id}/inspect`)
+        .send({ acceptedQty: '10', rejectedQty: '0' })
+        .expect(201);
     });
 
     it('matches the supplier bill to the receipt, refuses duplicates, and posts AP with input VAT', async () => {
@@ -393,7 +398,9 @@ describe('projects and finance (e2e)', () => {
     it('charges stock issued to the order to the project', async () => {
       const stores = await as(t, STORES);
       const stock = await stores.get(`/stock?productId=${productId}`).expect(200);
-      const locationId = stock.body[0].location_id ?? loc.RECV;
+      // Inspected and accepted into storage, reserved to the order.
+      expect(stock.body[0].reserved).toBe('10');
+      const locationId = loc.STOCK;
       const gi = await stores
         .post('/goods-issues')
         .send({
