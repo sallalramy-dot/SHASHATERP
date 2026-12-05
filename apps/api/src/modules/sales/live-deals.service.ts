@@ -416,8 +416,9 @@ export class LiveDealsService {
         const diff = sub.minus(p.target);
         // Down to the quoted net: a discount (its % rounded up, the cents back on
         // an adjustment line, as the % is kept to four places), or an adjustment up.
-        let adjust = diff.neg();
-        if (diff.gt('0.005')) {
+        // Within a dirham (unit prices rounded to fils) the items stand as printed.
+        let adjust = diff.abs().lte(1) ? D(0) : diff.neg();
+        if (diff.gt(1)) {
           const pct = diff.div(sub).times(100).toDecimalPlaces(4, Decimal.ROUND_UP);
           discountPct = pct.toString();
           discountLabel = 'Difference to the quoted price';
@@ -477,6 +478,20 @@ export class LiveDealsService {
         continue;
       }
       await sql`RELEASE SAVEPOINT pdf_quote`.execute(trx);
+      // An order that took this option's items from an earlier reading takes them again.
+      if (again.length)
+        await trx
+          .updateTable('sales_order_lines')
+          .set({ stand_in: true })
+          .where('sales_order_id', 'in', (eb) =>
+            eb
+              .selectFrom('sales_orders')
+              .select('id')
+              .where('quotation_option_id', '=', p.o.option_id)
+              .where('notes', 'like', 'Converted from the pre-ERP records%')
+              .where('status', '!=', 'cancelled'),
+          )
+          .execute();
       rows.push({
         number,
         status,
