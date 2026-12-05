@@ -992,28 +992,49 @@ export class QuotationsService implements OnModuleInit {
     optionId: string,
     option: { discountPct: string; discountLabel: string | null; sections: SectionInput[] },
     review: string,
+    optionName?: string,
+    pdfRead?: number,
   ) {
     await trx
       .updateTable('quotation_options')
-      .set({ discount_pct: option.discountPct, discount_label: option.discountLabel })
+      .set({
+        discount_pct: option.discountPct,
+        discount_label: option.discountLabel,
+        pdf_read: pdfRead ?? 1,
+      })
       .where('id', '=', optionId)
       .where('quotation_id', '=', id)
       .execute();
     await this.writeSections(trx, optionId, option.sections);
-    await this.addReview(trx, id, review);
+    await this.addReview(trx, id, review, optionName);
     await linkProducts(trx, id);
     await this.recost(trx, id);
     return (await this.tree(trx, id)).map((o) => ({ id: o.id, net: o.net_total }));
   }
 
-  /** Add to what a person should check on a quote's lines (and ask for a new check). */
-  async addReview(trx: Kysely<DB>, id: string, review: string) {
+  /**
+   * Add to what a person should check on a quote's lines (and ask for a new
+   * check). With an option named, what was said before about that option's
+   * lines (one line kept, read from the PDF) gives way to the new note.
+   */
+  async addReview(trx: Kysely<DB>, id: string, review: string, optionName?: string) {
     const q = await trx
       .selectFrom('quotations')
       .select(['lines_review'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow();
-    const all = [q.lines_review, review].filter(Boolean).join('; ');
+    let before = q.lines_review ?? '';
+    if (optionName) {
+      const n = optionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      before = before
+        .replace(
+          new RegExp(`${n}: no workbook tab close to [^;]*; keeps its one line(; )?`, 'g'),
+          '',
+        )
+        .replace(new RegExp(`${n}: items read from the archived quote PDF[^;]*(; )?`, 'g'), '')
+        .replace(/(; )+$/, '');
+    }
+    const all = [before, review].filter(Boolean).join('; ');
     await trx
       .updateTable('quotations')
       .set({ lines_review: all, lines_checked_by: null, lines_checked_at: null })

@@ -34,6 +34,9 @@ import { parseQuotePdf, pdfToSections, type PdfQuote } from './quote-pdf-import'
  * A dry run does all of it in a transaction that is rolled back.
  */
 
+/** The reading of quote PDFs: an option read by an earlier one is read again (until checked). */
+const PDF_READ = 2;
+
 class DryRun extends Error {
   constructor(readonly report: unknown) {
     super('dry run');
@@ -285,8 +288,35 @@ export class LiveDealsService {
       .select(sql<boolean>`bool_and(l.stand_in)`.as('stand_in'))
       .where('q.company_id', '=', companyId)
       .where('q.status', 'not in', ['superseded', 'cancelled'])
-      .groupBy(['q.id', 'q.number', 'q.status', 'o.id', 'o.name', 'o.net_total', 'o.sort'])
-      .having(sql<boolean>`bool_and(l.stand_in)`)
+      .groupBy([
+        'q.id',
+        'q.number',
+        'q.status',
+        'q.lines_review',
+        'q.lines_checked_at',
+        'o.id',
+        'o.name',
+        'o.net_total',
+        'o.sort',
+        'o.source_tab',
+        'o.pdf_read',
+      ])
+      // Still on the stand-in; or read from the PDF by an earlier run and not
+      // yet checked or corrected by a person (read again with what was learnt since).
+      .having((eb) =>
+        eb.or([
+          sql<boolean>`bool_and(l.stand_in)`,
+          eb.and([
+            eb('o.source_tab', 'is', null),
+            // Read by an earlier reading of the PDF (none recorded before the first one).
+            eb.or([eb('o.pdf_read', 'is', null), eb('o.pdf_read', '<', PDF_READ)]),
+            eb('q.lines_checked_at', 'is', null),
+            eb('q.status', 'in', ['sent', 'accepted', 'declined']),
+            sql<boolean>`strpos(q.lines_review, o.name || ': items read from the archived quote PDF') > 0`,
+            sql<boolean>`NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity_id = q.id::text AND a.action = 'quotation.line_details')`,
+          ]),
+        ]),
+      )
       .orderBy('q.number')
       .orderBy('o.sort')
       .execute();
@@ -300,7 +330,10 @@ export class LiveDealsService {
       note: string;
     }[] = [];
     const VAT = D('1.05');
-    for (const [id, opts] of byQuote) {
+    for (const [id, found] of byQuote) {
+      // An option read before is read again on its own; the stand-ins wait for the next run.
+      const again = found.filter((o) => !o.stand_in);
+      const opts = again.length ? again.slice(0, 1) : found;
       const number = opts[0]!.number;
       const status = opts[0]!.status;
       const skip = (note: string) =>
@@ -330,7 +363,7 @@ export class LiveDealsService {
       const total = pdf.itemsTotal;
       type Pick = { o: (typeof opts)[number]; target: Decimal; gap: Decimal; vat: boolean };
       let pick: Pick | null = null;
-      if (total.gt(0))
+      if (total.gt(0) && !again.length)
         for (const o of opts) {
           const q = D(o.net_total);
           if (q.lte(0)) continue;
@@ -343,6 +376,15 @@ export class LiveDealsService {
               : { o, target: q, gap, vat: false };
           if (!pick || c.gap.lt(pick.gap)) pick = c;
         }
+      if (again.length) {
+        const q = D(again[0]!.net_total);
+        pick = {
+          o: again[0]!,
+          target: q,
+          gap: q.gt(0) ? total.minus(q).abs().div(q) : D(1),
+          vat: false,
+        };
+      }
       const priced = !!pick && pick.gap.lte('0.1') && pdf.currency === 'AED';
       if (!priced) {
         const only = opts.length === 1 ? opts[0]! : null;
@@ -372,10 +414,17 @@ export class LiveDealsService {
             D(0),
           );
         const diff = sub.minus(p.target);
+        // Down to the quoted net: a discount (its % rounded up, the cents back on
+        // an adjustment line, as the % is kept to four places), or an adjustment up.
+        let adjust = diff.neg();
         if (diff.gt('0.005')) {
-          discountPct = diff.div(sub).times(100).toDecimalPlaces(4).toString();
+          const pct = diff.div(sub).times(100).toDecimalPlaces(4, Decimal.ROUND_UP);
+          discountPct = pct.toString();
           discountLabel = 'Difference to the quoted price';
-        } else if (diff.lt('-0.005'))
+          const keep = D(1).minus(pct.div(100));
+          adjust = p.target.div(keep).minus(sub).toDecimalPlaces(2);
+        }
+        if (adjust.gte('0.01'))
           sections[sections.length - 1]!.lines.push({
             model: null,
             description: 'Adjustment to the quoted price (from the archived quote)',
@@ -387,7 +436,7 @@ export class LiveDealsService {
             supplierDiscountPct: '0',
             shippingPct: '0',
             marginPct: '0',
-            unitPriceOverride: diff.neg().toFixed(2),
+            unitPriceOverride: adjust.toFixed(2),
             sourceRef: null,
           });
         notes.push(
@@ -408,6 +457,8 @@ export class LiveDealsService {
           p.o.option_id,
           { discountPct, discountLabel, sections },
           notes.join('; '),
+          name,
+          PDF_READ,
         );
       } catch (e) {
         // One quote that can't be costed is listed, not the end of the run.

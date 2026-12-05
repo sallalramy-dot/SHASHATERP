@@ -116,15 +116,14 @@ export function parseQuotePdf(text: string): PdfQuote | null {
   let section: PdfSection | null = null;
   let item: PdfItem | null = null;
   const preface: string[] = [];
-  let pendingPrice: Decimal | null = null;
-  const takePrice = (segs: Seg[]) => {
+  // Where each price was printed: beside which item, and on its own row or not.
+  const prices: { item: PdfItem | null; value: Decimal; onRow: boolean }[] = [];
+  const takePrice = (segs: Seg[], onRow = false) => {
     for (const s of segs) {
       const m = PRICE.exec(s.text);
       if (!m) continue;
       if (/USD|US\$/.test(m[1]!)) currency = 'USD';
-      const v = new Decimal(m[2]!.replace(/,/g, ''));
-      if (item) item.price = (item.price ?? new Decimal(0)).plus(v);
-      else pendingPrice = (pendingPrice ?? new Decimal(0)).plus(v);
+      prices.push({ item, value: new Decimal(m[2]!.replace(/,/g, '')), onRow });
     }
   };
   for (const segs of body) {
@@ -157,12 +156,10 @@ export function parseQuotePdf(text: string): PdfQuote | null {
         quantity: qtySeg ? new Decimal(qtySeg.text) : new Decimal(0),
         price: null,
       };
-      if (pendingPrice) {
-        item.price = pendingPrice;
-        pendingPrice = null;
-      }
+      // A price printed above the first row (a tall merged cell) is this item's.
+      for (const p of prices) if (!p.item) p.item = item;
       section.items.push(item);
-      takePrice(segs);
+      takePrice(segs, true);
       continue;
     }
     // A lone number in the quantity column is the quantity of the item it sits by.
@@ -173,11 +170,13 @@ export function parseQuotePdf(text: string): PdfQuote | null {
       takePrice(segs);
       continue;
     }
-    const aligned = words.length > 0 && near(words[0]!.start, descCol, 4);
     const text = words
       .filter((s) => !(NUMBER.test(s.text) && near(s.start, qtyCol, 8)))
       .map((s) => s.text)
       .join(' ');
+    // A heading is a short title; spec text that only sits off the column is description.
+    const heading = text.length <= 70 && !/:(\s|$)/.test(text) && !/^[-\u2022•]/.test(text);
+    const aligned = (words.length > 0 && near(words[0]!.start, descCol, 4)) || !heading;
     if (aligned) {
       // More of the description: of the item above, or of the next one before the first.
       if (item) item.description.push(text);
@@ -197,8 +196,22 @@ export function parseQuotePdf(text: string): PdfQuote | null {
     }
     takePrice(segs);
   }
-  // A price under the last group's rows (merged cell) belongs to that group.
-  if (pendingPrice && item) item.price = (item.price ?? new Decimal(0)).plus(pendingPrice);
+  // SHASHAT prints one price per group of items, centred on the group: a
+  // price on an item's own row is that item's; one printed between rows is
+  // the group's, given to its first item (the one after the last priced item
+  // of the section); a section with one price is one group.
+  for (const sec of sections) {
+    const own = prices.filter((p) => p.item && sec.items.includes(p.item));
+    if (!own.length) continue;
+    let last = -1;
+    for (const p of own) {
+      const at = sec.items.indexOf(p.item!);
+      const to = own.length === 1 ? 0 : p.onRow ? at : Math.min(last + 1, at);
+      const it = sec.items[to]!;
+      it.price = (it.price ?? new Decimal(0)).plus(p.value);
+      last = Math.max(last, to);
+    }
+  }
   const all = sections.flatMap((s) => s.items);
   for (const it of all) if (it.quantity.lte(0)) it.quantity = new Decimal(1);
   const kept = sections.filter((s) => s.items.length);

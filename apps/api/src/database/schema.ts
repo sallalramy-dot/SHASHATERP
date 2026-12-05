@@ -515,6 +515,8 @@ export interface QuotationOptionsTable {
   margin_pct: NumericNullable;
   /** The costing tab of the workbook this option was read from. */
   source_tab: string | null;
+  /** The reading of the archived quote PDF its items came from (PDF_READ), if any. */
+  pdf_read: number | null;
 }
 
 export interface QuotationSectionsTable {

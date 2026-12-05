@@ -1061,6 +1061,19 @@ describe('go-live of pre-ERP records (e2e)', () => {
     const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
       .body;
     expect(again.totals).toMatchObject({ quotes_from_pdf: 0 });
+
+    // Lines read by an earlier reading of the PDF, not yet checked, are read again.
+    await t.db
+      .updateTable('quotation_options')
+      .set({ pdf_read: 1 })
+      .where('id', '=', priced.options[0].id)
+      .execute();
+    const reread = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))
+      .body;
+    expect(reread.totals).toMatchObject({ quotes_from_pdf: 1 });
+    const read2 = await quote('SHA-QT-26-653');
+    expect(read2.options[0].net_total).toBe('270598.81');
+    expect(read2.lines_review.match(/items read from the archived quote PDF/g)).toHaveLength(1);
     read.mockRestore();
   });
 
