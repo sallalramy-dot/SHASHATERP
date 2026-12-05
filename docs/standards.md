@@ -138,7 +138,11 @@ Numbers stay short and only identify (deal + sequence). Everything else
 
 - Internal-only documents: `<PREFIX>-<YY>-<NNNN>`, restart every January,
   e.g. GRN-26-0001, GI, TRF, ADJ, CNT, MO, JV, PV, RV, BILL, PR, LV, OT, EXP,
-  MR, WO, ST, RMA. The deal is a field.
+  MR, WO, ST, RMA, and for quality NCR, CAPA, SE (supplier evaluation), AUD
+  (audit). The deal is a field.
+- Quality masters: certificates CERT-0001; controlled documents by type
+  QM-001, POL-001, QP-001, WI-001, F-001, SPEC-001, PLN-001, EXT-001 with
+  revision letters A, B, C.
 - Supplier-facing: `SHA-RFQ-…` and `SHA-PO-…` follow section 1.
 - Master records never restart: EMP-0001, FA-00001, IB-00001.
 

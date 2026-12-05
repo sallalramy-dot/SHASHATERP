@@ -24,7 +24,7 @@ import {
   useProducts,
   useWarehouses,
 } from './ui';
-import { currentUserId } from './api';
+import { can, currentUserId } from './api';
 import { TrnValue } from './Trn';
 import { DataTable, type Column } from './DataTable';
 import { t } from './i18n';
@@ -168,6 +168,7 @@ interface PurchaseOrder {
   supplier_name: string;
   supplier_code: string;
   supplier_status: string;
+  supplier_quality?: { quality_status: string; message: string | null } | null;
   order_date: string;
   expected_delivery: string | null;
   warehouse_id: string | null;
@@ -2293,6 +2294,17 @@ export function PurchaseOrderPage({
           )}
       </div>
       <ErrorText error={action.error} />
+      {o.supplier_quality?.message && !['received', 'closed', 'cancelled'].includes(o.status) && (
+        <p className={o.supplier_quality.quality_status === 'disapproved' ? 'error' : 'warning'}>
+          <Status value={o.supplier_quality.quality_status} /> {t(o.supplier_quality.message)}
+          {can('quality.read') && (
+            <>
+              {' '}
+              <Link to="/supplier-ratings">{t('Supplier evaluation')}</Link>
+            </>
+          )}
+        </p>
+      )}
       {o.supplier_status !== 'approved' && ['draft', 'rejected'].includes(o.status) && (
         <p className="warning">
           {o.supplier_name} is not on the approved vendor list (status{' '}

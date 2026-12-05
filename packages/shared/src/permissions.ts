@@ -129,6 +129,14 @@ export const PERMISSIONS = {
   'service.rma.manage': 'Raise and process RMAs and repairs',
   'service.settings.manage': 'Warranty policies and service levels (SLAs)',
 
+  // Quality (ISO 9001)
+  'quality.read':
+    'View the quality system: documents, NCRs, CAPAs, audits, certificates, supplier ratings',
+  'quality.ncr.raise': 'Report a nonconformance (NCR)',
+  'quality.manage':
+    'Run the quality system: NCR decisions, CAPAs, audits, certificates, document register, settings',
+  'quality.suppliers.evaluate': 'Evaluate and approve suppliers for quality',
+
   // Governance (Phase 5)
   'governance.read': 'Segregation-of-duties report, control report, access reviews and job runs',
   'governance.manage': 'Edit segregation-of-duties rules, start access reviews, run data retention',
