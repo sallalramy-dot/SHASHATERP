@@ -47,6 +47,12 @@ export function ControlReport() {
       out_of_calibration: { code: string; name: string; calibration_due: string | null }[];
       sla_breached_open: { number: string; priority: string; subject: string }[];
       self_approvals: { document_type: string; document_number: string | null }[];
+      supplier_bank_unverified: {
+        code: string;
+        name: string;
+        bank_changed_at: string;
+        changed_by_name: string | null;
+      }[];
     };
     scheduled_jobs: { job: string; last_run: string; failures: string }[];
   }>(`/governance/control-report?from=${from}&to=${to}`);
@@ -79,6 +85,10 @@ export function ControlReport() {
                 <dt>Self-approvals in period</dt>
                 <dd className={d.exceptions.self_approvals.length ? 'error' : ''}>
                   {d.exceptions.self_approvals.length}
+                </dd>
+                <dt>Supplier bank changes not yet verified</dt>
+                <dd className={d.exceptions.supplier_bank_unverified.length ? 'error' : ''}>
+                  {d.exceptions.supplier_bank_unverified.length}
                 </dd>
                 <dt>Employee documents expiring in 30 days</dt>
                 <dd>{d.exceptions.documents_expiring_30_days.length}</dd>

@@ -97,10 +97,19 @@ Exceptions expire on their own and can be revoked. **Warning** rules are
 allowed and shown on the SoD page and the control report, so the small
 team that SHASHAT is today can operate while the risk stays visible.
 
-The SoD page also lists **roles that are a conflict on their own**. In the
-starter roles these are the system administrator (holds everything), the
-accountant (bills and payments) and the warehouse manager (receipts and
-adjustments). See the review notes below.
+The SoD page also lists **roles that are a conflict on their own**. After
+the review adjustments (below) these are:
+
+- **System administrator**, kept as a break-glass role for set-up and
+  emergencies; day-to-day administration uses the **IT administrator**
+  role (users, roles, companies, numbering; no business transactions).
+- **Warehouse manager and storekeeper** (receipts and adjustments,
+  SOD-INV-01): accepted, because every write-off of AED 1,000 or more needs
+  the Finance Manager's approval.
+- **Finance manager** (bills and payments, ledger settings and journals):
+  accepted for a small finance team, because payments and journals go
+  through approval and nobody approves their own document. Review when the
+  team grows.
 
 ## Access management
 
@@ -167,22 +176,29 @@ can also run one by hand.
 
 ## Review notes on the starter set-up
 
-These are the adjustments recommended before go-live; none needs code.
+Adjusted after the Phase 5 review (December 2026):
 
-1. **System administrator.** Keep it for IT only and remove business
-   permissions from the people who hold it, or give IT a role with
-   `iam.*` and `org.*` only. Today it is itself an SoD conflict.
-2. **Accountant.** Holds bills and payments together (SOD-P2P-03). Either
-   split into AP clerk (bills) and treasury (payments), or keep it with the
-   compensating control that every payment needs the Finance Manager's
-   approval (already in the starter matrix).
-3. **Warehouse manager.** Holds receipts and stock adjustments
-   (SOD-INV-01). The adjustment approval rule (Operations Director from
-   AED 5,000) is the compensating control; consider adding the Finance
-   Manager as a step so write-offs are seen by finance.
-4. **Supplier bank details.** Changes to supplier bank accounts are a
-   common fraud route; confirm the change by phone and consider an approval
-   rule on supplier updates.
+1. **System administrator** is now break-glass only; the new **IT
+   administrator** role covers user and configuration administration
+   without business permissions.
+2. **Accountant** no longer pays; the new **treasury** role prepares and
+   posts payments and receipts, so booking a bill and paying it are in
+   different hands.
+3. **Stock write-offs** of AED 1,000 or more need the Finance Manager, as
+   well as the line manager (and the Operations Director from 5,000, the
+   CEO from 25,000).
+4. **Supplier bank details**: any new or changed bank details are held as
+   unverified until someone in finance other than the person who entered
+   them verifies them (a call-back on a number already on file, with a
+   note). The supplier cannot be paid meanwhile; the control report lists
+   unverified changes.
+
+Still to do by SHASHAT:
+
 5. **Approval coverage.** Review the auto-approved count on the control
    report after the first month; every document type with money should
    have at least one rule.
+6. **Existing databases** keep their approval rules: add the Finance
+   Manager step to the stock adjustment rule under **Approval rules**, and
+   assign the treasury role to whoever pays, since accountants lose the
+   payment permission when the update is installed.

@@ -661,6 +661,11 @@ export interface SuppliersTable {
   lead_time_days: number | null;
   rating: number | null;
   bank_details: Json<Record<string, unknown>>;
+  bank_changed_at: TimestampNullable;
+  bank_changed_by: string | null;
+  bank_verified_at: TimestampNullable;
+  bank_verified_by: string | null;
+  bank_verify_note: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: Timestamp;

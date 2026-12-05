@@ -18,6 +18,7 @@ describe('projects and finance (e2e)', () => {
   const STORES = 'stores@test.local';
   const FIN = 'finance@test.local';
   const ACC = 'accountant@test.local';
+  const TRS = 'treasury@test.local';
   const PM = 'pm@test.local';
   const AUD = 'auditor@test.local';
   const EMP = 'employee@test.local';
@@ -72,6 +73,7 @@ describe('projects and finance (e2e)', () => {
     await createUser(t, STORES, ['storekeeper'], { managerId: opsId });
     const finId = await createUser(t, FIN, ['finance_manager'], { managerId: ceoId });
     await createUser(t, ACC, ['accountant'], { managerId: finId });
+    await createUser(t, TRS, ['treasury'], { managerId: finId });
     await createUser(t, PM, ['project_manager'], { managerId: opsId });
     await createUser(t, AUD, ['read_only_auditor']);
     await createUser(t, EMP, ['employee'], { managerId: opsId });
@@ -350,7 +352,13 @@ describe('projects and finance (e2e)', () => {
 
     it('pays the supplier only after approval and settles the bill', async () => {
       const acc = await as(t, ACC);
-      const pay = await acc
+      const trs = await as(t, TRS);
+      // Booking bills and paying them are separate roles.
+      await acc
+        .post('/finance/payments')
+        .send({ direction: 'out', partyId: supplierId, bankAccountId: bankId, amount: '1.00' })
+        .expect(403);
+      const pay = await trs
         .post('/finance/payments')
         .send({
           direction: 'out',
@@ -360,11 +368,11 @@ describe('projects and finance (e2e)', () => {
           allocations: [{ billId, amount: '420.00' }],
         })
         .expect(201);
-      await acc.post(`/finance/payments/${pay.body.id}/post`).expect(409);
-      const s = await acc.post(`/finance/payments/${pay.body.id}/submit`).expect(201);
+      await trs.post(`/finance/payments/${pay.body.id}/post`).expect(409);
+      const s = await trs.post(`/finance/payments/${pay.body.id}/submit`).expect(201);
       expect(s.body.status).toBe('pending_approval');
       await approve(FIN, pay.body.id);
-      const posted = await acc.post(`/finance/payments/${pay.body.id}/post`).expect(201);
+      const posted = await trs.post(`/finance/payments/${pay.body.id}/post`).expect(201);
       expect(posted.body.status).toBe('posted');
       expect(posted.body.number).toMatch(/^PV-/);
       const bill = await acc.get(`/finance/bills/${billId}`).expect(200);
@@ -499,7 +507,8 @@ describe('projects and finance (e2e)', () => {
 
     it('receives the balance from the customer and shows the project position', async () => {
       const acc = await as(t, ACC);
-      const r = await acc
+      const trs = await as(t, TRS);
+      const r = await trs
         .post('/finance/payments')
         .send({
           direction: 'in',
@@ -510,7 +519,7 @@ describe('projects and finance (e2e)', () => {
           allocations: [{ invoiceId, amount: '945.00' }],
         })
         .expect(201);
-      const posted = await acc.post(`/finance/payments/${r.body.id}/post`).expect(201);
+      const posted = await trs.post(`/finance/payments/${r.body.id}/post`).expect(201);
       expect(posted.body.number).toMatch(/^RV-/);
       expect((await acc.get(`/finance/invoices/${invoiceId}`)).body.status).toBe('paid');
 
@@ -525,6 +534,67 @@ describe('projects and finance (e2e)', () => {
         .get(`/finance/reports/profit-and-loss?projectId=${projectId}`)
         .expect(200);
       expect(pl.body).toMatchObject({ gross_profit: '500.00' });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe('supplier bank detail changes', () => {
+    it('blocks payment until someone other than the changer verifies the new details', async () => {
+      const proc = await as(t, PROC);
+      const trs = await as(t, TRS);
+      const fin = await as(t, FIN);
+      const changed = await proc
+        .patch(`/suppliers/${supplierId}`)
+        .send({ bankDetails: { bank: 'Demo Bank', iban: 'AE070331234567890123456' } })
+        .expect(200);
+      expect(changed.body.bank_verification_pending).toBe(true);
+
+      const pay = await trs
+        .post('/finance/payments')
+        .send({ direction: 'out', partyId: supplierId, bankAccountId: bankId, amount: '10.00' })
+        .expect(201);
+      const blocked = await trs.post(`/finance/payments/${pay.body.id}/submit`).expect(409);
+      expect(blocked.body.message).toMatch(/not been verified/);
+
+      // Purchasing cannot verify its own change; finance can.
+      await proc
+        .post(`/suppliers/${supplierId}/verify-bank`)
+        .send({ note: 'Called back' })
+        .expect(403);
+      const report = await (
+        await as(t, CEO)
+      )
+        .get(`/governance/control-report?from=${today}&to=${today}`)
+        .expect(200);
+      expect(report.body.exceptions.supplier_bank_unverified.length).toBe(1);
+      const ok = await fin
+        .post(`/suppliers/${supplierId}/verify-bank`)
+        .send({ note: 'Called the supplier on the number on file; confirmed' })
+        .expect(201);
+      expect(ok.body.bank_verification_pending).toBe(false);
+      await trs.post(`/finance/payments/${pay.body.id}/submit`).expect(201);
+      await trs.post(`/finance/payments/${pay.body.id}/withdraw`).expect(201);
+      await trs
+        .post(`/finance/payments/${pay.body.id}/cancel`)
+        .send({ reason: 'Test of the bank check only' })
+        .expect(201);
+
+      // Someone who changed the details can never verify them, even with both roles.
+      const both = 'procfin@test.local';
+      await createUser(t, both, ['procurement_manager', 'finance_manager']);
+      const pf = await as(t, both);
+      await pf
+        .patch(`/suppliers/${supplierId}`)
+        .send({ bankDetails: { bank: 'Other Bank', iban: 'AE460260001234567890123' } })
+        .expect(200);
+      await pf
+        .post(`/suppliers/${supplierId}/verify-bank`)
+        .send({ note: 'I checked it myself' })
+        .expect(403);
+      await fin
+        .post(`/suppliers/${supplierId}/verify-bank`)
+        .send({ note: 'Called back on file number' })
+        .expect(201);
     });
   });
 
