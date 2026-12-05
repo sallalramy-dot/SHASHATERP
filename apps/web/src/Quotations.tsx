@@ -1296,7 +1296,7 @@ export function QuotationPage({
                         <td className="num">
                           <input
                             className="n"
-                            value={l.unit_price_override ?? ''}
+                            value={(l.unit_price_override ?? '').replace(/\.(\d\d\d*?)0+$/, '.$1')}
                             placeholder="auto"
                             disabled={ro}
                             onChange={(e) => set({ unit_price_override: e.target.value || null })}

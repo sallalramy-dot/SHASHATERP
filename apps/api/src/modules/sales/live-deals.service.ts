@@ -35,7 +35,7 @@ import { parseQuotePdf, pdfToSections, type PdfQuote } from './quote-pdf-import'
  */
 
 /** The reading of quote PDFs: an option read by an earlier one is read again (until checked). */
-const PDF_READ = 2;
+const PDF_READ = 3;
 
 class DryRun extends Error {
   constructor(readonly report: unknown) {
@@ -70,7 +70,10 @@ export class LiveDealsService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async run(ctx: RequestContext, opts: { dryRun: boolean }) {
+  async run(
+    ctx: RequestContext,
+    opts: { dryRun: boolean; quotedNets?: { quote: string; option: string; net: string }[] },
+  ) {
     if (!ctx.permissions?.has('migration.load'))
       throw new ForbiddenException('You may not load migrated data');
     try {
@@ -84,7 +87,7 @@ export class LiveDealsService {
           dryRun: opts.dryRun,
         });
         const quotes = await this.fillQuotes(trx, ctx.companyId!);
-        const pdfs = await this.fillFromPdfs(trx, ctx.companyId!);
+        const pdfs = await this.fillFromPdfs(trx, ctx.companyId!, opts.quotedNets ?? []);
         const linked = await this.linkAllProducts(trx, ctx.companyId!);
         const orders = await this.orderLines(trx, ctx.companyId!);
         const deals = await this.syncDeals(trx, ctx.companyId!);
@@ -278,7 +281,11 @@ export class LiveDealsService {
    * the quoted price on a line of its own. Either way the quote is flagged
    * for a person to check. Quotes left with no item details are flagged too.
    */
-  private async fillFromPdfs(trx: Kysely<DB>, companyId: string) {
+  private async fillFromPdfs(
+    trx: Kysely<DB>,
+    companyId: string,
+    quotedNets: { quote: string; option: string; net: string }[],
+  ) {
     const options = await trx
       .selectFrom('quotations as q')
       .innerJoin('quotation_options as o', 'o.quotation_id', 'q.id')
@@ -377,7 +384,9 @@ export class LiveDealsService {
           if (!pick || c.gap.lt(pick.gap)) pick = c;
         }
       if (again.length) {
-        const q = D(again[0]!.net_total);
+        // Read again: at the net it was quoted at (given when an earlier reading moved it).
+        const given = quotedNets.find((x) => x.quote === number && x.option === again[0]!.name);
+        const q = D(given?.net ?? again[0]!.net_total);
         pick = {
           o: again[0]!,
           target: q,
@@ -416,7 +425,21 @@ export class LiveDealsService {
         const diff = sub.minus(p.target);
         // Down to the quoted net: a discount (its % rounded up, the cents back on
         // an adjustment line, as the % is kept to four places), or an adjustment up.
-        // Within a dirham (unit prices rounded to fils) the items stand as printed.
+        // Cents apart (the PDF's rounding): taken on the last priced item, so the
+        // option lands on the quoted net to the fils.
+        if (diff.abs().gte('0.005') && diff.abs().lte(1)) {
+          const last = sections
+            .flatMap((x) => x.lines)
+            .filter((l) => D(l.unitPriceOverride).gt(0))
+            .pop();
+          if (last)
+            last.unitPriceOverride = D(last.unitPriceOverride)
+              .times(last.quantity)
+              .minus(diff)
+              .div(last.quantity)
+              .toDecimalPlaces(4)
+              .toString();
+        }
         let adjust = diff.abs().lte(1) ? D(0) : diff.neg();
         if (diff.gt(1)) {
           const pct = diff.div(sub).times(100).toDecimalPlaces(4, Decimal.ROUND_UP);

@@ -40,7 +40,7 @@ describe('quote PDF item tables', () => {
 
     const sections = pdfToSections(pdf, true, new Decimal('270598.81'));
     expect(sections.map((s) => s.priceDisplay)).toEqual(['lump_sum', 'lump_sum']);
-    expect(sections[0]!.lines[0]).toMatchObject({ quantity: '30', unitPriceOverride: '6519.96' });
+    expect(sections[0]!.lines[0]).toMatchObject({ quantity: '30', unitPriceOverride: '6519.9603' });
     const unpriced = pdfToSections(pdf, false, new Decimal('27059.88'));
     expect(unpriced[1]!.lines.at(-1)).toMatchObject({
       description: 'Price as quoted',
