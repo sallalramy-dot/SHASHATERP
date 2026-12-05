@@ -73,6 +73,8 @@ const option = z.object({
   priceBasis: z.enum(['delivered', 'ex_works']).optional(),
   discountPct: percent.optional(),
   discountLabel: text(200),
+  recommended: z.boolean().optional(),
+  highlights: text(2000),
   sections: z.array(section).min(1).max(50),
 });
 const quotationFields = z.object({
@@ -91,6 +93,7 @@ const quotationFields = z.object({
   deliveryTerms: text(1000),
   warrantyTerms: text(1000),
   notes: text(8000),
+  summary: text(4000),
   internalNotes: text(8000),
   contactEmail: z.string().email().nullable().optional(),
   salespersonId: z.string().uuid().nullable().optional(),
@@ -112,6 +115,8 @@ const settingsBody = z.object({
   warrantyTerms: text(1000),
   notes: text(8000),
   contactEmail: z.string().email().nullable().optional(),
+  proposalWhyUs: text(4000),
+  proposalReferences: text(4000),
 });
 const settingsMap = {
   fxRates: 'fx_rates',
@@ -128,6 +133,8 @@ const settingsMap = {
   warrantyTerms: 'warranty_terms',
   notes: 'notes',
   contactEmail: 'contact_email',
+  proposalWhyUs: 'proposal_why_us',
+  proposalReferences: 'proposal_references',
 } as const;
 
 const COST_SETTINGS = [
@@ -151,6 +158,8 @@ function sellingView<T extends Record<string, unknown>>(ctx: RequestContext, s: 
     warranty_terms: s.warranty_terms,
     notes: s.notes,
     contact_email: s.contact_email,
+    proposal_why_us: s.proposal_why_us,
+    proposal_references: s.proposal_references,
   };
 }
 
