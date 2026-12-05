@@ -68,6 +68,12 @@ const reviseBody = z.object({
   date: z.string().date().optional(),
   outcomeNote: z.string().trim().max(2000).nullable().optional(),
   title: z.string().trim().max(500).nullable().optional(),
+  quotation: z
+    .string()
+    .trim()
+    .regex(/^SHA-QT-\d\d-\d{3,4}$/i, 'A quotation number like SHA-QT-25-552')
+    .nullable()
+    .optional(),
   options: z
     .array(
       z
@@ -199,6 +205,24 @@ export class MigrationController {
   @Get('history/:id/files')
   projectFiles(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.migration.projectFiles(ctx, id);
+  }
+
+  @Get('inquiry-files')
+  inquiryFiles(
+    @Ctx() ctx: RequestContext,
+    @Query(
+      zbody(
+        z.object({
+          number: z
+            .string()
+            .regex(/QT-\d\d-\d{3,4}/i)
+            .max(60),
+        }),
+      ),
+    )
+    q: { number: string },
+  ) {
+    return this.migration.inquiryFiles(ctx, q.number);
   }
 
   @Get('project-file')

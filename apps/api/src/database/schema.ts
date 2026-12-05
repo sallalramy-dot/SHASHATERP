@@ -348,6 +348,7 @@ export interface CrmActivitiesTable {
   company_id: string;
   customer_id: string;
   opportunity_id: string | null;
+  tender_id: string | null;
   kind: 'note' | 'call' | 'meeting' | 'email' | 'task';
   subject: string;
   body: string | null;
@@ -430,6 +431,10 @@ export interface SalesSettingsTable {
   warranty_terms: string | null;
   notes: string | null;
   contact_email: string | null;
+  /** "Title: text" lines printed as "Why SHASHAT" on quotations. */
+  proposal_why_us: string | null;
+  /** "Project | Location | Detail" lines printed as references on quotations. */
+  proposal_references: string | null;
   updated_by: string | null;
   updated_at: Timestamp;
 }
@@ -454,6 +459,8 @@ export interface QuotationsTable {
   customer_id: string;
   contact_id: string | null;
   opportunity_id: string | null;
+  /** The deal (tenders row) this quotation belongs to. */
+  tender_id: string | null;
   project_name: string;
   project_reference: string | null;
   customer_reference: string | null;
@@ -467,6 +474,8 @@ export interface QuotationsTable {
   delivery_terms: string | null;
   warranty_terms: string | null;
   notes: string | null;
+  /** Proposal summary printed on the quotation's summary page. */
+  summary: string | null;
   internal_notes: string | null;
   contact_email: string | null;
   salesperson_id: string | null;
@@ -480,6 +489,16 @@ export interface QuotationsTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** The OneDrive path of the costing workbook behind the quote, if any. */
+  workbook_path: string | null;
+  costing_sheet_id: string | null;
+  costing_hash: string | null;
+  costing_applied_at: TimestampNullable;
+  costing_echo: Generated<boolean>;
+  /** Why the lines need a person's check (taken from a tab that differs from the quote). */
+  lines_review: string | null;
+  lines_checked_by: string | null;
+  lines_checked_at: TimestampNullable;
 }
 
 export interface QuotationOptionsTable {
@@ -500,6 +519,14 @@ export interface QuotationOptionsTable {
   vat_amount: NumericDefault;
   grand_total: NumericDefault;
   margin_pct: NumericNullable;
+  /** Marked "Recommended" on the printed summary page. */
+  recommended: Generated<boolean>;
+  /** Key figures for the summary page, one "Label: value" per line. */
+  highlights: string | null;
+  /** The costing tab of the workbook this option was read from. */
+  source_tab: string | null;
+  /** The reading of the archived quote PDF its items came from (PDF_READ), if any. */
+  pdf_read: number | null;
 }
 
 export interface QuotationSectionsTable {
@@ -535,6 +562,10 @@ export interface QuotationLinesTable {
   unit_price: NumericDefault;
   line_cost: NumericDefault;
   line_total: NumericDefault;
+  /** The line's place in its costing tab of the workbook. */
+  source_ref: number | null;
+  /** Made at go-live to carry a quoted price until the quote's items are known. */
+  stand_in: Generated<boolean>;
 }
 
 export interface SalesOrdersTable {
@@ -592,6 +623,8 @@ export interface SalesOrderLinesTable {
   line_cost: Numeric;
   delivered_qty: NumericDefault;
   invoiced_qty: NumericDefault;
+  /** Copied from a quote's go-live stand-in line: the order's items are not known yet. */
+  stand_in: Generated<boolean>;
 }
 
 // ---------------------------------------------------------------------------
@@ -920,6 +953,7 @@ export interface PurchaseOrdersTable {
   requisition_id: string | null;
   rfq_id: string | null;
   sales_order_id: string | null;
+  project_id: string | null;
   project_reference: string | null;
   subtotal: NumericDefault;
   vat_amount: NumericDefault;
@@ -1252,10 +1286,18 @@ export interface ProjectsTable {
   approval_round: Generated<number>;
   approval_request_id: string | null;
   description: string | null;
+  tender_id: string | null;
+  stage: Generated<ProjectStage>;
+  stage_changed_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
+  dlp_ends_on: DateNullable;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
+
+/** 1 Kick-off … 9 Closed (docs/standards.md). */
+export type ProjectStage = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 export type WbsCategory =
   'materials' | 'labour' | 'subcontract' | 'equipment' | 'engineering' | 'logistics' | 'other';
@@ -1285,6 +1327,10 @@ export interface ProjectMilestonesTable {
   invoice_id: string | null;
   sort_order: Generated<number>;
   notes: string | null;
+  stage: number | null;
+  proof_document_id: string | null;
+  proof_goods_issue_id: string | null;
+  achieved_by: string | null;
 }
 
 export type JournalStatus =
@@ -1381,6 +1427,10 @@ export interface CustomerInvoicesTable {
   sales_order_id: string | null;
   project_id: string | null;
   milestone_id: string | null;
+  goods_issue_id: string | null;
+  milestone_exception: string | null;
+  milestone_exception_by: string | null;
+  milestone_exception_at: TimestampNullable;
   original_invoice_id: string | null;
   invoice_date: DateCol;
   due_date: DateNullable;
@@ -2676,6 +2726,36 @@ export interface TendersTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** The deal ID (never restarts; continues the quotation counter). */
+  deal_no: string;
+  sales_stage: Generated<DealStage>;
+  deal_type: Generated<'project' | 'rental'>;
+  lost_reason_code: LostReasonCode | null;
+  last_activity_at: Timestamp;
+  expiry_extended_to: DateNullable;
+  expiry_extension_reason: string | null;
+  expiry_warned_at: TimestampNullable;
+}
+
+export type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
+export type LostReasonCode =
+  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'other';
+
+export interface LegacyReceiptsTable {
+  id: Generated<string>;
+  company_id: string;
+  invoice_numbers: Generated<string[]>;
+  po_number: string | null;
+  project_ref: string | null;
+  amount: string;
+  currency: Generated<string>;
+  received_on: DateNullable;
+  as_of: DateNullable;
+  source_path: string | null;
+  note: string | null;
+  voided: Generated<boolean>;
+  created_by: string | null;
+  created_at: Timestamp;
 }
 
 export interface OnedriveSourcesTable {
@@ -2709,6 +2789,25 @@ export interface OnedriveItemsTable {
   ctag: string | null;
   web_url: string | null;
   synced_ctag: string | null;
+}
+
+export interface MigrationPromotionsTable {
+  id: Generated<string>;
+  company_id: string;
+  source_type: 'tender' | 'tender_bid' | 'legacy_document' | 'legacy_receipt' | 'cutover';
+  source_id: string;
+  target_type:
+    | 'opportunity'
+    | 'quotation'
+    | 'sales_order'
+    | 'project'
+    | 'customer_invoice'
+    | 'payment'
+    | 'journal'
+    | 'purchase_order';
+  target_id: string;
+  created_by: string | null;
+  created_at: Timestamp;
 }
 
 export interface TenderBidsTable {
@@ -2875,6 +2974,8 @@ export interface DB {
   outbound_emails: OutboundEmailsTable;
   tenders: TendersTable;
   tender_bids: TenderBidsTable;
+  legacy_receipts: LegacyReceiptsTable;
+  migration_promotions: MigrationPromotionsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;

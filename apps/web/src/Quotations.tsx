@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
 import { ProposalButton, RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
+import { useQuoteWorkbook, WorkbookLinks, writeQuoteToWorkbook } from './QuoteWorkbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -45,6 +46,8 @@ import {
 interface Line {
   id: string;
   product_id: string | null;
+  /** The catalogue SKU of the linked product. */
+  product_sku?: string | null;
   model: string | null;
   description: string;
   client_reference: string | null;
@@ -64,6 +67,8 @@ interface Line {
   unit_cost_ex_works?: string;
   unit_cost_delivered?: string;
   line_cost?: string;
+  /** The line's place in its costing tab of the workbook. */
+  source_ref?: number | null;
 }
 interface Section {
   id: string;
@@ -80,6 +85,10 @@ interface Option {
   price_basis: 'delivered' | 'ex_works';
   discount_pct: string;
   discount_label: string | null;
+  /** Marked "Recommended" on the printed summary page. */
+  recommended?: boolean;
+  /** Key figures printed on the summary page, one "Label: value" per line. */
+  highlights?: string | null;
   subtotal: string;
   discount_amount: string;
   net_total: string;
@@ -89,6 +98,8 @@ interface Option {
   cost_delivered?: string;
   price_ex_works?: string;
   margin_pct?: string | null;
+  /** The workbook tab the option was read from. */
+  source_tab?: string | null;
   sections: Section[];
 }
 interface Quotation {
@@ -113,18 +124,23 @@ interface Quotation {
   delivery_terms: string | null;
   warranty_terms: string | null;
   notes: string | null;
+  /** Proposal summary printed on the summary page. */
+  summary?: string | null;
   internal_notes: string | null;
   contact_email: string | null;
   approval_amount: string | null;
   sent_at: string | null;
   sent_document_id: string | null;
   declined_reason: string | null;
+  /** The costing workbook behind the quote (OneDrive path), if any. */
+  workbook_path?: string | null;
   customer: { id: string; code: string; name: string };
   contact: { id: string; name: string } | null;
   salesperson: { id: string; display_name: string } | null;
   options: Option[];
   revisions: { id: string; revision: number; status: string }[];
   sales_order: { id: string; number: string; status: string } | null;
+  deal: { id: string; deal_no: string; title: string; status: string } | null;
   approval: {
     id: string;
     status: string;
@@ -139,6 +155,9 @@ interface Quotation {
     }[];
   } | null;
   warnings: string[];
+  /** Lines taken from a workbook tab that differs from the quote: what to check. */
+  lines_review?: string | null;
+  lines_checked_at?: string | null;
   can_see_costs: boolean;
 }
 interface Settings {
@@ -165,6 +184,8 @@ interface QuoteRow {
   min_margin_pct?: string | null;
   salesperson_name: string | null;
   option_count: string;
+  lines_review?: string | null;
+  lines_checked_at?: string | null;
 }
 
 export function QuotationList({ canCreate }: { canCreate: boolean }) {
@@ -226,6 +247,13 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
       render: (q) => date(q.quote_date),
     },
     {
+      key: 'check',
+      label: t('Lines'),
+      value: (q) => (q.lines_review && !q.lines_checked_at ? 'To check' : ''),
+      facet: true,
+      hidden: true,
+    },
+    {
       key: 'salesperson',
       label: t('Salesperson'),
       value: (q) => q.salesperson_name ?? '',
@@ -282,6 +310,7 @@ export function QuotationList({ canCreate }: { canCreate: boolean }) {
           { name: 'Sent to customer', state: { filters: { status: ['approved', 'sent'] } } },
           { name: 'Won', state: { filters: { status: ['accepted'] } } },
           { name: 'Before the ERP', state: { filters: { status: ['legacy'] } } },
+          { name: 'Lines to check', state: { filters: { check: ['To check'] } } },
         ]}
         empty={t('No quotations.')}
         actions={
@@ -301,10 +330,28 @@ function NewQuotation({ onCancel }: { onCancel: () => void }) {
   const customers = useApi<Customer[]>('/customers?status=active');
   const [customerId, setCustomerId] = useState('');
   const [projectName, setProjectName] = useState('');
+  const [tenderId, setTenderId] = useState('');
+  const deals = useApi<{ id: string; deal_no: string; title: string }[]>('/tenders?status=open');
   const action = useAction();
   return (
     <Card title="New quotation">
       <div className="form inline">
+        <select
+          value={tenderId}
+          onChange={(e) => {
+            setTenderId(e.target.value);
+            const d = deals.data?.find((x) => x.id === e.target.value);
+            if (d && !projectName.trim()) setProjectName(d.title);
+          }}
+          aria-label="Deal"
+        >
+          <option value="">New deal</option>
+          {deals.data?.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.deal_no} · {d.title}
+            </option>
+          ))}
+        </select>
         <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
           <option value="">Customer…</option>
           {customers.data?.map((c) => (
@@ -326,7 +373,7 @@ function NewQuotation({ onCancel }: { onCancel: () => void }) {
             action.run(async () => {
               const q = await api<{ id: string }>('/quotations', {
                 method: 'POST',
-                body: JSON.stringify({ customerId, projectName }),
+                body: JSON.stringify({ customerId, projectName, tenderId: tenderId || null }),
               });
               go(`/quotations/${q.id}`);
             })
@@ -357,6 +404,7 @@ type Header = {
   deliveryTerms: string;
   warrantyTerms: string;
   notes: string;
+  summary: string;
   internalNotes: string;
   contactEmail: string;
   fx: string;
@@ -375,6 +423,7 @@ function headerOf(q: Quotation): Header {
     deliveryTerms: q.delivery_terms ?? '',
     warrantyTerms: q.warranty_terms ?? '',
     notes: q.notes ?? '',
+    summary: q.summary ?? '',
     internalNotes: q.internal_notes ?? '',
     contactEmail: q.contact_email ?? '',
     fx: Object.entries(q.fx_rates ?? {})
@@ -409,6 +458,8 @@ function optionsBody(options: Option[], canCost: boolean) {
     priceBasis: o.price_basis,
     discountPct: o.discount_pct.trim() || '0',
     discountLabel: o.discount_label || null,
+    recommended: !!o.recommended,
+    highlights: o.highlights?.trim() || null,
     sections: o.sections.map((s) => ({
       title: s.title,
       description: s.description || null,
@@ -487,6 +538,7 @@ export function QuotationPage({
   const [tab, setTab] = useState(0);
   const [converting, setConverting] = useState(false);
   const action = useAction();
+  const wb = useQuoteWorkbook(q?.workbook_path);
   // Spreadsheet keys on the line tables: Enter/arrows, Ctrl+D, and pasting
   // blocks from Excel (rows past the end become new lines).
   const linesRef = useRef<HTMLDivElement>(null);
@@ -504,6 +556,21 @@ export function QuotationPage({
   if (!q || !header || !options) return <ErrorText error={error} />;
   const canCost = q.can_see_costs;
   const canEdit = canManage && (q.status === 'draft' || q.status === 'approved');
+  // A quote the customer has: its lines' wording and model can be corrected, not its prices.
+  const canDetail =
+    canManage && !canEdit && ['sent', 'accepted', 'declined', 'rejected'].includes(q.status);
+  const saved = new Map(
+    q.options.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => [l.id, l] as const))),
+  );
+  const detailEdits = options.flatMap((o) =>
+    o.sections.flatMap((s) =>
+      s.lines.filter((l) => {
+        const was = saved.get(l.id);
+        return was && ((was.model ?? '') !== (l.model ?? '') || was.description !== l.description);
+      }),
+    ),
+  );
+  const toCheck = !!q.lines_review && !q.lines_checked_at;
   const dirty =
     JSON.stringify(header) !== JSON.stringify(headerOf(q)) ||
     JSON.stringify(options) !== JSON.stringify(editableCopy(q.options));
@@ -709,6 +776,7 @@ export function QuotationPage({
           deliveryTerms: nul(header.deliveryTerms),
           warrantyTerms: nul(header.warrantyTerms),
           notes: nul(header.notes),
+          summary: nul(header.summary),
           internalNotes: nul(header.internalNotes),
           contactEmail: nul(header.contactEmail),
           ...(canCost && { fxRates: parseFx(header.fx) }),
@@ -716,7 +784,21 @@ export function QuotationPage({
         }),
       });
       setData(saved);
+      // The same edit into the costing workbook, so the quote stays one in both places.
+      if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);
       return saved;
+    });
+  /** Corrections to what lines say on a sent or accepted quote (prices stay). */
+  const saveDetails = () =>
+    action.run(async () => {
+      let last: Quotation | null = null;
+      for (const l of detailEdits)
+        last = await api<Quotation>(`/quotations/${id}/lines/${l.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ model: l.model?.trim() || null, description: l.description }),
+        });
+      if (last) setData(last);
+      return last;
     });
   const act = (path: string, body: object = {}) =>
     action.run(async () => {
@@ -768,7 +850,13 @@ export function QuotationPage({
           {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
         </h2>
         <Status value={q.status} />
+        <WorkbookLinks wb={wb} canCost={canCost} />
         <span className="grow" />
+        {canDetail && detailEdits.length > 0 && (
+          <button className="primary" onClick={saveDetails} disabled={action.busy}>
+            Save line details
+          </button>
+        )}
         {canEdit && (
           <button
             onClick={save}
@@ -853,6 +941,30 @@ export function QuotationPage({
           {w}
         </p>
       ))}
+      {toCheck && (
+        <div className="warning">
+          <p>
+            <strong>Check these lines against the archived quote.</strong> They come from the
+            costing workbook, whose totals differ from what was quoted. The quoted price is kept.
+          </p>
+          <ul>
+            {q.lines_review!.split('; ').map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          {canManage && (
+            <button onClick={() => act('lines-checked')} disabled={action.busy}>
+              Mark lines checked
+            </button>
+          )}
+        </div>
+      )}
+      {canDetail && (
+        <p className="muted">
+          Sent to the customer: you can correct a line&apos;s model and description here. To change
+          prices or quantities, make a new revision.
+        </p>
+      )}
       {q.status === 'approved' && canEdit && (
         <p className="muted">
           Approved. Changing prices, quantities, descriptions, terms or costs sends it back to draft
@@ -919,6 +1031,13 @@ export function QuotationPage({
           </Field>
           <Field label="Warranty" wide>
             <input {...h('warrantyTerms')} />
+          </Field>
+          <Field label="Proposal summary (first lines the customer reads)" wide>
+            <textarea
+              rows={3}
+              {...h('summary')}
+              placeholder="What we propose, why it fits the project, and the choice between the options."
+            />
           </Field>
           <Field label="Notes printed on the quotation (scope, exclusions)" wide>
             <textarea rows={3} {...h('notes')} />
@@ -1007,6 +1126,35 @@ export function QuotationPage({
               onChange={(e) => setOption({ discount_label: e.target.value })}
             />
           </Field>
+          <Field label="Key figures on the summary page (one 'Label: value' per line)" wide>
+            <textarea
+              rows={3}
+              value={option.highlights ?? ''}
+              disabled={!canEdit}
+              placeholder={'Pixel pitch: 1.5 mm\nResolution: 3840 × 2160\nBrightness: 800 nits'}
+              onChange={(e) => setOption({ highlights: e.target.value })}
+            />
+          </Field>
+          {options.length > 1 && (
+            <Field label="Recommended option">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={!!option.recommended}
+                  disabled={!canEdit}
+                  onChange={(e) =>
+                    setOptions(
+                      options.map((o, i) => ({
+                        ...o,
+                        recommended: i === tab ? e.target.checked : false,
+                      })),
+                    )
+                  }
+                />{' '}
+                Mark this option as recommended
+              </label>
+            </Field>
+          )}
         </div>
         {canEdit && options.length > 1 && (
           <button
@@ -1089,20 +1237,26 @@ export function QuotationPage({
                   {s.lines.map((l, li) => {
                     const set = (patch: Partial<Line>) => setLine(si, li, patch);
                     const ro = !canEdit;
+                    const words = ro && !canDetail;
                     return (
                       <tr key={l.id} className={l.print_mode === 'hidden' ? 'hidden-line' : ''}>
                         <td>
                           <input
                             value={l.model ?? ''}
-                            disabled={ro}
+                            disabled={words}
                             onChange={(e) => set({ model: e.target.value })}
                           />
+                          {l.product_sku && (
+                            <div className="muted" title="Linked to this product in the catalogue">
+                              SKU {l.product_sku}
+                            </div>
+                          )}
                         </td>
                         <td className="desc">
                           <textarea
                             rows={2}
                             value={l.description}
-                            disabled={ro}
+                            disabled={words}
                             onChange={(e) => set({ description: e.target.value })}
                           />
                         </td>
@@ -1189,7 +1343,7 @@ export function QuotationPage({
                         <td className="num">
                           <input
                             className="n"
-                            value={l.unit_price_override ?? ''}
+                            value={(l.unit_price_override ?? '').replace(/\.(\d\d\d*?)0+$/, '.$1')}
                             placeholder="auto"
                             disabled={ro}
                             onChange={(e) => set({ unit_price_override: e.target.value || null })}
@@ -1439,6 +1593,13 @@ function QuoteSummary({ q }: { q: Quotation }) {
         <dt>{t('Project')}</dt>
         <dd>
           {q.project_name || '–'}
+          {q.deal && (
+            <small>
+              <Link to={`/tenders/${q.deal.id}`}>
+                {t('Deal')} {q.deal.deal_no}
+              </Link>
+            </small>
+          )}
           {(q.project_reference || q.opportunity_id) && (
             <small>
               {q.project_reference}

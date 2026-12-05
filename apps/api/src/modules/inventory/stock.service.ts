@@ -15,7 +15,7 @@ import { likePattern } from '../../common/columns';
 import { AuditService } from '../audit/audit.service';
 import { DocumentsService, type UploadedFile } from '../documents/documents.service';
 import { renderDeliveryNotePdf } from '../sales/order-documents-pdf';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { AVAILABLE_KINDS, LedgerService, MoveInput } from './ledger.service';
 import { WarehousesService } from './warehouses.service';
 
@@ -766,7 +766,16 @@ export class StockService {
         if (['completed', 'cancelled'].includes(so.status))
           throw new ConflictException(`The sales order is ${so.status}`);
       }
-      const number = await this.sequences.next(trx, companyId, 'goods_issue');
+      // Goods out against a sales order go on a delivery note: SHA-DN-YY-DEAL-NNN.
+      const number = so
+        ? await this.sequences.next(
+            trx,
+            companyId,
+            'delivery_note',
+            new Date(),
+            await dealNoFor(trx, { salesOrderId: so.id }),
+          )
+        : await this.sequences.next(trx, companyId, 'goods_issue');
       const doc = await trx
         .insertInto('goods_issues')
         .values({

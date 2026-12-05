@@ -1,6 +1,25 @@
-import PDFDocument from 'pdfkit';
-import { drawLogo } from '../../common/brand';
-import { formatMoney } from './quotation-pdf';
+import {
+  C,
+  M,
+  addressText,
+  block,
+  cards,
+  createDoc,
+  day,
+  finish,
+  money,
+  qty,
+  signatures,
+  smallPrint,
+  type Column,
+  type Row,
+  type Running,
+  table,
+  termTiles,
+  titleBand,
+  totals,
+  unitPrice,
+} from '../../common/doc-kit';
 
 /**
  * Customer documents of a sales order that are not tax documents:
@@ -13,10 +32,6 @@ import { formatMoney } from './quotation-pdf';
  *
  * Neither ever shows a cost or margin.
  */
-
-const NAVY = '#13294b';
-const GREY = '#667085';
-const LINE = '#d0d5dd';
 
 type Address = Record<string, unknown>;
 
@@ -105,388 +120,195 @@ export interface DeliveryNotePdfData {
   }[];
 }
 
-const qty = (v: string) =>
-  Number(v).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
-const price = (v: string) =>
-  Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
-export const pdfDay = (v: string | Date) => {
-  const d = v instanceof Date ? v : new Date(`${v.slice(0, 10)}T00:00:00Z`);
-  return d.toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: v instanceof Date ? 'Asia/Dubai' : 'UTC',
-  });
-};
-const addr = (a: Address) =>
-  ['line1', 'line2', 'city', 'emirate', 'country']
-    .map((k) => (typeof a[k] === 'string' ? (a[k] as string) : ''))
-    .filter(Boolean)
-    .join(', ');
-
-function start(title: string, ref: string, author: string) {
-  const doc = new PDFDocument({
-    size: 'A4',
-    margins: { top: 40, bottom: 50, left: 40, right: 40 },
-    bufferPages: true,
-    info: { Title: `${title} ${ref}`, Author: author },
-  });
-  const chunks: Buffer[] = [];
-  doc.on('data', (c: Buffer) => chunks.push(c));
-  const done = new Promise<Buffer>((resolve, reject) => {
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', reject);
-  });
-  return { doc, done };
-}
-
-/** Logo, company block on the left; title, number and date on the right. */
-function header(
-  doc: PDFKit.PDFDocument,
-  company: CompanyBlock,
-  title: string,
-  ref: string,
-  date: string,
-) {
-  const left = 40;
-  const width = doc.page.width - 80;
-  const below = drawLogo(doc, left, 34);
-  doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(11).text(company.legal_name, left, below);
-  doc.font('Helvetica').fontSize(8.5).fillColor(GREY).text(addr(company.address));
-  if (company.vat_trn) doc.text(`TRN: ${company.vat_trn}`);
-  const headerEnd = doc.y;
-  doc.font('Helvetica-Bold').fontSize(18).fillColor(NAVY).text(title, left, 40, {
-    width,
-    align: 'right',
-  });
-  doc
-    .font('Helvetica')
-    .fontSize(9)
-    .fillColor('#000')
-    .text(`No. ${ref}`, { width, align: 'right' })
-    .text(`Date ${date}`, { width, align: 'right' });
-  doc.moveDown(2);
-  return Math.max(doc.y, headerEnd + 14, 110);
-}
-
-/** Party on the left, labelled facts on the right; returns the y below both. */
-function parties(
-  doc: PDFKit.PDFDocument,
-  top: number,
-  label: string,
-  party: string[],
-  facts: [string, string | null | undefined][],
-) {
-  const left = 40;
-  const width = doc.page.width - 80;
-  const col = width / 2 - 10;
-  doc.font('Helvetica-Bold').fontSize(9).fillColor(NAVY).text(label, left, top);
-  doc.font('Helvetica').fillColor('#000');
-  for (const p of party) doc.text(p, { width: col });
-  const leftEnd = doc.y;
-  doc.y = top;
-  for (const [k, v] of facts) {
-    if (!v) continue;
-    const y = doc.y;
-    doc
-      .font('Helvetica-Bold')
-      .fillColor(NAVY)
-      .text(k, left + col + 20, y, { width: 95 });
-    doc
-      .font('Helvetica')
-      .fillColor('#000')
-      .text(v, left + col + 115, y, { width: col - 95 });
-  }
-  return Math.max(doc.y, leftEnd) + 16;
-}
-
-type Col = { h: string; w: number; a: 'left' | 'right' | 'center' };
-
-function table(doc: PDFKit.PDFDocument, cols: Col[]) {
-  const left = 40;
-  const width = doc.page.width - 80;
-  const row = (cells: string[], opts: { bold?: boolean; fill?: string } = {}) => {
-    if (doc.y > doc.page.height - 130) doc.addPage();
-    const y = doc.y;
-    let x = left;
-    let h = 0;
-    doc
-      .font(opts.bold ? 'Helvetica-Bold' : 'Helvetica')
-      .fontSize(8.5)
-      .fillColor(opts.fill ?? '#000');
-    cells.forEach((c, i) => {
-      doc.text(c, x + 2, y, { width: cols[i].w - 4, align: cols[i].a });
-      h = Math.max(h, doc.y - y);
-      x += cols[i].w;
-    });
-    doc.y = y + h + 4;
-    doc
-      .moveTo(left, doc.y - 2)
-      .lineTo(left + width, doc.y - 2)
-      .strokeColor(LINE)
-      .stroke();
-  };
-  return {
-    head: () =>
-      row(
-        cols.map((c) => c.h),
-        { bold: true, fill: NAVY },
-      ),
-    row,
-  };
-}
-
-function finish(
-  doc: PDFKit.PDFDocument,
-  title: string,
-  ref: string,
-  watermark: string | null,
-  done: Promise<Buffer>,
-) {
-  const width = doc.page.width - 80;
-  const range = doc.bufferedPageRange();
-  for (let p = range.start; p < range.start + range.count; p++) {
-    doc.switchToPage(p);
-    // The footer sits inside the bottom margin; without this PDFKit adds a blank page.
-    doc.page.margins.bottom = 0;
-    doc
-      .fontSize(7.5)
-      .fillColor(GREY)
-      .text(
-        `${title} ${ref} · Page ${p - range.start + 1} of ${range.count}`,
-        40,
-        doc.page.height - 30,
-        { width, align: 'center', lineBreak: false },
-      );
-    if (watermark) {
-      doc.save();
-      doc.rotate(-35, { origin: [doc.page.width / 2, doc.page.height / 2] });
-      doc
-        .fontSize(64)
-        .fillColor('#b42318')
-        .opacity(0.12)
-        .text(watermark, 0, doc.page.height / 2 - 40, {
-          width: doc.page.width,
-          align: 'center',
-          lineBreak: false,
-        });
-      doc.restore();
-      doc.opacity(1);
-    }
-  }
-  doc.end();
-  return done;
-}
+/** Dates on documents: a date column as is, a timestamp in Dubai time. */
+export const pdfDay = day;
 
 function customerLines(c: CustomerBlock | null, contact: string | null) {
   if (!c) return [];
   return [
     `${c.name} (${c.code})`,
-    ...(addr(c.billing_address) ? [addr(c.billing_address)] : []),
-    ...(c.vat_trn ? [`Customer TRN: ${c.vat_trn}`] : []),
+    ...(addressText(c.billing_address) ? [addressText(c.billing_address)] : []),
+    ...(c.vat_trn ? [`Customer TRN ${c.vat_trn}`] : []),
     ...(contact ? [`Attn: ${contact}`] : []),
   ];
 }
 
 export function renderAcknowledgementPdf(d: AcknowledgementPdfData): Promise<Buffer> {
-  const title = 'ORDER ACKNOWLEDGEMENT';
   const o = d.order;
-  const { doc, done } = start(title, o.number, d.company.legal_name);
-  const left = 40;
-  const width = doc.page.width - 80;
+  const { doc, done } = createDoc(`Order acknowledgement ${o.number}`, d.company.legal_name);
+  const r: Running = { ref: `Order acknowledgement ${o.number}` };
+  const width = doc.page.width - 2 * M;
   const cur = o.currency;
-  const top = header(doc, d.company, title, o.number, pdfDay(o.order_date));
-  doc.y = parties(doc, top, 'CUSTOMER', customerLines(d.customer, d.contactName), [
-    ['Your PO', o.customer_po_number],
-    ['PO date', o.customer_po_date && pdfDay(o.customer_po_date)],
-    ['Our quotation', o.quotation_ref + (o.option_name ? ` (${o.option_name})` : '')],
-    ['Project', [o.project_name, o.project_reference].filter(Boolean).join(' · ') || null],
-    ['Requested delivery', o.requested_delivery && pdfDay(o.requested_delivery)],
+  const y = titleBand(doc, {
+    title: 'Order acknowledgement',
+    number: o.number,
+    facts: [
+      ['Date', day(o.order_date)],
+      ...(o.customer_po_number ? [['Your PO', o.customer_po_number] as [string, string]] : []),
+      ['Our quotation', o.quotation_ref],
+    ],
+  });
+  cards(doc, y, [
+    { label: 'Customer', lines: customerLines(d.customer, d.contactName) },
+    {
+      label: 'Order',
+      rows: [
+        ['PO date', o.customer_po_date && day(o.customer_po_date)],
+        ['Option', o.option_name],
+        ['Project', o.project_name],
+        ['Project ID', o.project_reference],
+        ['Requested delivery', o.requested_delivery && day(o.requested_delivery)],
+      ],
+    },
   ]);
-
   doc
-    .font('Helvetica')
+    .font('R')
     .fontSize(9)
-    .fillColor('#000')
+    .fillColor(C.ink)
     .text(
-      `We thank you for your purchase order${o.customer_po_number ? ` ${o.customer_po_number}` : ''} and confirm that we have accepted it on the terms below.`,
-      left,
+      `Thank you for your purchase order${o.customer_po_number ? ` ${o.customer_po_number}` : ''}. We confirm that we have accepted it on the terms below.`,
+      M,
       doc.y,
       { width },
     );
-  doc.moveDown(0.8);
+  doc.y += 12;
 
-  const cols: Col[] = [
-    { h: 'Model', w: 90, a: 'left' },
-    { h: 'Description', w: width - 90 - 60 - 80 - 85, a: 'left' },
-    { h: 'Qty', w: 60, a: 'right' },
-    { h: 'Unit price', w: 80, a: 'right' },
-    { h: `Amount (${cur})`, w: 85, a: 'right' },
+  const cols: Column[] = [
+    { key: 'no', title: 'No.', w: 34 },
+    { key: 'model', title: 'Model', w: 78 },
+    { key: 'desc', title: 'Description', w: width - 34 - 78 - 52 - 76 - 92 },
+    { key: 'qty', title: 'Qty', w: 52, align: 'right' },
+    { key: 'unit', title: 'Unit price', w: 76, align: 'right' },
+    { key: 'price', title: `Amount (${cur})`, w: 92, align: 'right' },
   ];
-  const t = table(doc, cols);
-  t.head();
-  for (const s of d.sections) {
+  const rows: Row[] = [];
+  d.sections.forEach((s, i) => {
     const lump = s.price_display === 'lump_sum';
-    t.row([s.title, s.description ?? '', '', '', lump ? formatMoney(s.total) : ''], {
-      bold: true,
-      fill: NAVY,
+    rows.push({
+      kind: 'section',
+      cells: {
+        no: String(i + 1).padStart(2, '0'),
+        desc: s.title,
+        price: lump ? money(s.total) : '',
+      },
+      sub: s.description,
     });
+    let k = 0;
     for (const l of s.lines) {
       if (l.print_mode === 'hidden') continue;
-      t.row([
-        l.model ?? '',
-        l.description,
-        `${qty(l.quantity)} ${l.uom}`,
-        lump ? '' : price(l.unit_price),
-        lump ? '' : formatMoney(l.line_total),
-      ]);
+      k += 1;
+      rows.push({
+        cells: {
+          no: `${i + 1}.${k}`,
+          model: l.model ?? '',
+          desc: l.description,
+          qty: `${qty(l.quantity)} ${l.uom}`,
+          unit: lump ? '' : unitPrice(l.unit_price),
+          price: lump ? '' : money(l.line_total),
+        },
+      });
     }
-  }
-  doc.moveDown(0.5);
-  const totals: [string, string, boolean][] = [];
-  if (Number(o.discount_amount) > 0)
-    totals.push(
-      [`Subtotal (${cur})`, formatMoney(o.subtotal), false],
-      [`Discount (${cur})`, `-${formatMoney(o.discount_amount)}`, false],
-    );
-  totals.push(
-    [`Total excluding VAT (${cur})`, formatMoney(o.net_total), false],
-    [`VAT ${Number(o.vat_rate)}% (${cur})`, formatMoney(o.vat_amount), false],
-    [`Total including VAT (${cur})`, formatMoney(o.grand_total), true],
-  );
-  for (const [k, v, b] of totals) {
-    const y = doc.y;
-    doc.font(b ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
-    doc.text(k, left + width - 300, y, { width: 200, align: 'right' });
-    doc.text(v, left + width - 95, y, { width: 95, align: 'right' });
-  }
+  });
+  table(doc, cols, rows, r);
 
-  const terms: [string, string | null][] = [
-    ['Incoterms', o.incoterms],
-    ['Payment', o.payment_terms],
-    ['Delivery', o.delivery_terms],
-    ['Warranty', o.warranty_terms],
-  ];
-  if (terms.some(([, v]) => v)) {
-    doc.moveDown(1.5);
-    if (doc.y > doc.page.height - 160) doc.addPage();
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(NAVY).text('Terms', left);
-    for (const [k, v] of terms) {
-      if (!v) continue;
-      const y = doc.y;
-      doc.font('Helvetica-Bold').fillColor('#000').text(k, left, y, { width: 70 });
-      doc.font('Helvetica').text(v, left + 75, y, { width: width - 75 });
-    }
-  }
-  if (o.notes) {
-    doc.moveDown(1);
-    doc.font('Helvetica-Bold').fillColor(NAVY).text('Notes', left);
-    doc.font('Helvetica').fillColor('#000').text(o.notes, { width });
-  }
-  doc.moveDown(1.2);
-  doc
-    .font('Helvetica')
-    .fontSize(8.5)
-    .fillColor(GREY)
-    .text(
-      'Please check this acknowledgement against your purchase order and tell us promptly of any difference.',
-      left,
-      doc.y,
-      { width },
-    );
-  if (d.footer) {
-    doc.moveDown(0.8);
-    doc.fontSize(8).text(d.footer, left, doc.y, { width });
-  }
-  return finish(doc, title, o.number, d.watermark, done);
+  const sums: [string, string, boolean?][] = [];
+  if (Number(o.discount_amount) > 0)
+    sums.push(['Subtotal', money(o.subtotal)], ['Discount', `– ${money(o.discount_amount)}`, true]);
+  sums.push(
+    ['Total excluding VAT', money(o.net_total)],
+    [`VAT ${Number(o.vat_rate)}%`, money(o.vat_amount)],
+  );
+  totals(doc, sums, [`Total including VAT (${cur})`, money(o.grand_total)], r);
+
+  doc.y += 6;
+  termTiles(
+    doc,
+    [
+      ['Incoterms', o.incoterms],
+      ['Payment', o.payment_terms],
+      ['Delivery', o.delivery_terms],
+      ['Warranty', o.warranty_terms],
+    ],
+    r,
+  );
+  if (o.notes) block(doc, 'Notes', o.notes, r);
+  smallPrint(
+    doc,
+    'Please check this acknowledgement against your purchase order and tell us promptly of any difference.',
+    r,
+  );
+  if (d.footer) smallPrint(doc, d.footer, r);
+  return finish(doc, done, { company: d.company, watermark: d.watermark });
 }
 
 export function renderDeliveryNotePdf(d: DeliveryNotePdfData): Promise<Buffer> {
-  const title = 'DELIVERY NOTE';
   const n = d.note;
-  const { doc, done } = start(title, n.number, d.company.legal_name);
-  const left = 40;
-  const width = doc.page.width - 80;
-  const top = header(doc, d.company, title, n.number, pdfDay(n.date));
-  const party = d.customer
-    ? customerLines(d.customer, d.contactName)
-    : [n.issued_to ?? 'Site issue'];
-  doc.y = parties(doc, top, 'DELIVER TO', party, [
-    ['Delivery address', n.delivery_address],
-    ['Sales order', n.sales_order_number],
-    ['Your PO', n.customer_po_number],
-    ['Project', [n.project_name, n.project_reference].filter(Boolean).join(' · ') || null],
-    ['Handed to', d.customer ? n.issued_to : null],
-  ]);
-
-  const cols: Col[] = [
-    { h: 'No.', w: 28, a: 'left' },
-    { h: 'Model', w: 95, a: 'left' },
-    { h: 'Description', w: width - 28 - 95 - 65 - 120, a: 'left' },
-    { h: 'Qty', w: 65, a: 'right' },
-    { h: 'Serial / lot', w: 120, a: 'left' },
-  ];
-  const t = table(doc, cols);
-  t.head();
-  d.lines.forEach((l, i) =>
-    t.row([
-      String(i + 1),
-      l.model ?? '',
-      l.description,
-      `${qty(l.quantity)} ${l.uom}`,
-      l.tracking ?? '',
-    ]),
-  );
-  if (n.notes) {
-    doc.moveDown(1);
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(NAVY).text('Notes', left);
-    doc.font('Helvetica').fillColor('#000').text(n.notes, { width });
-  }
-
-  // Signature boxes: the customer signs, stamps and dates the copy we keep.
-  doc.moveDown(2);
-  if (doc.y > doc.page.height - 170) doc.addPage();
-  const y = doc.y;
-  const box = (width - 20) / 2;
-  const boxes: [string, string[]][] = [
-    ['Delivered by (SHASHAT)', ['Name', 'Signature', 'Date']],
-    [
-      'Received in good order by (customer)',
-      [
-        `Name${n.received_by_name ? `: ${n.received_by_name}` : ''}`,
-        'Signature and company stamp',
-        `Date${n.received_on ? `: ${pdfDay(n.received_on)}` : ''}`,
-      ],
+  const { doc, done } = createDoc(`Delivery note ${n.number}`, d.company.legal_name);
+  const r: Running = { ref: `Delivery note ${n.number}` };
+  const width = doc.page.width - 2 * M;
+  const y = titleBand(doc, {
+    title: 'Delivery note',
+    number: n.number,
+    facts: [
+      ['Date', day(n.date)],
+      ...(n.sales_order_number ? [['Sales order', n.sales_order_number] as [string, string]] : []),
+      ...(n.customer_po_number ? [['Your PO', n.customer_po_number] as [string, string]] : []),
     ],
-  ];
-  boxes.forEach(([label, rows], i) => {
-    const x = left + i * (box + 20);
-    doc.rect(x, y, box, 110).strokeColor(LINE).stroke();
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(8.5)
-      .fillColor(NAVY)
-      .text(label, x + 8, y + 8, { width: box - 16 });
-    rows.forEach((r, j) => {
-      const ry = y + 34 + j * 26;
-      doc
-        .font('Helvetica')
-        .fillColor(GREY)
-        .text(r, x + 8, ry, { width: box - 16 });
-      doc
-        .moveTo(x + 8, ry + 18)
-        .lineTo(x + box - 8, ry + 18)
-        .strokeColor(LINE)
-        .stroke();
-    });
   });
-  doc.y = y + 122;
-  doc
-    .font('Helvetica')
-    .fontSize(8)
-    .fillColor(GREY)
-    .text('Please note any shortage or visible damage on this note at delivery.', left, doc.y, {
-      width,
-    });
-  return finish(doc, title, n.number, null, done);
+  cards(doc, y, [
+    {
+      label: 'Deliver to',
+      lines: d.customer ? customerLines(d.customer, d.contactName) : [n.issued_to ?? 'Site issue'],
+    },
+    {
+      label: 'Delivery',
+      rows: [
+        ['Address', n.delivery_address],
+        ['Project', n.project_name],
+        ['Project ID', n.project_reference],
+        ['Handed to', d.customer ? n.issued_to : null],
+      ],
+    },
+  ]);
+  const cols: Column[] = [
+    { key: 'no', title: 'No.', w: 34 },
+    { key: 'model', title: 'Model', w: 92 },
+    { key: 'desc', title: 'Description', w: width - 34 - 92 - 62 - 130 },
+    { key: 'qty', title: 'Qty', w: 62, align: 'right' },
+    { key: 'track', title: 'Serial / lot', w: 130 },
+  ];
+  table(
+    doc,
+    cols,
+    d.lines.map((l, i) => ({
+      cells: {
+        no: String(i + 1),
+        model: l.model ?? '',
+        desc: l.description,
+        qty: `${qty(l.quantity)} ${l.uom}`,
+        track: l.tracking ?? '',
+      },
+    })),
+    r,
+  );
+  doc.y += 18;
+  if (n.notes) block(doc, 'Notes', n.notes, r);
+  // The customer signs, stamps and dates the copy we keep.
+  signatures(
+    doc,
+    [
+      { label: 'Delivered by (SHASHAT)', rows: ['Name', 'Signature', 'Date'] },
+      {
+        label: 'Received in good order by (customer)',
+        rows: [
+          `Name${n.received_by_name ? `: ${n.received_by_name}` : ''}`,
+          'Signature and company stamp',
+          `Date${n.received_on ? `: ${day(n.received_on)}` : ''}`,
+        ],
+      },
+    ],
+    r,
+  );
+  smallPrint(doc, 'Please note any shortage or visible damage on this note at delivery.', r);
+  return finish(doc, done, { company: d.company });
 }

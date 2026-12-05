@@ -181,7 +181,7 @@ describe('supply chain (e2e)', () => {
         .post('/suppliers')
         .send({ name: 'Shenzhen Panels Ltd', currency: 'USD', country: 'China', leadTimeDays: 28 })
         .expect(201);
-      expect(a.body).toMatchObject({ code: 'SUP-00001', status: 'prospective' });
+      expect(a.body).toMatchObject({ code: 'SHA-SUP-0001', status: 'prospective' });
       ledSupplier = a.body.id;
       const b = await buyer
         .post('/suppliers')
@@ -746,7 +746,7 @@ describe('supply chain (e2e)', () => {
           ],
         })
         .expect(201);
-      expect(gi.body.number).toMatch(/^GI-/);
+      expect(gi.body.number).toMatch(/^SHA-DN-\d{2}-(\d+-)?\d{3}$/);
       const sol = await t.db
         .selectFrom('sales_order_lines')
         .select('delivered_qty')

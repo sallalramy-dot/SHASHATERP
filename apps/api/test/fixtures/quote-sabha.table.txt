@@ -1,0 +1,43 @@
+SHASHAT Electronic Manufacturing
+Quote Ref: SHA-QT-26-653
+No.                  Model                                                                                                 Description                                                       Quantity         Price
+                                                                                                          Al Ain Outdoor Video Wall
+                                                                            Screen (6x5 of 7.8 mm LawnLED Video Wall Configuration)
+                                                                         Screen Size:(WxH): 6,000 x 5,000 meters - Equvelient to SQM: 30                      m2
+                                                                                                          Screen Resolution (WxH): 768 x 640 px
+                                              SHASHAT's LawnLED OUT represent a high-brightness outdoor LED where A stands for All Aluminum                       cabinet  include  cabinet
+                                              structure, PDU & module back cover.
+                                              Real Pixel Pitch: 7.81 mm
+                                              Pixel Density: 16,384 Pixel / m2
+                                              LED Arrangment: 3 IN 1 SMD Gold wire
+                                              Cabinet parameters
+                                              Size (wxhxd): 1000x1000x90mm also available in 1000x500 or 500x1000 to fit all proposed sizes.
+                                              Resolution (pixels): 128 x 128 pixels
+                                              Modules Arrangment: 4x2 Modules.
+1    LawnLED-P7.8-OUT-A-M                     Module Size: 500 x 250 mm.                                                                                                                           30
+                                              Module Resolution: 64x32 pixels.
+                                              Brightness level: Max brightness 8,000 nits
+                                              Contrast: 10000:1
+                                              Referesh Rate: 7680Hz
+                                              Viewing Angle: 160 / 140*                                                                                                                                       AED 195,598.81
+                                              Power Consumption per cabinet: Max 700 Watt, average 210 Watt
+                                              Weight per cabinet: 28 kg
+                                              Maintenance Method: Front & Rear Access.
+                                              Lifetime at 50% Brightness: 100,000 hours
+                                              Internal Cabling between LED Cabinets.
+2    Cabling 7.8 PP                           Internal Power cabling looping between the LED cabinets & connecting to main power box rear side of the screen.                                      1
+                                              Internal Data cabling looping between cabinets & new main cables connecting to server rack inside the building.
+3    Screen LED Controller                    Novastar LED Screen Internal controller.(TB60)                                                                                                       1
+                                              Novastar LED controller to Manage the screen configuration, setting, brightness, screen working schedules
+4    Spare Parts                              Comprehensive Spare parts kit included on site & to be maintained during the 3 years full warranty              period.                              1
+                                                                                Mounting Steel Structure Works & Electrical Works
+5    Steel Structure Works                    Fabricate, Supply & Installation of Steel support structure for LED screen                                                                           1
+                                              Structure design calculation
+6    Structure Installation                   Access equipment for steel support structure                                                                                                         1
+                                              installation.                                                                                                                                                   AED 75,000.00
+7                    Cladding                 Top, bottom & sides cladding with ACM(PE)                                                                                                            1
+                                              sheet
+8    Electrical Works                         Electrical DB Box IP 68 with suitable breakers & wiring to the               screen  electrical  requirements.                                       1
+                                              Pulling of power cable with 5 meters from screen location.
+                                                                                                                                                                       Total  Amount:                 AED     270,598.81
+Note: VAT** will be applicable on invoicing.

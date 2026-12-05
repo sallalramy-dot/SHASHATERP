@@ -4,6 +4,7 @@ import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-conte
 import { zbody } from '../../common/zod-validation.pipe';
 import { day, num, positive, text } from '../procurement/procurement.controller';
 import { MaintenanceService } from './maintenance.service';
+import { reportPeriod } from '../../common/query-dates';
 
 const uuid = z.string().uuid();
 const optUuid = uuid.nullable().optional();
@@ -355,6 +356,7 @@ export class MaintenanceController {
   @Get('reports/reliability')
   @RequirePermissions('maintenance.read')
   reliability(@Ctx() ctx: RequestContext, @Query('from') from: string, @Query('to') to: string) {
+    reportPeriod(from, to);
     return this.maintenance.reliabilityReport(ctx, from, to);
   }
 }

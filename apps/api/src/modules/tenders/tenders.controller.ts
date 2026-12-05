@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { Ctx, RequestContext } from '../../common/auth-context';
 import { zbody } from '../../common/zod-validation.pipe';
 import { TendersService } from './tenders.service';
+import { GoLiveService } from './go-live.service';
 
 const text = (max = 300) => z.string().trim().max(max).nullable().optional();
 const bid = z.object({
@@ -48,6 +49,8 @@ const tender = z.object({
   reviewNote: text(2000),
   probability: z.number().int().min(0).max(100).optional(),
   masterSheetPath: text(1000),
+  salesStage: z.enum(['new', 'presales', 'quoted', 'negotiation', 'on_hold']).optional(),
+  dealType: z.enum(['project', 'rental']).optional(),
 });
 const create = tender.extend({
   title: z.string().trim().min(1).max(300),
@@ -60,21 +63,126 @@ const listQuery = z.object({
     .transform((v) => v === 'true')
     .optional(),
   search: z.string().max(200).optional(),
+  stage: z
+    .enum(['quoted', 'ordered', 'partly_invoiced', 'invoiced', 'part_paid', 'paid', 'cancelled'])
+    .optional(),
+});
+const receipt = z.object({
+  invoiceNumbers: z.array(z.string().trim().min(3).max(40)).max(30).optional(),
+  poNumber: text(100),
+  projectRef: text(60),
+  amount: z.string().regex(/^\d{1,16}(\.\d{1,2})?$/),
+  currency: z
+    .string()
+    .regex(/^[A-Z]{3}$/)
+    .optional(),
+  receivedOn: z.string().date().nullable().optional(),
+  asOf: z.string().date().nullable().optional(),
+  sourcePath: text(1000),
+  note: text(2000),
+  replacePo: z.boolean().optional(),
 });
 const award = z.object({ bidId: z.string().uuid(), note: text(2000) });
-const close = z.object({
-  outcome: z.enum(['lost', 'cancelled']),
-  reason: z.string().trim().min(1).max(2000),
+const close = z
+  .object({
+    outcome: z.enum(['lost', 'cancelled']),
+    // Why it was lost, from a fixed list (required when lost).
+    reasonCode: z
+      .enum(['price', 'spec', 'timing', 'integrator_lost', 'no_decision', 'expired', 'other'])
+      .optional(),
+    reason: z.string().trim().max(2000).optional(),
+  })
+  .refine((b) => b.outcome !== 'lost' || !!b.reasonCode, {
+    message: 'Choose why the deal was lost',
+    path: ['reasonCode'],
+  })
+  .refine((b) => b.outcome !== 'cancelled' || !!b.reason?.trim(), {
+    message: 'Say why the deal was cancelled',
+    path: ['reason'],
+  });
+const extend = z.object({
+  until: z.string().date(),
+  reason: z.string().trim().min(3).max(2000),
 });
 
 /** Tenders and their integrator bids. Readable with the pipeline or quotations. */
 @Controller()
 export class TendersController {
-  constructor(private readonly tenders: TendersService) {}
+  constructor(
+    private readonly tenders: TendersService,
+    private readonly goLive: GoLiveService,
+  ) {}
+
+  /**
+   * Make the pre-ERP inquiries from `from` on live ERP documents, with open
+   * receivables as opening balances at `cutover`. dryRun reports without
+   * changing anything.
+   */
+  @Post('tenders/go-live')
+  runGoLive(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          from: z.string().date(),
+          cutover: z.string().date().nullable().optional(),
+          dryRun: z.boolean(),
+        }),
+      ),
+    )
+    b: { from: string; cutover?: string | null; dryRun: boolean },
+  ) {
+    return this.goLive.run(ctx, b);
+  }
 
   @Get('tenders')
   list(@Ctx() ctx: RequestContext, @Query(zbody(listQuery)) q: z.infer<typeof listQuery>) {
     return this.tenders.list(ctx, q);
+  }
+
+  @Get('tenders/coverage')
+  coverage(@Ctx() ctx: RequestContext) {
+    return this.tenders.coverage(ctx);
+  }
+
+  @Post('tenders/receipts')
+  addReceipt(@Ctx() ctx: RequestContext, @Body(zbody(receipt)) b: z.infer<typeof receipt>) {
+    return this.tenders.addReceipt(ctx, b);
+  }
+
+  @Post('tenders/receipts/:id/void')
+  voidReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ reason: z.string().trim().min(1).max(500) }))) b: { reason: string },
+  ) {
+    return this.tenders.voidReceipt(ctx, id, b.reason);
+  }
+
+  @Post('tenders/receipts/:id/link')
+  linkReceipt(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          projectRef: z
+            .string()
+            .trim()
+            .regex(/^SHA-QT-\d\d-\d{3,4}$/i),
+          note: z.string().trim().max(500).nullable().optional(),
+        }),
+      ),
+    )
+    b: { projectRef: string; note?: string | null },
+  ) {
+    return this.tenders.linkReceipt(ctx, id, b.projectRef, b.note);
+  }
+
+  /** The pipeline by deal stage, each deal counted once. */
+  @Get('tenders/pipeline')
+  pipeline(@Ctx() ctx: RequestContext) {
+    return this.tenders.pipeline(ctx);
   }
 
   @Get('tenders/integrators')
@@ -134,7 +242,17 @@ export class TendersController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body(zbody(close)) b: z.infer<typeof close>,
   ) {
-    return this.tenders.close(ctx, id, b.outcome, b.reason);
+    return this.tenders.close(ctx, id, b.outcome, b.reason ?? '', b.reasonCode);
+  }
+
+  /** Keep a long-running deal open past its 1-year expiry. */
+  @Post('tenders/:id/extend')
+  extend(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(extend)) b: z.infer<typeof extend>,
+  ) {
+    return this.tenders.extendExpiry(ctx, id, b.until, b.reason);
   }
 
   @Post('tenders/:id/bids/:bidId/likely')

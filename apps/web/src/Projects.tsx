@@ -61,6 +61,39 @@ interface Milestone {
   invoice_number: string | null;
   invoice_status: string | null;
   notes: string | null;
+  stage: number | null;
+  proof_document_id: string | null;
+  proof_file_name: string | null;
+  proof_goods_issue_id: string | null;
+  proof_delivery_note: string | null;
+}
+interface LinkedDocs {
+  quotations: { id: string; number: string; revision: number; status: string; party: string }[];
+  purchase_orders: {
+    id: string;
+    number: string;
+    status: string;
+    total: string;
+    currency: string;
+    party: string;
+  }[];
+  receipts: { id: string; number: string; purchase_order_number: string; date: string }[];
+  deliveries: {
+    id: string;
+    number: string;
+    received_on: string | null;
+    pod_document_id: string | null;
+  }[];
+  invoices: {
+    id: string;
+    kind: string;
+    number: string | null;
+    status: string;
+    total: string;
+    currency: string;
+    milestone_id: string | null;
+    delivery_note: string | null;
+  }[];
 }
 interface Project extends ProjectRow {
   customer_id: string | null;
@@ -72,6 +105,13 @@ interface Project extends ProjectRow {
   wbs: Wbs[];
   milestones: Milestone[];
   approval: ApprovalSummary | null;
+  tender_id: string | null;
+  deal_no: string | null;
+  stage: number;
+  includes_installation: boolean;
+  dlp_ends_on: string | null;
+  stages: Record<string, string>;
+  documents: LinkedDocs;
 }
 interface Costs {
   contract_value: string;
@@ -381,8 +421,17 @@ export function ProjectPage({
           ))}
       </div>
       <ErrorText error={action.error} />
+      <StageBar project={p} canManage={canManage} onSaved={refresh} />
       <Card>
         <dl className="facts">
+          <dt>Deal</dt>
+          <dd>
+            {p.tender_id ? <Link to={`/tenders/${p.tender_id}`}>Deal {p.deal_no}</Link> : '–'}
+          </dd>
+          <dt>Installation and T&amp;C</dt>
+          <dd>
+            {p.includes_installation ? 'In the contract' : 'Not in the contract (stage 6 skipped)'}
+          </dd>
           <dt>Customer</dt>
           <dd>
             {p.customer_id ? (
@@ -462,6 +511,7 @@ export function ProjectPage({
           />
         </>
       )}
+      {tab === 'plan' && <LinkedDocsCard d={p.documents} />}
       {tab === 'costs' && costs.data && <CostsCard c={costs.data} />}
       {tab === 'ledger' && <ProjectLedger id={id} />}
       <RecordTimeline entityType="project" entityId={id} />
@@ -681,6 +731,7 @@ function MilestonesCard({
       dueDate: m.due_date ?? '',
       billingPct: plain(m.billing_pct),
       amount: plain(m.amount),
+      stage: m.stage ? String(m.stage) : '',
       locked: m.status !== 'planned',
     }));
   const [rows, setRows] = useState(toRows);
@@ -711,7 +762,7 @@ function MilestonesCard({
           <thead>
             <tr>
               <th>Milestone</th>
-              <th>WBS</th>
+              <th>Stage</th>
               <th>Due</th>
               <th className="num">Billing</th>
               <th>Status</th>
@@ -725,7 +776,7 @@ function MilestonesCard({
                   {m.name}
                   {m.notes && <div className="muted small">{m.notes}</div>}
                 </td>
-                <td>{m.wbs_code ?? '–'}</td>
+                <td>{m.stage ? `${m.stage} ${project.stages[m.stage]}` : '–'}</td>
                 <td>{date(m.due_date)}</td>
                 <td className="num">
                   {money(m.billing_amount)}
@@ -734,6 +785,11 @@ function MilestonesCard({
                 <td>
                   <Status value={m.status} />
                   {m.achieved_at && <div className="muted small">{date(m.achieved_at)}</div>}
+                  {(m.proof_file_name || m.proof_delivery_note) && (
+                    <div className="muted small">
+                      Proof: {m.proof_file_name ?? `signed ${m.proof_delivery_note}`}
+                    </div>
+                  )}
                 </td>
                 <td>
                   {m.invoice_id ? (
@@ -742,21 +798,14 @@ function MilestonesCard({
                     </Link>
                   ) : (
                     <>
-                      {canManage && m.status === 'planned' && project.status === 'active' && (
-                        <button
-                          disabled={action.busy}
-                          onClick={() =>
-                            action.run(async () =>
-                              onSaved(
-                                await post<Project>(
-                                  `/projects/${project.id}/milestones/${m.id}/achieve`,
-                                ),
-                              ),
-                            )
-                          }
-                        >
-                          Mark achieved
-                        </button>
+                      {canManage &&
+                        m.status === 'planned' &&
+                        project.status === 'active' &&
+                        (!m.stage || project.stage >= m.stage) && (
+                          <MarkDone project={project} milestone={m} onSaved={onSaved} />
+                        )}
+                      {m.status === 'planned' && m.stage && project.stage < m.stage && (
+                        <span className="muted small">At stage {m.stage}</span>
                       )}
                       {canInvoice && m.status === 'achieved' && Number(m.billing_amount) > 0 && (
                         <button
@@ -797,6 +846,24 @@ function MilestonesCard({
     );
   return (
     <Card title="Milestones and billing plan">
+      <TemplatePicker
+        projectId={project.id}
+        onPick={(ms) =>
+          setRows([
+            ...rows.filter((r) => r.locked),
+            ...ms.map((m) => ({
+              id: undefined,
+              name: m.name,
+              wbsCode: '',
+              dueDate: m.dueDate ?? '',
+              billingPct: m.billingPct ?? '',
+              amount: '',
+              stage: m.stage ? String(m.stage) : '',
+              locked: false,
+            })),
+          ])
+        }
+      />
       <p className="muted small">
         Bill by percentage of the contract value or by a fixed amount. Achieved and invoiced
         milestones cannot change.
@@ -805,6 +872,7 @@ function MilestonesCard({
         <thead>
           <tr>
             <th>Milestone</th>
+            <th>Earned at stage</th>
             <th>WBS code</th>
             <th>Due</th>
             <th className="num">%</th>
@@ -821,6 +889,20 @@ function MilestonesCard({
                   disabled={r.locked}
                   onChange={(e) => set(i, 'name', e.target.value)}
                 />
+              </td>
+              <td>
+                <select
+                  value={r.stage}
+                  disabled={r.locked}
+                  onChange={(e) => set(i, 'stage', e.target.value)}
+                >
+                  <option value="">–</option>
+                  {Object.entries(project.stages).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {k} {v}
+                    </option>
+                  ))}
+                </select>
               </td>
               <td>
                 <input
@@ -874,6 +956,7 @@ function MilestonesCard({
                       dueDate: '',
                       billingPct: '',
                       amount: '',
+                      stage: '',
                       locked: false,
                     },
                   ])
@@ -902,6 +985,7 @@ function MilestonesCard({
                     dueDate: r.dueDate || null,
                     billingPct: r.billingPct || null,
                     amount: r.amount || null,
+                    stage: r.stage ? Number(r.stage) : null,
                   })),
                 }),
               });
@@ -1053,5 +1137,249 @@ function ProjectLedger({ id }: { id: string }) {
         </table>
       </div>
     </Card>
+  );
+}
+
+/** The 9 project stages, the current one highlighted, and a control to move. */
+function StageBar({
+  project,
+  canManage,
+  onSaved,
+}: {
+  project: Project;
+  canManage: boolean;
+  onSaved: (p?: Project) => Promise<void>;
+}) {
+  const action = useAction();
+  const stages = Object.entries(project.stages)
+    .map(([k, v]) => ({ n: Number(k), name: v }))
+    .filter((s) => s.n !== 6 || project.includes_installation);
+  const next = stages.find((s) => s.n > project.stage);
+  const move = (stage: number) => {
+    let note: string | null = null;
+    if (stage < project.stage) {
+      note = window.prompt('Why does the project go back a stage?');
+      if (!note) return;
+    }
+    let dlpEndsOn: string | undefined;
+    if (stage === 8) dlpEndsOn = window.prompt('Warranty / DLP ends on (YYYY-MM-DD)?') ?? undefined;
+    void action.run(async () =>
+      onSaved(
+        await post<Project>(`/projects/${project.id}/stage`, {
+          stage,
+          ...(note && { note }),
+          ...(dlpEndsOn && { dlpEndsOn }),
+        }),
+      ),
+    );
+  };
+  const editable = canManage && !['cancelled', 'closed'].includes(project.status);
+  return (
+    <Card title="Project stage">
+      <ol className="stage-bar" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: 0 }}>
+        {stages.map((s) => (
+          <li
+            key={s.n}
+            style={{
+              listStyle: 'none',
+              ...(s.n === project.stage && {
+                background: 'var(--primary)',
+                color: '#fff',
+                fontWeight: 600,
+              }),
+              ...(s.n < project.stage && { background: 'var(--primary-soft)' }),
+            }}
+            className="tag"
+            aria-current={s.n === project.stage ? 'step' : undefined}
+          >
+            {s.n < project.stage ? '✓ ' : ''}
+            {s.n} {s.name}
+          </li>
+        ))}
+      </ol>
+      {project.dlp_ends_on && <p className="muted small">DLP ends {date(project.dlp_ends_on)}</p>}
+      {editable && (
+        <div className="toolbar">
+          {next && (
+            <button className="primary" disabled={action.busy} onClick={() => move(next.n)}>
+              Move to {next.n} {next.name}
+            </button>
+          )}
+          <select
+            value=""
+            aria-label="Go to stage"
+            onChange={(e) => e.target.value && move(Number(e.target.value))}
+          >
+            <option value="">Go to stage…</option>
+            {stages
+              .filter((s) => s.n !== project.stage)
+              .map((s) => (
+                <option key={s.n} value={s.n}>
+                  {s.n} {s.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
+  );
+}
+
+/** Mark a milestone done: pick the proof (a project document or a signed delivery note). */
+function MarkDone({
+  project,
+  milestone,
+  onSaved,
+}: {
+  project: Project;
+  milestone: Milestone;
+  onSaved: (p?: Project) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [proof, setProof] = useState('');
+  const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
+    open ? `/documents?entityType=project&entityId=${project.id}` : null,
+  );
+  const action = useAction();
+  if (!open) return <button onClick={() => setOpen(true)}>Mark done…</button>;
+  const signed = project.documents.deliveries.filter((d) => d.pod_document_id);
+  return (
+    <div>
+      <select value={proof} onChange={(e) => setProof(e.target.value)} aria-label="Proof">
+        <option value="">Proof…</option>
+        {signed.map((d) => (
+          <option key={d.id} value={`gi:${d.id}`}>
+            Signed delivery note {d.number}
+          </option>
+        ))}
+        {docs.data?.map((d) => (
+          <option key={d.id} value={`doc:${d.id}`}>
+            {d.file_name}
+            {d.category ? ` (${d.category})` : ''}
+          </option>
+        ))}
+      </select>{' '}
+      <button
+        className="primary"
+        disabled={!proof || action.busy}
+        onClick={() =>
+          action.run(async () => {
+            const [kind, id] = proof.split(':');
+            await onSaved(
+              await post<Project>(`/projects/${project.id}/milestones/${milestone.id}/achieve`, {
+                ...(kind === 'gi' ? { proofGoodsIssueId: id } : { proofDocumentId: id }),
+              }),
+            );
+            setOpen(false);
+          })
+        }
+      >
+        Done
+      </button>{' '}
+      <button onClick={() => setOpen(false)}>Cancel</button>
+      {docs.data && !docs.data.length && !signed.length && (
+        <div className="muted small">Upload the certificate or PO under Files first.</div>
+      )}
+      <ErrorText error={action.error} />
+    </div>
+  );
+}
+
+/** Every document of the project: quotes, supplier POs and receipts, deliveries, invoices. */
+function LinkedDocsCard({ d }: { d: LinkedDocs }) {
+  const rows: { group: string; to: string | null; label: string; detail: string }[] = [
+    ...d.quotations.map((q) => ({
+      group: 'Quotation',
+      to: `/quotations/${q.id}`,
+      label: `${q.number}${q.revision ? ` R${q.revision}` : ''}`,
+      detail: `${q.party} · ${labelOf(q.status)}`,
+    })),
+    ...d.purchase_orders.map((po) => ({
+      group: 'Supplier PO',
+      to: `/purchase-orders/${po.id}`,
+      label: po.number,
+      detail: `${po.party} · ${labelOf(po.status)} · ${money(po.total, po.currency)}`,
+    })),
+    ...d.receipts.map((r) => ({
+      group: 'Goods received',
+      to: null,
+      label: r.number,
+      detail: `PO ${r.purchase_order_number} · ${date(r.date)}`,
+    })),
+    ...d.deliveries.map((g) => ({
+      group: 'Delivery note',
+      to: null,
+      label: g.number,
+      detail: g.pod_document_id
+        ? `signed${g.received_on ? ` ${date(g.received_on)}` : ''}`
+        : 'not signed yet',
+    })),
+    ...d.invoices.map((i) => ({
+      group: i.kind === 'credit_note' ? 'Credit note' : 'Invoice',
+      to: `/invoices/${i.id}`,
+      label: i.number ?? 'Draft',
+      detail: `${labelOf(i.status)} · ${money(i.total, i.currency)}${i.milestone_id ? ' · milestone' : ''}${i.delivery_note ? ` · ${i.delivery_note}` : ''}`,
+    })),
+  ];
+  return (
+    <Card title="Project documents">
+      {rows.length === 0 ? (
+        <p className="muted">No documents yet.</p>
+      ) : (
+        <table className="lines">
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td className="muted">{r.group}</td>
+                <td>{r.to ? <Link to={r.to}>{r.label}</Link> : r.label}</td>
+                <td className="muted">{r.detail}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  );
+}
+
+interface TemplateMilestone {
+  name: string;
+  billingPct?: string | null;
+  stage?: number | null;
+  dueDate?: string | null;
+}
+
+/** Start the billing plan from the payment terms or a template. */
+function TemplatePicker({
+  projectId,
+  onPick,
+}: {
+  projectId: string;
+  onPick: (m: TemplateMilestone[]) => void;
+}) {
+  const { data } = useApi<{ key: string; label: string; milestones: TemplateMilestone[] }[]>(
+    `/projects/${projectId}/milestone-templates`,
+  );
+  if (!data?.length) return null;
+  return (
+    <div className="toolbar">
+      <select
+        value=""
+        aria-label="Start from a template"
+        onChange={(e) => {
+          const t = data.find((x) => x.key === e.target.value);
+          if (t) onPick(t.milestones);
+        }}
+      >
+        <option value="">Start from…</option>
+        {data.map((t) => (
+          <option key={t.key} value={t.key}>
+            {t.label}
+          </option>
+        ))}
+      </select>
+      <span className="muted small">Replaces the milestones not yet done; save to keep.</span>
+    </div>
   );
 }

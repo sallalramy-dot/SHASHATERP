@@ -41,7 +41,148 @@ interface Summary {
   weighted_value: string;
 }
 
+interface DealCard {
+  id: string;
+  deal_no: string;
+  title: string;
+  end_client: string | null;
+  integrators: string;
+  sales_stage: string;
+  probability: number;
+  value: number;
+  currency: string;
+  expires_on: string | null;
+}
+interface DealStageSummary {
+  stage: string;
+  count: number;
+  value: number;
+  weighted: number;
+}
+const DEAL_COLUMNS = ['new', 'presales', 'quoted', 'negotiation', 'on_hold', 'won'] as const;
+const DEAL_COLUMN_LABEL: Record<string, string> = {
+  new: 'New',
+  presales: 'Presales',
+  quoted: 'Quoted',
+  negotiation: 'Negotiation',
+  on_hold: 'On hold',
+  won: 'Won (90 days)',
+};
+
+/**
+ * The sales pipeline: one card per deal, however many quotes and bidders it
+ * has, so a requirement quoted to three integrators counts once.
+ */
 export function Pipeline({
+  canEdit,
+  customerFilter,
+}: {
+  canEdit: boolean;
+  customerFilter?: string;
+}) {
+  if (customerFilter) return <OpportunityBoard canEdit={canEdit} customerFilter={customerFilter} />;
+  return <DealBoard canEdit={canEdit} />;
+}
+
+function DealBoard({ canEdit }: { canEdit: boolean }) {
+  const list = useApi<DealCard[]>('/tenders?status=open');
+  const summary = useApi<DealStageSummary[]>('/tenders/pipeline');
+  const action = useAction();
+  const move = (d: DealCard, stage: string) =>
+    action.run(async () => {
+      await api(`/tenders/${d.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ salesStage: stage }),
+      });
+      await Promise.all([list.reload(), summary.reload()]);
+    });
+  const open = summary.data?.filter((x) => x.stage !== 'won') ?? [];
+  return (
+    <section>
+      <div className="toolbar">
+        <h2>Sales pipeline</h2>
+        <span className="muted">
+          {open.reduce((a, x) => a + x.count, 0)} open deals ·{' '}
+          {money(
+            open.reduce((a, x) => a + x.value, 0),
+            'AED',
+          )}{' '}
+          · weighted{' '}
+          {money(
+            open.reduce((a, x) => a + x.weighted, 0),
+            'AED',
+          )}
+        </span>
+        <span className="grow" />
+        {canEdit && <Link to="/tenders">New deal</Link>}
+      </div>
+      <LeadsByYear />
+      <ErrorText error={list.error ?? action.error} />
+      <div className="board">
+        {DEAL_COLUMNS.map((stage) => {
+          const s = summary.data?.find((x) => x.stage === stage);
+          const items = list.data?.filter((d) => d.sales_stage === stage) ?? [];
+          return (
+            <div key={stage} className={`column column-${stage}`}>
+              <div className="column-head">
+                <div className="column-title">
+                  <strong>{DEAL_COLUMN_LABEL[stage]}</strong>
+                  <span className="count">{s?.count ?? 0}</span>
+                </div>
+                <span className="column-value">{money(s?.value, 'AED')}</span>
+                {stage !== 'won' && Number(s?.weighted ?? 0) > 0 && (
+                  <span className="muted small">weighted {money(s?.weighted)}</span>
+                )}
+              </div>
+              {stage === 'won' ? (
+                <p className="column-empty">
+                  <Link to="/tenders">See won deals</Link>
+                </p>
+              ) : (
+                items.length === 0 && <p className="column-empty">No deals</p>
+              )}
+              {items.map((d) => (
+                <div key={d.id} className="opp">
+                  <a className="opp-title" href={`#/tenders/${d.id}`}>
+                    {d.title}
+                  </a>
+                  <div className="muted">
+                    Deal {d.deal_no}
+                    {d.end_client ? ` · ${d.end_client}` : ''}
+                  </div>
+                  {d.integrators && <div className="muted small">{d.integrators}</div>}
+                  <div className="opp-value">
+                    <span>{money(d.value, d.currency)}</span>
+                    <span className="prob" title="Chance of winning">
+                      {d.probability}%
+                    </span>
+                  </div>
+                  {d.expires_on && <div className="muted">Expires {date(d.expires_on)}</div>}
+                  {canEdit && (
+                    <select
+                      value={d.sales_stage}
+                      onChange={(e) => move(d, e.target.value)}
+                      aria-label="Move to stage"
+                    >
+                      {DEAL_COLUMNS.filter((x) => x !== 'won').map((x) => (
+                        <option key={x} value={x}>
+                          {DEAL_COLUMN_LABEL[x]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** A customer's own opportunities (opened from the customer page). */
+function OpportunityBoard({
   canEdit,
   customerFilter,
 }: {

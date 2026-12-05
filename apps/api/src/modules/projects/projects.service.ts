@@ -9,7 +9,7 @@ import {
 import Decimal from 'decimal.js';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
-import type { DB, ProjectStatus, WbsCategory } from '../../database/schema';
+import type { DB, ProjectStage, ProjectStatus, WbsCategory } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { emitEvent } from '../../common/domain-events';
 import { isUuid, likePattern } from '../../common/columns';
@@ -18,6 +18,8 @@ import { AuditService } from '../audit/audit.service';
 import { PostingService } from '../finance/posting.service';
 import { SequencesService } from '../organization/sequences.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
+import { MILESTONE_TEMPLATES, milestonesFromTerms } from './payment-terms';
+import { DEAL_REF } from '../tenders/deal-activity';
 
 export interface ProjectInput {
   code?: string;
@@ -31,6 +33,8 @@ export interface ProjectInput {
   endDate?: string | null;
   contractValue?: string;
   description?: string | null;
+  /** Installation and T&C are in the deal's terms (stage 6 applies). */
+  includesInstallation?: boolean;
 }
 
 export interface WbsInput {
@@ -50,6 +54,38 @@ export interface MilestoneInput {
   billingPct?: string | null;
   amount?: string | null;
   notes?: string | null;
+  /** The project stage that earns the milestone (1–9). */
+  stage?: number | null;
+}
+
+/** The 9 project stages (docs/standards.md). */
+export const PROJECT_STAGES: Record<ProjectStage, string> = {
+  1: 'Kick-off / PO received',
+  2: 'Engineering / submittals',
+  3: 'Procurement',
+  4: 'Production / assembly',
+  5: 'Delivery',
+  6: 'Installation and T&C',
+  7: 'Handover',
+  8: 'Warranty / DLP',
+  9: 'Closed',
+};
+
+/**
+ * Default billing milestones (Rami, 2026-12-03): 30 % advance with the PO,
+ * 60 % on delivery, 5 % on T&C, 5 % on handover. Without installation the
+ * T&C share moves to handover.
+ */
+export function defaultMilestones(includesInstallation: boolean, deliveryDate?: string | null) {
+  const out: MilestoneInput[] = [
+    { name: 'Advance payment on purchase order', billingPct: '30', stage: 1 },
+    { name: 'Delivery (signed delivery note)', billingPct: '60', stage: 5, dueDate: deliveryDate },
+  ];
+  if (includesInstallation) {
+    out.push({ name: 'Testing and commissioning certificate', billingPct: '5', stage: 6 });
+    out.push({ name: 'Handover certificate', billingPct: '5', stage: 7 });
+  } else out.push({ name: 'Handover certificate', billingPct: '10', stage: 7 });
+  return out;
 }
 
 const TRANSITIONS: Partial<Record<ProjectStatus, ProjectStatus[]>> = {
@@ -145,11 +181,13 @@ export class ProjectsService implements OnModuleInit {
       .leftJoin('customers as c', 'c.id', 'p.customer_id')
       .leftJoin('users as pm', 'pm.id', 'p.project_manager_id')
       .leftJoin('sales_orders as so', 'so.id', 'p.sales_order_id')
+      .leftJoin('tenders as t', 't.id', 'p.tender_id')
       .selectAll('p')
       .select([
         'c.name as customer_name',
         'pm.display_name as project_manager_name',
         'so.number as sales_order_number',
+        't.deal_no',
       ])
       .where('p.company_id', '=', ctx.companyId!)
       .orderBy('p.created_at', 'desc')
@@ -161,6 +199,7 @@ export class ProjectsService implements OnModuleInit {
         eb.or([
           eb('p.code', 'ilike', like),
           eb('p.name', 'ilike', like),
+          eb('t.deal_no', '=', f.search!.trim()),
           eb('c.name', 'ilike', like),
         ]),
       );
@@ -177,6 +216,7 @@ export class ProjectsService implements OnModuleInit {
       .leftJoin('users as pm', 'pm.id', 'p.project_manager_id')
       .leftJoin('sales_orders as so', 'so.id', 'p.sales_order_id')
       .leftJoin('sites as s', 's.id', 'p.site_id')
+      .leftJoin('tenders as t', 't.id', 'p.tender_id')
       .selectAll('p')
       .select([
         'c.name as customer_name',
@@ -184,6 +224,8 @@ export class ProjectsService implements OnModuleInit {
         'pm.display_name as project_manager_name',
         'so.number as sales_order_number',
         's.name as site_name',
+        't.deal_no',
+        't.title as deal_title',
       ])
       .where('p.id', '=', id)
       .where('p.company_id', '=', companyId)
@@ -200,8 +242,16 @@ export class ProjectsService implements OnModuleInit {
       .selectFrom('project_milestones as m')
       .leftJoin('project_wbs as w', 'w.id', 'm.wbs_id')
       .leftJoin('customer_invoices as i', 'i.id', 'm.invoice_id')
+      .leftJoin('documents as d', 'd.id', 'm.proof_document_id')
+      .leftJoin('goods_issues as gi', 'gi.id', 'm.proof_goods_issue_id')
       .selectAll('m')
-      .select(['w.code as wbs_code', 'i.number as invoice_number', 'i.status as invoice_status'])
+      .select([
+        'w.code as wbs_code',
+        'i.number as invoice_number',
+        'i.status as invoice_status',
+        'd.file_name as proof_file_name',
+        'gi.number as proof_delivery_note',
+      ])
       .where('m.project_id', '=', id)
       .orderBy('m.sort_order')
       .execute();
@@ -220,7 +270,89 @@ export class ProjectsService implements OnModuleInit {
         billing_amount: this.milestoneAmount(p.contract_value, m).toFixed(2),
       })),
       approval: await this.approvals.summary(companyId, p.approval_request_id),
+      stages: PROJECT_STAGES,
+      documents: await this.linkedDocuments(p),
     };
+  }
+
+  /**
+   * Every document of the project in one place: the deal's quotations, the
+   * sales order, supplier POs and goods received, delivery notes, invoices
+   * and credit notes.
+   */
+  private async linkedDocuments(p: {
+    id: string;
+    tender_id: string | null;
+    sales_order_id: string | null;
+  }) {
+    const db = this.db;
+    const [quotations, purchaseOrders, receipts, deliveries, invoices] = await Promise.all([
+      p.tender_id
+        ? db
+            .selectFrom('quotations as q')
+            .innerJoin('customers as c', 'c.id', 'q.customer_id')
+            .select(['q.id', 'q.number', 'q.revision', 'q.status', 'c.name as party'])
+            .where('q.tender_id', '=', p.tender_id)
+            .where('q.status', '!=', 'superseded')
+            .orderBy('q.number')
+            .execute()
+        : [],
+      db
+        .selectFrom('purchase_orders as po')
+        .innerJoin('suppliers as s', 's.id', 'po.supplier_id')
+        .select(['po.id', 'po.number', 'po.status', 'po.total', 'po.currency', 's.name as party'])
+        .where((eb) =>
+          eb.or([
+            eb('po.project_id', '=', p.id),
+            ...(p.sales_order_id ? [eb('po.sales_order_id', '=', p.sales_order_id)] : []),
+          ]),
+        )
+        .orderBy('po.created_at')
+        .execute(),
+      db
+        .selectFrom('goods_receipts as gr')
+        .innerJoin('purchase_orders as po', 'po.id', 'gr.purchase_order_id')
+        .select(['gr.id', 'gr.number', 'po.number as purchase_order_number'])
+        .select(sql<string>`to_char(gr.received_at, 'YYYY-MM-DD')`.as('date'))
+        .where((eb) =>
+          eb.or([
+            eb('po.project_id', '=', p.id),
+            ...(p.sales_order_id ? [eb('po.sales_order_id', '=', p.sales_order_id)] : []),
+          ]),
+        )
+        .orderBy('gr.received_at')
+        .execute(),
+      p.sales_order_id
+        ? db
+            .selectFrom('goods_issues')
+            .select(['id', 'number', 'received_on', 'pod_document_id'])
+            .where('sales_order_id', '=', p.sales_order_id)
+            .orderBy('posted_at')
+            .execute()
+        : [],
+      db
+        .selectFrom('customer_invoices as i')
+        .leftJoin('goods_issues as gi', 'gi.id', 'i.goods_issue_id')
+        .select([
+          'i.id',
+          'i.kind',
+          'i.number',
+          'i.status',
+          'i.total',
+          'i.currency',
+          'i.milestone_id',
+          'gi.number as delivery_note',
+        ])
+        .where((eb) =>
+          eb.or([
+            eb('i.project_id', '=', p.id),
+            ...(p.sales_order_id ? [eb('i.sales_order_id', '=', p.sales_order_id)] : []),
+          ]),
+        )
+        .orderBy('i.created_at')
+        .execute(),
+    ]);
+    return { quotations, purchase_orders: purchaseOrders, receipts, deliveries, invoices };
   }
 
   // -------------------------------------------------------------------------
@@ -256,8 +388,27 @@ export class ProjectsService implements OnModuleInit {
         .where('status', '!=', 'cancelled')
         .executeTakeFirst();
       if (existing) throw new ConflictException(`Project ${existing.code} already exists`);
+      // The project reference is the deal's: SHA-YY-DEAL (docs/standards.md).
+      const deal = so.quotation_id
+        ? await trx
+            .selectFrom('quotations as q')
+            .innerJoin('tenders as t', 't.id', 'q.tender_id')
+            .select(['t.id', 't.deal_no', DEAL_REF.as('ref')])
+            .where('q.id', '=', so.quotation_id)
+            .executeTakeFirst()
+        : undefined;
+      const dealCode =
+        deal &&
+        !(await trx
+          .selectFrom('projects')
+          .select('id')
+          .where('company_id', '=', companyId)
+          .where('code', '=', deal.ref)
+          .executeTakeFirst())
+          ? deal.ref
+          : undefined;
       const projectId = await this.createIn(trx, ctx, {
-        code: input.code ?? so.project_reference ?? undefined,
+        code: input.code ?? dealCode ?? so.project_reference ?? undefined,
         name: input.name ?? so.project_name,
         customerId: so.customer_id,
         salesOrderId: so.id,
@@ -268,7 +419,14 @@ export class ProjectsService implements OnModuleInit {
         description: input.description ?? null,
         location: input.location ?? null,
         siteId: input.siteId ?? null,
+        includesInstallation: input.includesInstallation,
       });
+      if (deal)
+        await trx
+          .updateTable('projects')
+          .set({ tender_id: deal.id })
+          .where('id', '=', projectId)
+          .execute();
       const project = await this.lock(trx, companyId, projectId);
       if (!so.project_reference)
         await trx
@@ -290,16 +448,14 @@ export class ProjectsService implements OnModuleInit {
         { code: '4', name: 'Logistics, freight and duty', category: 'logistics' },
         { code: '5', name: 'Project management and site costs', category: 'other' },
       ]);
-      // ASSUMPTION: SHASHAT's usual terms (50% advance with the PO, 50%
-      // before pickup). Edit them per contract.
-      await this.writeMilestones(trx, project, [
-        { name: 'Advance payment on purchase order', billingPct: '50' },
-        {
-          name: 'Balance before pickup / delivery',
-          billingPct: '50',
-          dueDate: so.requested_delivery,
-        },
-      ]);
+      // Billing follows the winning quote's payment terms; when they can't
+      // be read as percentages, the 30/60/5/5 template. Edit per contract.
+      await this.writeMilestones(
+        trx,
+        project,
+        milestonesFromTerms(so.payment_terms, so.requested_delivery) ??
+          defaultMilestones(project.includes_installation, so.requested_delivery),
+      );
       return projectId;
     });
     return this.get(ctx, id);
@@ -336,6 +492,8 @@ export class ProjectsService implements OnModuleInit {
         end_date: input.endDate ?? null,
         contract_value: input.contractValue ?? '0',
         description: input.description ?? null,
+        includes_installation: input.includesInstallation ?? true,
+        stage_changed_at: new Date(),
         created_by: ctx.user!.id,
       })
       .returning('id')
@@ -377,6 +535,9 @@ export class ProjectsService implements OnModuleInit {
         ...(input.endDate !== undefined && { end_date: input.endDate }),
         ...(input.contractValue !== undefined && { contract_value: input.contractValue }),
         ...(input.description !== undefined && { description: input.description }),
+        ...(input.includesInstallation !== undefined && {
+          includes_installation: input.includesInstallation,
+        }),
       };
       if (!Object.keys(set).length) return;
       await trx
@@ -410,6 +571,31 @@ export class ProjectsService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
+  /** The billing templates, and the plan read from the order's payment terms. */
+  async milestoneTemplates(ctx: RequestContext, id: string) {
+    const p = await this.lock(this.db, ctx.companyId!, id);
+    const so = p.sales_order_id
+      ? await this.db
+          .selectFrom('sales_orders')
+          .select(['payment_terms', 'requested_delivery'])
+          .where('id', '=', p.sales_order_id)
+          .executeTakeFirst()
+      : undefined;
+    const fromTerms = milestonesFromTerms(so?.payment_terms, so?.requested_delivery);
+    return [
+      ...(fromTerms
+        ? [
+            {
+              key: 'terms',
+              label: `From the payment terms: ${so!.payment_terms}`,
+              milestones: fromTerms,
+            },
+          ]
+        : []),
+      ...Object.entries(MILESTONE_TEMPLATES).map(([key, t]) => ({ key, ...t })),
+    ];
+  }
+
   async replaceMilestones(ctx: RequestContext, id: string, list: MilestoneInput[]) {
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, ctx.companyId!, id);
@@ -426,11 +612,20 @@ export class ProjectsService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
+  /**
+   * Mark a billing milestone done. It needs its stage reached and proof: a
+   * document filed on the project (certificate, customer PO) or, for
+   * delivery, a delivery note signed by the customer.
+   */
   async achieveMilestone(
     ctx: RequestContext,
     id: string,
     milestoneId: string,
-    date?: string | null,
+    input: {
+      date?: string | null;
+      proofDocumentId?: string | null;
+      proofGoodsIssueId?: string | null;
+    },
   ) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
@@ -446,17 +641,78 @@ export class ProjectsService implements OnModuleInit {
         .executeTakeFirst();
       if (!m) throw new NotFoundException('Milestone not found');
       if (m.status !== 'planned') throw new ConflictException(`The milestone is ${m.status}`);
-      const achievedAt = date ?? (await this.posting.today(trx, companyId));
+      if (m.stage && p.stage < m.stage)
+        throw new ConflictException(
+          `"${m.name}" is earned at stage ${m.stage} (${PROJECT_STAGES[m.stage as ProjectStage]}); the project is at stage ${p.stage}`,
+        );
+      if (!input.proofDocumentId && !input.proofGoodsIssueId)
+        throw new UnprocessableEntityException(
+          'Attach the proof: a document on the project or a signed delivery note',
+        );
+      if (input.proofDocumentId) {
+        const doc = await trx
+          .selectFrom('documents')
+          .select('id')
+          .where('id', '=', input.proofDocumentId)
+          .where('company_id', '=', companyId)
+          .where('archived_at', 'is', null)
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('entity_type', '=', 'project'), eb('entity_id', '=', id)]),
+              ...(p.sales_order_id
+                ? [
+                    eb.and([
+                      eb('entity_type', '=', 'sales_order'),
+                      eb('entity_id', '=', p.sales_order_id),
+                    ]),
+                  ]
+                : []),
+            ]),
+          )
+          .executeTakeFirst();
+        if (!doc)
+          throw new UnprocessableEntityException(
+            'The proof must be a document filed on this project or its sales order',
+          );
+      }
+      if (input.proofGoodsIssueId) {
+        const gi = await trx
+          .selectFrom('goods_issues')
+          .select(['id', 'number', 'sales_order_id', 'pod_recorded_at'])
+          .where('id', '=', input.proofGoodsIssueId)
+          .where('company_id', '=', companyId)
+          .executeTakeFirst();
+        if (!gi || !p.sales_order_id || gi.sales_order_id !== p.sales_order_id)
+          throw new UnprocessableEntityException(
+            "The delivery note must be one of this project's sales order",
+          );
+        if (!gi.pod_recorded_at)
+          throw new UnprocessableEntityException(
+            `Delivery note ${gi.number} has no signed copy yet: record the proof of delivery first`,
+          );
+      }
+      const achievedAt = input.date ?? (await this.posting.today(trx, companyId));
       await trx
         .updateTable('project_milestones')
-        .set({ status: 'achieved', achieved_at: achievedAt })
+        .set({
+          status: 'achieved',
+          achieved_at: achievedAt,
+          achieved_by: ctx.user!.id,
+          proof_document_id: input.proofDocumentId ?? null,
+          proof_goods_issue_id: input.proofGoodsIssueId ?? null,
+        })
         .where('id', '=', m.id)
         .execute();
       await this.audit.record(trx, ctx, {
         action: 'project.milestone_achieved',
         entityType: 'project',
         entityId: id,
-        after: { milestone: m.name, achieved_at: achievedAt },
+        after: {
+          milestone: m.name,
+          achieved_at: achievedAt,
+          proof_document_id: input.proofDocumentId ?? null,
+          proof_goods_issue_id: input.proofGoodsIssueId ?? null,
+        },
       });
       await emitEvent(trx, {
         companyId,
@@ -467,6 +723,108 @@ export class ProjectsService implements OnModuleInit {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * Move the project to another stage. Stage 6 is skipped when the terms have
+   * no installation. Closing (9) needs every milestone invoiced and every
+   * invoice of the project paid. Going back needs a reason.
+   */
+  async setStage(
+    ctx: RequestContext,
+    id: string,
+    input: { stage: number; note?: string | null; dlpEndsOn?: string | null },
+  ) {
+    const companyId = ctx.companyId!;
+    await this.db.transaction().execute(async (trx) => {
+      const p = await this.lock(trx, companyId, id);
+      if (['cancelled', 'closed'].includes(p.status))
+        throw new ConflictException(`The project is ${p.status}`);
+      const to = input.stage as ProjectStage;
+      if (!PROJECT_STAGES[to]) throw new UnprocessableEntityException('Unknown stage');
+      if (to === p.stage) return;
+      if (to === 6 && !p.includes_installation)
+        throw new UnprocessableEntityException(
+          'Installation and T&C are not in this contract: go to handover (7)',
+        );
+      if (to < p.stage && !input.note?.trim())
+        throw new UnprocessableEntityException('Say why the project goes back a stage');
+      if (to === 9) {
+        const open = await trx
+          .selectFrom('project_milestones')
+          .select('name')
+          .where('project_id', '=', id)
+          .where('status', '!=', 'invoiced')
+          .execute();
+        if (open.length)
+          throw new ConflictException(`Not invoiced yet: ${open.map((m) => m.name).join(', ')}`);
+        const unpaid = await trx
+          .selectFrom('customer_invoices')
+          .select('number')
+          .where('project_id', '=', id)
+          .where('kind', '=', 'invoice')
+          .where('status', 'in', ['posted', 'partially_paid'])
+          .execute();
+        if (unpaid.length)
+          throw new ConflictException(
+            `Waiting for payment: ${unpaid.map((i) => i.number).join(', ')}`,
+          );
+      }
+      await trx
+        .updateTable('projects')
+        .set({
+          stage: to,
+          stage_changed_at: new Date(),
+          ...(input.dlpEndsOn !== undefined && { dlp_ends_on: input.dlpEndsOn }),
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.stage_changed',
+        entityType: 'project',
+        entityId: id,
+        before: { stage: p.stage },
+        after: { stage: to, note: input.note ?? null },
+      });
+      await emitEvent(trx, {
+        companyId,
+        type: 'project.stage_changed',
+        aggregateType: 'project',
+        aggregateId: id,
+        payload: { code: p.code, from: p.stage, to, name: PROJECT_STAGES[to] },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * The project a customer invoice bills, if any: the invoice's own project,
+   * else the open project of its sales order.
+   */
+  async projectOfInvoice(
+    trx: Kysely<DB>,
+    inv: { project_id: string | null; sales_order_id: string | null },
+  ) {
+    if (inv.project_id) return inv.project_id;
+    if (!inv.sales_order_id) return null;
+    const p = await trx
+      .selectFrom('projects')
+      .select('id')
+      .where('sales_order_id', '=', inv.sales_order_id)
+      .where('status', '!=', 'cancelled')
+      .executeTakeFirst();
+    return p?.id ?? null;
+  }
+
+  /** Whether the project bills by milestones (it has any). */
+  async billsByMilestone(trx: Kysely<DB>, projectId: string) {
+    const m = await trx
+      .selectFrom('project_milestones')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
+    return !!m;
   }
 
   // -------------------------------------------------------------------------
@@ -785,6 +1143,8 @@ export class ProjectsService implements OnModuleInit {
       .executeTakeFirst();
     if (!m) throw new NotFoundException('Milestone not found');
     if (m.invoice_id) throw new ConflictException('This milestone is already invoiced');
+    if (m.status !== 'achieved')
+      throw new ConflictException(`Mark "${m.name}" done, with its proof, before invoicing it`);
     if (['draft', 'pending_approval', 'cancelled', 'closed'].includes(m.project_status))
       throw new ConflictException(`The project is ${m.project_status.replace('_', ' ')}`);
     if (!m.customer_id) throw new UnprocessableEntityException('The project has no customer');
@@ -1000,6 +1360,7 @@ export class ProjectsService implements OnModuleInit {
         billing_pct: m.billingPct ?? null,
         amount: m.amount ?? null,
         notes: m.notes ?? null,
+        stage: m.stage ?? null,
         sort_order: (i + 1) * 10,
       };
       const prior = m.id ? existing.find((e) => e.id === m.id) : undefined;

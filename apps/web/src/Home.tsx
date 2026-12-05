@@ -616,10 +616,11 @@ function niceStep(raw: number) {
 }
 
 const STAGE: Record<string, string> = {
-  lead: 'Lead',
-  qualified: 'Qualified',
-  proposal: 'Proposal',
+  new: 'New',
+  presales: 'Presales',
+  quoted: 'Quoted',
   negotiation: 'Negotiation',
+  on_hold: 'On hold',
   won: 'Won (90 days)',
 };
 

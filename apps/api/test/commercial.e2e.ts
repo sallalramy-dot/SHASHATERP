@@ -40,7 +40,7 @@ describe('commercial modules (e2e)', () => {
           vatTrn: '100000000000003',
         })
         .expect(201);
-      expect(c.body.code).toBe('CUS-00001');
+      expect(c.body.code).toBe('SHA-CUS-0001');
       customerId = c.body.id;
       const contact = await sales
         .post(`/customers/${customerId}/contacts`)
@@ -294,7 +294,7 @@ describe('commercial modules (e2e)', () => {
         })
         .expect(201);
       quotationId = res.body.id;
-      expect(res.body.number).toMatch(/^SHA-QT-\d{2}-001$/);
+      expect(res.body.number).toMatch(/^SHA-QT-\d{2}-\d+-01$/);
       expect(res.body.project_reference).toBe('SHA-26-001-GULF-IN'); // from the opportunity
       expect(res.body.payment_terms).toContain('50% in advance');
       const o = res.body.options[0];
@@ -356,6 +356,48 @@ describe('commercial modules (e2e)', () => {
       expect(pdf.body.subarray(0, 5).toString()).toBe('%PDF-');
       const est = await as(t, EST);
       await est.get(`/quotations/${quotationId}/pdf?variant=internal`).expect(200);
+    });
+
+    it('prints the proposal summary and key figures, and keeps them when lines are saved', async () => {
+      const sales = await as(t, SALES);
+      const pages = (pdf: Buffer) =>
+        (pdf.toString('latin1').match(/\/Type \/Page\b(?!s)/g) ?? []).length;
+      const before = pages((await sales.get(`/quotations/${quotationId}/pdf`).expect(200)).body);
+      const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+      const options = q.body.options.map(
+        (o: Record<string, unknown> & { sections: Record<string, unknown>[] }) => ({
+          id: o.id,
+          name: o.name,
+          discountPct: o.discount_pct,
+          highlights: 'Pixel pitch: 1.5 mm\nBrightness: 800 nits',
+          sections: o.sections.map((s) => ({
+            title: s.title,
+            lines: (s.lines as Record<string, string>[]).map((l) => ({
+              id: l.id,
+              model: l.model,
+              description: l.description,
+              quantity: l.quantity,
+              printMode: l.print_mode,
+            })),
+          })),
+        }),
+      );
+      const saved = await sales
+        .put(`/quotations/${quotationId}`)
+        .send({ summary: 'A seamless LED video wall for the atrium.', options })
+        .expect(200);
+      expect(saved.body.summary).toBe('A seamless LED video wall for the atrium.');
+      expect(saved.body.options[0].highlights).toBe('Pixel pitch: 1.5 mm\nBrightness: 800 nits');
+      // The summary page comes after the cover.
+      const after = pages((await sales.get(`/quotations/${quotationId}/pdf`).expect(200)).body);
+      expect(after).toBe(before + 1);
+
+      // Saving the lines without the key figures keeps them.
+      const again = await sales
+        .put(`/quotations/${quotationId}`)
+        .send({ options: options.map(({ highlights: _h, ...o }: Record<string, unknown>) => o) })
+        .expect(200);
+      expect(again.body.options[0].highlights).toBe('Pixel pitch: 1.5 mm\nBrightness: 800 nits');
     });
 
     it('routes for approval by amount and becomes approved', async () => {
@@ -497,7 +539,10 @@ describe('commercial modules (e2e)', () => {
         .post(`/quotations/${quotationId}/convert`)
         .send({ optionId, customerPoNumber: 'PO-9Y-0091', customerPoDate: '2026-11-20' })
         .expect(201);
-      expect(so.body.number).toMatch(/^SO-\d{4}-000001$/);
+      // The deal ID runs through the quote and the order numbers.
+      const dealNo = q.body.deal.deal_no;
+      expect(q.body.number).toMatch(new RegExp(`^SHA-QT-\\d{2}-${dealNo}-01$`));
+      expect(so.body.number).toMatch(new RegExp(`^SHA-SO-\\d{2}-${dealNo}-001$`));
       expect(so.body).toMatchObject({
         quotation_number: q.body.number,
         net_total: '121088.97',
@@ -516,6 +561,14 @@ describe('commercial modules (e2e)', () => {
       expect(after.body.sales_order.number).toBe(so.body.number);
       const opp = await sales.get(`/opportunities/${opportunityId}`).expect(200);
       expect(opp.body.stage).toBe('won');
+      // The order wins the deal for this quote.
+      const deal = await sales.get(`/tenders/${q.body.deal.id}`).expect(200);
+      expect(deal.body.status).toBe('won');
+      // The project reference is SHA-YY-DEAL.
+      expect(deal.body.deal_ref).toMatch(new RegExp(`^SHA-\\d{2}-${dealNo}$`));
+      expect(deal.body.quotations.map((x: { number: string }) => x.number)).toContain(
+        q.body.number,
+      );
 
       const est = await as(t, EST);
       const internal = await est.get(`/sales-orders/${so.body.id}`).expect(200);

@@ -17,6 +17,7 @@ import { EmployeesService } from '../hr/employees.service';
 import { MaintenanceService } from '../maintenance/maintenance.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ServiceService } from '../service/service.service';
+import { expireDeals } from '../tenders/tenders.service';
 
 export const JOBS = {
   'approvals.reminders': { every: 'run', label: 'Approval reminders and escalation' },
@@ -24,6 +25,10 @@ export const JOBS = {
   'hr.document_expiry': { every: 'day', label: 'Employee document and certificate expiry alerts' },
   'maintenance.preventive': { every: 'day', label: 'Preventive maintenance work orders' },
   'maintenance.calibration': { every: 'day', label: 'Lapsed calibration' },
+  'deals.expiry': {
+    every: 'day',
+    label: 'Deals with no PO a year after their last activity (warn 30 days before, then lost)',
+  },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -152,7 +157,29 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         return this.maintenance.generatePreventive(ctx);
       case 'maintenance.calibration':
         return this.maintenance.flagOverdueCalibration(ctx);
+      case 'deals.expiry':
+        return this.dealExpiry(ctx);
     }
+  }
+
+  /** Expire stale deals and warn their owners 30 days ahead (docs/standards.md, section 8). */
+  private async dealExpiry(ctx: RequestContext) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const { expired, warn } = await expireDeals(trx, companyId);
+      for (const w of warn)
+        if (w.created_by)
+          await this.notifications.notify(trx, {
+            userIds: [w.created_by],
+            companyId,
+            type: 'deal.expiring',
+            title: `Deal ${w.deal_no} expires on ${w.expires_on}`,
+            body: `"${w.title}" has had no activity for almost a year. Log a follow-up, send a revision or extend it, or it closes as lost.`,
+            link: `/tenders/${w.id}`,
+            email: true,
+          });
+      return { expired: expired.length, warned: warn.length };
+    });
   }
 
   /**

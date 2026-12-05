@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
 import { EmailButton } from './EmailDocument';
-import { api } from './api';
+import { api, can } from './api';
 import {
   ApprovalCard,
   type ApprovalSummary,
@@ -393,6 +393,7 @@ interface Invoice extends InvoiceRow {
   project_id: string | null;
   original_invoice_id: string | null;
   original_invoice_number: string | null;
+  milestone_exception?: string | null;
   milestone_name: string | null;
   journal_id: string | null;
   journal_number: string | null;
@@ -657,6 +658,26 @@ export function InvoicePage({ id, canManage }: { id: string; canManage: boolean 
           <button disabled={action.busy} onClick={() => act('withdraw')}>
             Withdraw
           </button>
+        )}
+        {!isCn &&
+          inv.status === 'draft' &&
+          inv.project_id &&
+          !inv.milestone_name &&
+          !inv.milestone_exception &&
+          can('projects.manage') && (
+            <button
+              disabled={action.busy}
+              title="Project work is billed from milestones marked done. Allow this invoice as an exception."
+              onClick={() => {
+                const reason = window.prompt('Why is this invoice outside the milestones?');
+                if (reason) void act('allow-without-milestone', { reason });
+              }}
+            >
+              Allow without milestone
+            </button>
+          )}
+        {inv.milestone_exception && (
+          <span className="muted small">Allowed outside milestones: {inv.milestone_exception}</span>
         )}
         {canManage && canPost && (
           <button
@@ -3604,7 +3625,9 @@ function Aging({
                   {label(c)}
                 </th>
               ))}
-              <th className="num">Advances</th>
+              <th className="num" title="Received and not yet applied to an invoice">
+                Advances
+              </th>
               <th className="num">Total</th>
             </tr>
           </thead>
@@ -3630,7 +3653,7 @@ function Aging({
                   {money(r.totals[c])}
                 </td>
               ))}
-              <td />
+              <td className="num">{money(r.totals.unapplied)}</td>
               <td className="num">{money(r.totals.total)}</td>
             </tr>
           </tbody>
