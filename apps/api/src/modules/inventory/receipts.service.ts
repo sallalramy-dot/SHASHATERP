@@ -13,6 +13,7 @@ import { emitEvent } from '../../common/domain-events';
 import { likePattern } from '../../common/columns';
 import { AuditService } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
+import { QualityService } from '../quality/quality.service';
 import { PostingService } from '../finance/posting.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
 import { LedgerService } from './ledger.service';
@@ -60,6 +61,7 @@ export class ReceiptsService {
     private readonly warehouses: WarehousesService,
     private readonly orders: PurchaseOrdersService,
     private readonly posting: PostingService,
+    private readonly quality: QualityService,
   ) {}
 
   list(
@@ -583,6 +585,16 @@ export class ReceiptsService {
           notes: input.notes ?? null,
         },
       });
+      // ISO 9001 8.7: rejected goods are a nonconformance; open (or add to) its NCR.
+      if (rejected.gt(0))
+        await this.quality.incomingRejection(trx, ctx, {
+          goodsReceiptId: g.id,
+          grnNumber: g.number,
+          productId: line.product_id,
+          quantity: rejected.toString(),
+          notes: input.notes ?? null,
+          serialNos: input.rejectedSerialNos ?? [],
+        });
     });
     return this.get(ctx, receiptId);
   }

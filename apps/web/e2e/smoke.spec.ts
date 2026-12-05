@@ -42,6 +42,14 @@ const SCREENS: [string, RegExp][] = [
   ['/employees', /employees/i],
   ['/service-tickets', /tickets|service/i],
   ['/inbox', /inbox|approvals/i],
+  ['/quality', /quality/i],
+  ['/ncrs', /nonconformance/i],
+  ['/capas', /corrective/i],
+  ['/quality-documents', /controlled documents/i],
+  ['/quality-audits', /audit programme/i],
+  ['/certificates', /certificates/i],
+  ['/supplier-ratings', /supplier evaluation/i],
+  ['/quality-settings', /quality settings/i],
 ];
 
 test('the main screens open without errors', async ({ page }) => {

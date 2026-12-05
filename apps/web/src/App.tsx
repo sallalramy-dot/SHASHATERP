@@ -97,6 +97,19 @@ const PayrollPage = lazyScreen(() => import('./HR'), 'PayrollPage');
 const EquipmentList = lazyScreen(() => import('./Maintenance'), 'EquipmentList');
 const EquipmentPage = lazyScreen(() => import('./Maintenance'), 'EquipmentPage');
 const ReliabilityPage = lazyScreen(() => import('./Maintenance'), 'ReliabilityPage');
+const QualityOverview = lazyScreen(() => import('./Quality'), 'QualityOverview');
+const QualityDocuments = lazyScreen(() => import('./Quality'), 'QualityDocuments');
+const QualityDocumentPage = lazyScreen(() => import('./Quality'), 'QualityDocumentPage');
+const NcrList = lazyScreen(() => import('./Quality'), 'NcrList');
+const NcrPage = lazyScreen(() => import('./Quality'), 'NcrPage');
+const CapaList = lazyScreen(() => import('./Quality'), 'CapaList');
+const CapaPage = lazyScreen(() => import('./Quality'), 'CapaPage');
+const CertificateList = lazyScreen(() => import('./Quality'), 'CertificateList');
+const CertificatePage = lazyScreen(() => import('./Quality'), 'CertificatePage');
+const AuditList = lazyScreen(() => import('./Quality'), 'AuditList');
+const AuditPage = lazyScreen(() => import('./Quality'), 'AuditPage');
+const SupplierRatings = lazyScreen(() => import('./Quality'), 'SupplierRatings');
+const QualitySettingsPage = lazyScreen(() => import('./Quality'), 'QualitySettingsPage');
 const WorkOrderList = lazyScreen(() => import('./Maintenance'), 'WorkOrderList');
 const WorkOrderPage = lazyScreen(() => import('./Maintenance'), 'WorkOrderPage');
 const ProjectList = lazyScreen(() => import('./Projects'), 'ProjectList');
@@ -406,6 +419,22 @@ export function App() {
         { path: 'equipment', label: 'Equipment', show: can('maintenance.request') },
         { path: 'work-orders', label: 'Work orders', show: can('maintenance.read') },
         { path: 'reliability', label: 'Reliability', show: can('maintenance.read') },
+      ],
+    },
+    {
+      key: 'quality',
+      zone: 'modules',
+      label: 'Quality',
+      icon: 'quality',
+      items: [
+        { path: 'quality', label: 'Overview', show: can('quality.read') },
+        { path: 'ncrs', label: 'Nonconformances (NCR)', show: can('quality.read') },
+        { path: 'capas', label: 'Corrective actions (CAPA)', show: can('quality.read') },
+        { path: 'quality-documents', label: 'Controlled documents', show: can('quality.read') },
+        { path: 'quality-audits', label: 'Audits', show: can('quality.read') },
+        { path: 'certificates', label: 'Certificates', show: can('quality.read') },
+        { path: 'supplier-ratings', label: 'Supplier evaluation', show: can('quality.read') },
+        { path: 'quality-settings', label: 'Settings', show: can('quality.read') },
       ],
     },
     {
@@ -766,6 +795,38 @@ export function App() {
         );
       case 'reliability':
         return <ReliabilityPage />;
+      case 'quality':
+        return <QualityOverview />;
+      case 'quality-documents':
+        return id ? (
+          <QualityDocumentPage id={id} canManage={can('quality.manage')} />
+        ) : (
+          <QualityDocuments canManage={can('quality.manage')} />
+        );
+      case 'ncrs':
+        return id ? <NcrPage id={id} canManage={can('quality.manage')} /> : <NcrList />;
+      case 'capas':
+        return id ? (
+          <CapaPage id={id} canManage={can('quality.manage')} />
+        ) : (
+          <CapaList canManage={can('quality.manage')} />
+        );
+      case 'certificates':
+        return id ? (
+          <CertificatePage id={id} canManage={can('quality.manage')} />
+        ) : (
+          <CertificateList canManage={can('quality.manage')} />
+        );
+      case 'quality-audits':
+        return id ? (
+          <AuditPage id={id} canManage={can('quality.manage')} />
+        ) : (
+          <AuditList canManage={can('quality.manage')} />
+        );
+      case 'supplier-ratings':
+        return <SupplierRatings canEvaluate={can('quality.suppliers.evaluate')} />;
+      case 'quality-settings':
+        return <QualitySettingsPage canManage={can('quality.manage')} />;
       case 'service-tickets':
         return id ? (
           <TicketPage
@@ -1136,6 +1197,14 @@ const pageIcon: Record<string, IconName> = {
   equipment: 'maintenance',
   'work-orders': 'clipboard',
   reliability: 'chart',
+  quality: 'quality',
+  ncrs: 'x',
+  capas: 'check',
+  'quality-documents': 'doc',
+  'quality-audits': 'clipboard',
+  certificates: 'star',
+  'supplier-ratings': 'purchasing',
+  'quality-settings': 'settings',
   governance: 'governance',
   sod: 'people',
   'access-reviews': 'approvals',
