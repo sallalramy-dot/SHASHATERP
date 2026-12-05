@@ -35,6 +35,8 @@ export const SETTINGS_DEFAULTS = {
     'Client scope: civil work, existing walls or space preparation for the installation. ' +
     'Power and network works, hardware and services to be handled by the client.',
   contact_email: null as string | null,
+  proposal_why_us: null as string | null,
+  proposal_references: null as string | null,
 };
 
 @Injectable()

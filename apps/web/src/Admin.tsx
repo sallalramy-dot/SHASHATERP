@@ -779,6 +779,8 @@ interface SalesSettings {
   warranty_terms: string | null;
   notes: string | null;
   contact_email: string | null;
+  proposal_why_us?: string | null;
+  proposal_references?: string | null;
 }
 
 export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
@@ -806,16 +808,19 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
       warrantyTerms: s.warranty_terms ?? '',
       notes: s.notes ?? '',
       contactEmail: s.contact_email ?? '',
+      proposalWhyUs: s.proposal_why_us ?? '',
+      proposalReferences: s.proposal_references ?? '',
     });
   }, [settings.data]);
   if (!settings.data) return <ErrorText error={settings.error} />;
   // Users without the costing permission get only the selling-side fields.
   const costing = settings.data.default_margin_pct !== undefined;
-  const field = (k: string, label: string, wide = false, area = false) => (
+  const field = (k: string, label: string, wide = false, area = false, placeholder?: string) => (
     <Field label={label} wide={wide}>
       {area ? (
         <textarea
-          rows={3}
+          rows={area && placeholder ? 4 : 3}
+          placeholder={placeholder}
           value={f[k] ?? ''}
           disabled={!canManage}
           onChange={(e) => change(k, e.target.value)}
@@ -864,6 +869,20 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
           {field('deliveryTerms', 'Delivery', true)}
           {field('warrantyTerms', 'Warranty', true)}
           {field('notes', 'Notes (scope, exclusions)', true, true)}
+          {field(
+            'proposalWhyUs',
+            "Why SHASHAT, on every quotation's summary page (one 'Title: text' per line)",
+            true,
+            true,
+            'Made in the UAE: Assembled and calibrated in our KIZAD facility.\nOne accountable team: Design, supply, installation and support.',
+          )}
+          {field(
+            'proposalReferences',
+            "Reference projects (one 'Project | Location | Detail' per line)",
+            true,
+            true,
+            'Corporate headquarters lobby | Abu Dhabi | Indoor P1.5, 18 m²',
+          )}
         </div>
         <ErrorText error={action.error} />
         {canManage && (
@@ -903,6 +922,8 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
                         warrantyTerms: nul('warrantyTerms'),
                         notes: nul('notes'),
                         contactEmail: nul('contactEmail'),
+                        proposalWhyUs: nul('proposalWhyUs'),
+                        proposalReferences: nul('proposalReferences'),
                       }),
                     }),
                   );

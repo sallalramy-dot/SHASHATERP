@@ -358,6 +358,48 @@ describe('commercial modules (e2e)', () => {
       await est.get(`/quotations/${quotationId}/pdf?variant=internal`).expect(200);
     });
 
+    it('prints the proposal summary and key figures, and keeps them when lines are saved', async () => {
+      const sales = await as(t, SALES);
+      const pages = (pdf: Buffer) =>
+        (pdf.toString('latin1').match(/\/Type \/Page\b(?!s)/g) ?? []).length;
+      const before = pages((await sales.get(`/quotations/${quotationId}/pdf`).expect(200)).body);
+      const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+      const options = q.body.options.map(
+        (o: Record<string, unknown> & { sections: Record<string, unknown>[] }) => ({
+          id: o.id,
+          name: o.name,
+          discountPct: o.discount_pct,
+          highlights: 'Pixel pitch: 1.5 mm\nBrightness: 800 nits',
+          sections: o.sections.map((s) => ({
+            title: s.title,
+            lines: (s.lines as Record<string, string>[]).map((l) => ({
+              id: l.id,
+              model: l.model,
+              description: l.description,
+              quantity: l.quantity,
+              printMode: l.print_mode,
+            })),
+          })),
+        }),
+      );
+      const saved = await sales
+        .put(`/quotations/${quotationId}`)
+        .send({ summary: 'A seamless LED video wall for the atrium.', options })
+        .expect(200);
+      expect(saved.body.summary).toBe('A seamless LED video wall for the atrium.');
+      expect(saved.body.options[0].highlights).toBe('Pixel pitch: 1.5 mm\nBrightness: 800 nits');
+      // The summary page comes after the cover.
+      const after = pages((await sales.get(`/quotations/${quotationId}/pdf`).expect(200)).body);
+      expect(after).toBe(before + 1);
+
+      // Saving the lines without the key figures keeps them.
+      const again = await sales
+        .put(`/quotations/${quotationId}`)
+        .send({ options: options.map(({ highlights: _h, ...o }: Record<string, unknown>) => o) })
+        .expect(200);
+      expect(again.body.options[0].highlights).toBe('Pixel pitch: 1.5 mm\nBrightness: 800 nits');
+    });
+
     it('routes for approval by amount and becomes approved', async () => {
       const sales = await as(t, SALES);
       const submitted = await sales.post(`/quotations/${quotationId}/submit`).send({}).expect(201);

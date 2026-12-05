@@ -83,6 +83,9 @@ export interface OptionInput {
   priceBasis?: 'delivered' | 'ex_works';
   discountPct?: string;
   discountLabel?: string | null;
+  /** Kept as it was when left out (e.g. a workbook import). */
+  recommended?: boolean;
+  highlights?: string | null;
   /** Set by the workbook import: the tab the option was read from. */
   sourceTab?: string | null;
   sections: SectionInput[];
@@ -104,6 +107,7 @@ export interface QuotationInput {
   deliveryTerms?: string | null;
   warrantyTerms?: string | null;
   notes?: string | null;
+  summary?: string | null;
   internalNotes?: string | null;
   contactEmail?: string | null;
   salespersonId?: string | null;
@@ -469,6 +473,7 @@ export class QuotationsService implements OnModuleInit {
           delivery_terms: input.deliveryTerms ?? settings.delivery_terms,
           warranty_terms: input.warrantyTerms ?? settings.warranty_terms,
           notes: input.notes ?? settings.notes,
+          summary: input.summary ?? null,
           internal_notes: input.internalNotes ?? null,
           contact_email: input.contactEmail ?? settings.contact_email ?? ctx.user!.email,
           salesperson_id: input.salespersonId ?? ctx.user!.id,
@@ -552,6 +557,7 @@ export class QuotationsService implements OnModuleInit {
         ...(input.deliveryTerms !== undefined && { delivery_terms: input.deliveryTerms }),
         ...(input.warrantyTerms !== undefined && { warranty_terms: input.warrantyTerms }),
         ...(input.notes !== undefined && { notes: input.notes }),
+        ...(input.summary !== undefined && { summary: input.summary }),
         ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
         ...(input.contactEmail !== undefined && { contact_email: input.contactEmail }),
         ...(input.salespersonId !== undefined && { salesperson_id: input.salespersonId }),
@@ -577,7 +583,7 @@ export class QuotationsService implements OnModuleInit {
           .execute();
         const tabs = await trx
           .selectFrom('quotation_options')
-          .select(['id', 'source_tab'])
+          .select(['id', 'source_tab', 'recommended', 'highlights'])
           .where('quotation_id', '=', id)
           .execute();
         await trx.deleteFrom('quotation_options').where('quotation_id', '=', id).execute();
@@ -588,6 +594,7 @@ export class QuotationsService implements OnModuleInit {
           input.options,
           new Map(existing.map((l) => [l.id, l])),
           new Map(tabs.map((o) => [o.id, o.source_tab])),
+          new Map(tabs.map((o) => [o.id, o])),
         );
       }
       await this.recost(trx, id);
@@ -1571,6 +1578,7 @@ export class QuotationsService implements OnModuleInit {
     options: OptionInput[],
     previous: Map<string, LineRow>,
     sourceTabs = new Map<string, string | null>(),
+    printed = new Map<string, { recommended: boolean; highlights: string | null }>(),
   ) {
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!, trx);
@@ -1606,6 +1614,12 @@ export class QuotationsService implements OnModuleInit {
           price_basis: o.priceBasis ?? 'delivered',
           discount_pct: o.discountPct ?? '0',
           discount_label: o.discountLabel ?? null,
+          recommended:
+            o.recommended ?? (o.id ? printed.get(o.id)?.recommended : undefined) ?? false,
+          highlights:
+            o.highlights !== undefined
+              ? o.highlights
+              : ((o.id ? printed.get(o.id)?.highlights : null) ?? null),
           source_tab: o.id ? (sourceTabs.get(o.id) ?? null) : null,
         })
         .execute();
@@ -1829,12 +1843,17 @@ export class QuotationsService implements OnModuleInit {
         warranty: q.warranty_terms,
         notes: q.notes,
       },
+      // Printed proposal content; left out when empty so approvals given
+      // before these fields existed stay valid.
+      ...(q.summary && { summary: q.summary }),
       options: tree.map((o) => ({
         name: o.name,
         description: o.description,
         price_basis: o.price_basis,
         discount_pct: n(o.discount_pct),
         discount_label: o.discount_label,
+        ...(o.recommended && { recommended: true }),
+        ...(o.highlights && { highlights: o.highlights }),
         subtotal: o.subtotal,
         discount: o.discount_amount,
         net: o.net_total,
@@ -2019,10 +2038,15 @@ export class QuotationsService implements OnModuleInit {
           .executeTakeFirst()
       : undefined;
     const final = ['approved', 'sent', 'accepted'].includes(q.status);
+    const settings = await this.settings.get(q.company_id, executor);
     return {
       variant,
       watermark: final ? null : q.status === 'pending_approval' ? 'PENDING APPROVAL' : 'DRAFT',
       company,
+      proposal: {
+        why_us: settings.proposal_why_us,
+        references: settings.proposal_references,
+      },
       quotation: {
         ...q,
         vat_rate: q.vat_rate,

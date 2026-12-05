@@ -431,6 +431,10 @@ export interface SalesSettingsTable {
   warranty_terms: string | null;
   notes: string | null;
   contact_email: string | null;
+  /** "Title: text" lines printed as "Why SHASHAT" on quotations. */
+  proposal_why_us: string | null;
+  /** "Project | Location | Detail" lines printed as references on quotations. */
+  proposal_references: string | null;
   updated_by: string | null;
   updated_at: Timestamp;
 }
@@ -470,6 +474,8 @@ export interface QuotationsTable {
   delivery_terms: string | null;
   warranty_terms: string | null;
   notes: string | null;
+  /** Proposal summary printed on the quotation's summary page. */
+  summary: string | null;
   internal_notes: string | null;
   contact_email: string | null;
   salesperson_id: string | null;
@@ -513,6 +519,10 @@ export interface QuotationOptionsTable {
   vat_amount: NumericDefault;
   grand_total: NumericDefault;
   margin_pct: NumericNullable;
+  /** Marked "Recommended" on the printed summary page. */
+  recommended: Generated<boolean>;
+  /** Key figures for the summary page, one "Label: value" per line. */
+  highlights: string | null;
   /** The costing tab of the workbook this option was read from. */
   source_tab: string | null;
   /** The reading of the archived quote PDF its items came from (PDF_READ), if any. */
