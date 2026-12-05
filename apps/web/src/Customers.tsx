@@ -658,12 +658,14 @@ function Contacts({
 export function Activities({
   customerId,
   opportunityId,
+  tenderId,
   activities,
   canEdit,
   onChange,
 }: {
   customerId: string;
   opportunityId?: string;
+  tenderId?: string;
   activities: Activity[];
   canEdit: boolean;
   onChange: () => void;
@@ -701,6 +703,7 @@ export function Activities({
                   body: JSON.stringify({
                     customerId,
                     opportunityId: opportunityId ?? null,
+                    ...(tenderId && { tenderId }),
                     kind,
                     subject,
                     dueAt: due ? new Date(`${due}T09:00:00`).toISOString() : null,

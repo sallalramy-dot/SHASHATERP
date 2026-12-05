@@ -302,7 +302,28 @@ describe('order to cash (e2e)', () => {
 
   it('opens the project and requisitions what is not in stock', async () => {
     const pm = await as(t, PM);
-    await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    const project = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    // Billing follows the winning quote's payment terms (the default 50/50 here).
+    const so = await t.db
+      .selectFrom('sales_orders')
+      .select('payment_terms')
+      .where('id', '=', soId)
+      .executeTakeFirstOrThrow();
+    expect(so.payment_terms).toContain('50%');
+    expect(
+      project.body.milestones.map((m: { billing_pct: string; stage: number }) => [
+        Number(m.billing_pct),
+        m.stage,
+      ]),
+    ).toEqual([
+      [50, 1],
+      [50, 5],
+    ]);
+    // A project from a deal's order takes the deal's reference, SHA-YY-DEAL.
+    expect(project.body.code).toMatch(/^SHA-\d{2}-\d+$/);
+    expect(project.body.code).toBe(`SHA-${project.body.code.slice(4, 6)}-${project.body.deal_no}`);
+    const templates = await pm.get(`/projects/${project.body.id}/milestone-templates`).expect(200);
+    expect(templates.body[0].key).toBe('terms');
 
     const whm = await as(t, WHM);
     const res = await whm.post(`/sales-orders/${soId}/reserve`).send({ warehouseId }).expect(201);
@@ -459,6 +480,14 @@ describe('order to cash (e2e)', () => {
       .expect(200);
     expect(blocked.body.blocked).toMatch(/posted/);
 
+    // The order has a project billed by milestones: the project manager
+    // allows this delivered-goods invoice as an exception.
+    await (
+      await as(t, PM)
+    )
+      .post(`/finance/invoices/${invoiceId}/allow-without-milestone`)
+      .send({ reason: 'Goods-only order, billed on delivery' })
+      .expect(201);
     const posted = await acc.post(`/finance/invoices/${invoiceId}/post`).expect(201);
     expect(posted.body.number).toMatch(/^SHA-INV-/);
     const draft = await acc

@@ -15,6 +15,7 @@ import type { RequestContext } from '../../common/auth-context';
 import { AuditService, diff } from '../audit/audit.service';
 import { SequencesService } from '../organization/sequences.service';
 import { commentTrnForReview, placeTrn } from '../../common/trn';
+import { touchDeals } from '../tenders/deal-activity';
 
 export const STAGES: OpportunityStage[] = [
   'lead',
@@ -573,7 +574,10 @@ export class CrmService {
   // Activities
   // -------------------------------------------------------------------------
 
-  listActivities(companyId: string, f: { customerId?: string; opportunityId?: string }) {
+  listActivities(
+    companyId: string,
+    f: { customerId?: string; opportunityId?: string; tenderId?: string },
+  ) {
     let q = this.db
       .selectFrom('crm_activities as a')
       .leftJoin('users as u', 'u.id', 'a.owner_id')
@@ -584,6 +588,7 @@ export class CrmService {
       .limit(200);
     if (f.customerId) q = q.where('a.customer_id', '=', f.customerId);
     if (f.opportunityId) q = q.where('a.opportunity_id', '=', f.opportunityId);
+    if (f.tenderId) q = q.where('a.tender_id', '=', f.tenderId);
     return q.execute();
   }
 
@@ -612,6 +617,8 @@ export class CrmService {
         )
         .returningAll()
         .executeTakeFirstOrThrow();
+      // A follow-up keeps the deal alive (its expiry counts from the last activity).
+      await touchDeals(trx, { tenderId: row.tender_id, opportunityId: row.opportunity_id });
       await this.audit.record(trx, ctx, {
         action: 'activity.created',
         entityType: 'customer',

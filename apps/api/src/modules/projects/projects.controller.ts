@@ -33,6 +33,7 @@ const projectBody = z.object({
   endDate: day,
   contractValue: num(14, 2).optional(),
   description: text(4000),
+  includesInstallation: z.boolean().optional(),
 });
 const projectCreate = projectBody.extend({ name: z.string().trim().min(1).max(300) });
 
@@ -75,6 +76,7 @@ const milestonesBody = z.object({
         billingPct: num(3, 2).nullable().optional(),
         amount: num(14, 2).nullable().optional(),
         notes: text(2000),
+        stage: z.number().int().min(1).max(9).nullable().optional(),
       }),
     )
     .max(100),
@@ -156,6 +158,12 @@ export class ProjectsController {
     return this.projects.replaceWbs(ctx, id, body.nodes);
   }
 
+  @Get(':id/milestone-templates')
+  @RequirePermissions('projects.read')
+  milestoneTemplates(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.projects.milestoneTemplates(ctx, id);
+  }
+
   @Put(':id/milestones')
   @RequirePermissions('projects.manage')
   milestones(
@@ -172,9 +180,42 @@ export class ProjectsController {
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Param('milestoneId', ParseUUIDPipe) milestoneId: string,
-    @Body(zbody(z.object({ date: day }))) body: { date?: string | null },
+    @Body(
+      zbody(
+        z.object({
+          date: day,
+          proofDocumentId: uuid.nullable().optional(),
+          proofGoodsIssueId: uuid.nullable().optional(),
+        }),
+      ),
+    )
+    body: {
+      date?: string | null;
+      proofDocumentId?: string | null;
+      proofGoodsIssueId?: string | null;
+    },
   ) {
-    return this.projects.achieveMilestone(ctx, id, milestoneId, body.date);
+    return this.projects.achieveMilestone(ctx, id, milestoneId, body);
+  }
+
+  /** Move the project to another of its 9 stages. */
+  @Post(':id/stage')
+  @RequirePermissions('projects.manage')
+  stage(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          stage: z.number().int().min(1).max(9),
+          note: text(1000),
+          dlpEndsOn: day,
+        }),
+      ),
+    )
+    body: { stage: number; note?: string | null; dlpEndsOn?: string | null },
+  ) {
+    return this.projects.setStage(ctx, id, body);
   }
 
   @Post(':id/submit')

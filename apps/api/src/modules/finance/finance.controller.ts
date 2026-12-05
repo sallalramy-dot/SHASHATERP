@@ -662,6 +662,17 @@ export class FinanceController {
     return this.invoices.create(ctx, body);
   }
 
+  /** A project manager allows a project invoice outside milestone billing. */
+  @Post('invoices/:id/allow-without-milestone')
+  @RequirePermissions('projects.manage')
+  allowWithoutMilestone(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ reason: z.string().trim().min(5).max(1000) }))) body: { reason: string },
+  ) {
+    return this.invoices.allowWithoutMilestone(ctx, id, body.reason);
+  }
+
   @Post('invoices/from-sales-order/:salesOrderId')
   @RequirePermissions('finance.invoices.manage')
   invoiceFromSalesOrder(
@@ -672,10 +683,11 @@ export class FinanceController {
         z.object({
           basis: z.enum(['delivered', 'ordered']).optional(),
           lineIds: z.array(uuid).max(500).optional(),
+          goodsIssueId: uuid.nullable().optional(),
         }),
       ),
     )
-    body: { basis?: 'delivered' | 'ordered'; lineIds?: string[] },
+    body: { basis?: 'delivered' | 'ordered'; lineIds?: string[]; goodsIssueId?: string | null },
   ) {
     return this.invoices.fromSalesOrder(ctx, salesOrderId, body);
   }

@@ -21,6 +21,8 @@ import { zbody } from '../../common/zod-validation.pipe';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { QuotationsService } from './quotations.service';
 import { SalesOrdersService } from './sales-orders.service';
+import { LiveDealsService } from './live-deals.service';
+import { CleanupService } from './cleanup.service';
 
 const num = (int: number, scale: number) =>
   z
@@ -56,7 +58,7 @@ const line = z.object({
   supplierDiscountPct: percent.optional(),
   shippingPct: num(3, 4).optional(),
   marginPct: percent.optional(),
-  unitPriceOverride: num(14, 2).nullable().optional(),
+  unitPriceOverride: num(14, 4).nullable().optional(),
 });
 const section = z.object({
   title: z.string().trim().min(1).max(300),
@@ -77,6 +79,7 @@ const quotationFields = z.object({
   customerId: z.string().uuid(),
   contactId: z.string().uuid().nullable().optional(),
   opportunityId: z.string().uuid().nullable().optional(),
+  tenderId: z.string().uuid().nullable().optional(),
   projectName: z.string().trim().min(1).max(300),
   projectReference: text(100),
   customerReference: text(100),
@@ -181,6 +184,8 @@ export class SalesController {
     private readonly quotations: QuotationsService,
     private readonly orders: SalesOrdersService,
     private readonly settings: SalesSettingsService,
+    private readonly liveDealsService: LiveDealsService,
+    private readonly cleanupService: CleanupService,
   ) {}
 
   // Settings --------------------------------------------------------------
@@ -214,6 +219,7 @@ export class SalesController {
     @Query('status') status?: string,
     @Query('customerId') customerId?: string,
     @Query('opportunityId') opportunityId?: string,
+    @Query('tenderId') tenderId?: string,
     @Query('search') search?: string,
     @Query('all') all?: string,
   ) {
@@ -221,9 +227,17 @@ export class SalesController {
       status,
       customerId,
       opportunityId,
+      tenderId,
       search,
       all: all === 'true',
     });
+  }
+
+  /** Quotes whose costing workbook was held back because its totals don't match. */
+  @Get('quotations/workbook-review')
+  @RequirePermissions('sales.quotations.costing')
+  workbookReview(@Ctx() ctx: RequestContext) {
+    return this.quotations.workbookReview(ctx);
   }
 
   @Get('quotations/:id')
@@ -267,6 +281,166 @@ export class SalesController {
   @RequirePermissions('sales.quotations.manage', 'documents.upload')
   send(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.send(ctx, id);
+  }
+
+  /** What the ERP last read from the quote's costing workbook (to write an ERP edit back). */
+  @Get('quotations/:id/workbook')
+  @RequirePermissions('sales.quotations.costing')
+  workbook(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.workbookBase(ctx, id);
+  }
+
+  /** Link a held workbook: take one tab's lines, or link it without lines. */
+  @Post('quotations/:id/workbook-link')
+  @RequirePermissions('sales.quotations.manage', 'sales.quotations.costing')
+  linkWorkbook(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ tab: z.string().trim().min(1).max(200).nullable() })))
+    b: { tab: string | null },
+  ) {
+    return this.quotations.linkWorkbook(ctx, id, b.tab);
+  }
+
+  /** Correct a line's model, product or wording on any live quote (prices stay). */
+  @Patch('quotations/:id/lines/:lineId')
+  @RequirePermissions('sales.quotations.manage')
+  editLineDetails(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @Body(
+      zbody(
+        z.object({
+          model: z.string().trim().max(200).nullable().optional(),
+          description: z.string().trim().min(1).max(4000).optional(),
+          clientReference: z.string().trim().max(200).nullable().optional(),
+          productId: z.string().uuid().nullable().optional(),
+        }),
+      ),
+    )
+    b: {
+      model?: string | null;
+      description?: string;
+      clientReference?: string | null;
+      productId?: string | null;
+    },
+  ) {
+    return this.quotations.editLineDetails(ctx, id, lineId, b);
+  }
+
+  /** Lines taken from a workbook tab that differed from the quote: checked. */
+  @Post('quotations/:id/lines-checked')
+  @RequirePermissions('sales.quotations.manage')
+  linesChecked(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.linesChecked(ctx, id);
+  }
+
+  /** The ERP's edit was written into the workbook: its next save is that same edit. */
+  @Post('quotations/:id/workbook-written')
+  @RequirePermissions('sales.quotations.manage')
+  workbookWritten(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.quotations.workbookWritten(ctx, id);
+  }
+
+  /**
+   * Live deals: carried-over deals become live (history closed as won or lost),
+   * quotes get their workbook lines, supplier POs become purchase orders.
+   */
+  @Post('migration/live-deals')
+  @RequirePermissions('migration.load')
+  liveDeals(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          dryRun: z.boolean(),
+          // The net an option read from its PDF before should come out at (quote number + option name).
+          quotedNets: z
+            .array(
+              z.object({ quote: z.string().min(1), option: z.string().min(1), net: num(14, 2) }),
+            )
+            .max(500)
+            .optional(),
+        }),
+      ),
+    )
+    b: { dryRun: boolean; quotedNets?: { quote: string; option: string; net: string }[] },
+  ) {
+    return this.liveDealsService.run(ctx, b);
+  }
+
+  @Post('migration/cleanup')
+  @RequirePermissions('migration.load')
+  cleanup(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(z.object({ dryRun: z.boolean() }))) b: { dryRun: boolean },
+  ) {
+    return this.cleanupService.run(ctx, b);
+  }
+
+  @Post('migration/receivables-align')
+  @RequirePermissions('migration.load')
+  alignReceivables(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          dryRun: z.boolean(),
+          asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          settle: z
+            .array(
+              z.object({ invoice: z.string().min(1).max(60), reason: z.string().min(1).max(300) }),
+            )
+            .max(500),
+          cleared: z
+            .array(
+              z.object({ receipt: z.string().min(1).max(60), reason: z.string().min(1).max(300) }),
+            )
+            .max(500),
+
+          orders: z
+            .array(
+              z.object({
+                order: z.string().min(1).max(60),
+                customerCode: z.string().min(1).max(40).optional(),
+                dropLines: z.array(z.string().min(1).max(500)).max(20).optional(),
+              }),
+            )
+            .max(100)
+            .optional(),
+          moves: z
+            .array(
+              z.object({ invoice: z.string().min(1).max(60), toOrder: z.string().min(1).max(60) }),
+            )
+            .max(200)
+            .optional(),
+          reallocate: z
+            .array(
+              z.object({
+                receipt: z.string().min(1).max(60),
+                invoices: z
+                  .array(z.object({ invoice: z.string().min(1).max(60), amount: num(14, 2) }))
+                  .min(1)
+                  .max(50),
+              }),
+            )
+            .max(100)
+            .optional(),
+        }),
+      ),
+    )
+    b: {
+      dryRun: boolean;
+      asOf: string;
+      settle: { invoice: string; reason: string }[];
+      cleared: { receipt: string; reason: string }[];
+      orders?: { order: string; customerCode?: string; dropLines?: string[] }[];
+      moves?: { invoice: string; toOrder: string }[];
+      reallocate?: { receipt: string; invoices: { invoice: string; amount: string }[] }[];
+    },
+  ) {
+    return this.cleanupService.align(ctx, b);
   }
 
   @Post('quotations/:id/revise')

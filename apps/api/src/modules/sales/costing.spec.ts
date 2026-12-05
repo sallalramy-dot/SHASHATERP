@@ -144,3 +144,17 @@ describe('costing engine (QT-571 sheet)', () => {
     ).toThrow(CostingError);
   });
 });
+
+describe('costing a line with no cost', () => {
+  it('needs no exchange rate for it', () => {
+    const r = costOption(
+      {
+        priceBasis: 'ex_works',
+        discountPct: '0',
+        lines: [usd('0', '0', { unitPriceOverride: '1000' })],
+      },
+      { currency: 'AED', fxRates: {}, vatRate: '5' },
+    );
+    expect(r.netTotal).toBe('1000.00');
+  });
+});

@@ -515,10 +515,12 @@ export const FINANCE_SEQUENCES: {
   prefix: string;
   padding?: number;
   resetYearly?: boolean;
+  yearDigits?: 2 | 4;
 }[] = [
   { type: 'journal_entry', prefix: 'JV' },
-  { type: 'customer_invoice', prefix: 'SHA-INV' },
-  { type: 'credit_note', prefix: 'SHA-CN' },
+  // SHA-INV-26-691-070: deal ID when the invoice has one (docs/standards.md).
+  { type: 'customer_invoice', prefix: 'SHA-INV', padding: 3, yearDigits: 2 },
+  { type: 'credit_note', prefix: 'SHA-CN', padding: 3, yearDigits: 2 },
   { type: 'vendor_bill', prefix: 'BILL' },
   { type: 'payment_voucher', prefix: 'PV' },
   { type: 'receipt_voucher', prefix: 'RV' },

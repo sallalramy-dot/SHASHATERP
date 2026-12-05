@@ -20,6 +20,8 @@ import {
 
 export interface LegacyDoc {
   revision: number;
+  /** The live document it became at go-live, if any. */
+  promoted_id?: string | null;
   id: string;
   document_type: string;
   number: string;
@@ -54,7 +56,8 @@ export const openRow = (row: { id: string }, live: (id: string) => string) =>
  */
 export function useLegacyRows<T>(type: string, toRow: (d: LegacyDoc) => T): T[] {
   const docs = useApi<LegacyDoc[]>(`/migration/history?type=${type}`);
-  return docs.error || !docs.data ? [] : docs.data.map(toRow);
+  // A document converted at go-live is listed as its live self.
+  return docs.error || !docs.data ? [] : docs.data.filter((d) => !d.promoted_id).map(toRow);
 }
 
 /** Live rows followed by the legacy ones, once the live rows have loaded. */
@@ -1141,13 +1144,13 @@ const size = (b: number) =>
  * files named after the quote (delivery notes, completion certificates…) and
  * the archived POs and invoices. The master sheet comes first.
  */
-export function ProjectFiles({ id }: { id: string }) {
+export function ProjectFiles({ id, url }: { id?: string; url?: string }) {
   const { data, error, reload } = useApi<{
     number: string | null;
     folder: string | null;
     master_sheet: string | null;
     files: ProjectFile[];
-  }>(`/migration/history/${id}/files`);
+  }>(url ?? `/migration/history/${id}/files`);
   useOneDriveChanges((e) => {
     if (e.kind === 'file' && data?.folder && e.path.startsWith(`${data.folder}/`)) void reload();
   });

@@ -603,8 +603,8 @@ describe('data migration (e2e)', () => {
         ],
       })
       .expect(201);
-    // No order on file (the invoice here is filed under another number): open, at the highest bid.
-    expect(tender.body).toMatchObject({ status: 'open', value: 120000, integrator_count: 2 });
+    // No order on file (the invoice here is filed under another number): open, counted at the lowest bid.
+    expect(tender.body).toMatchObject({ status: 'open', value: 80000, integrator_count: 2 });
     const mine = tender.body.bids.find(
       (b: { customer_id: string; option_label: string }) =>
         b.customer_id === quote.customer_id && b.option_label === '1',

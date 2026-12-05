@@ -21,6 +21,7 @@ import { ExpensesService } from './expenses.service';
 import { HrSetupService } from './hr-setup.service';
 import { LeaveService } from './leave.service';
 import { PayrollService } from './payroll.service';
+import { payrollMonth } from '../../common/query-dates';
 
 const uuid = z.string().uuid();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'date as YYYY-MM-DD');
@@ -726,7 +727,8 @@ export class HrController {
     @Query('year') year: string,
     @Query('month') month: string,
   ) {
-    return this.payroll.adjustments(ctx, Number(year), Number(month));
+    const p = payrollMonth(year, month);
+    return this.payroll.adjustments(ctx, p.year, p.month);
   }
 
   @Post('payroll/adjustments')

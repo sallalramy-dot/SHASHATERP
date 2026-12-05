@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
@@ -17,7 +18,7 @@ import { isUuid, likePattern } from '../../common/columns';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { AuditService } from '../audit/audit.service';
 import { DocumentsService } from '../documents/documents.service';
-import { SequencesService } from '../organization/sequences.service';
+import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { ProjectsService } from '../projects/projects.service';
 import { fxToBase } from '../procurement/suppliers.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
@@ -248,7 +249,7 @@ export class InvoicesService implements OnModuleInit {
   async fromSalesOrder(
     ctx: RequestContext,
     salesOrderId: string,
-    opts: { basis?: 'delivered' | 'ordered'; lineIds?: string[] },
+    opts: { basis?: 'delivered' | 'ordered'; lineIds?: string[]; goodsIssueId?: string | null },
   ) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
@@ -302,7 +303,17 @@ export class InvoicesService implements OnModuleInit {
         projectReference: so.project_reference,
         salesOrderId: so.id,
       });
-      return this.createIn(trx, ctx, 'invoice', {
+      if (opts.goodsIssueId) {
+        const gi = await trx
+          .selectFrom('goods_issues')
+          .select('sales_order_id')
+          .where('id', '=', opts.goodsIssueId)
+          .where('company_id', '=', companyId)
+          .executeTakeFirst();
+        if (!gi || gi.sales_order_id !== so.id)
+          throw new UnprocessableEntityException('That delivery note is not on this order');
+      }
+      const invId = await this.createIn(trx, ctx, 'invoice', {
         customerId: so.customer_id,
         salesOrderId: so.id,
         projectId,
@@ -311,6 +322,13 @@ export class InvoicesService implements OnModuleInit {
         paymentTerms: so.payment_terms,
         lines,
       });
+      if (opts.goodsIssueId)
+        await trx
+          .updateTable('customer_invoices')
+          .set({ goods_issue_id: opts.goodsIssueId })
+          .where('id', '=', invId)
+          .execute();
+      return invId;
     });
     return this.get(ctx, id);
   }
@@ -349,7 +367,8 @@ export class InvoicesService implements OnModuleInit {
       });
       await trx
         .updateTable('customer_invoices')
-        .set({ milestone_id: m.id })
+        // A delivery milestone's invoice bills the signed delivery note.
+        .set({ milestone_id: m.id, goods_issue_id: m.proof_goods_issue_id })
         .where('id', '=', invoiceId)
         .execute();
       await this.projects.linkMilestoneInvoice(trx, m.id, invoiceId);
@@ -580,6 +599,39 @@ export class InvoicesService implements OnModuleInit {
     return this.get(ctx, id);
   }
 
+  /**
+   * Let a project invoice through without a milestone (an exception to
+   * milestone billing). A project manager gives the reason; it cannot be the
+   * person who drafted the invoice.
+   */
+  async allowWithoutMilestone(ctx: RequestContext, id: string, reason: string) {
+    await this.db.transaction().execute(async (trx) => {
+      const inv = await this.lock(trx, ctx.companyId!, id);
+      if (inv.kind !== 'invoice' || inv.status !== 'draft')
+        throw new ConflictException('Only a draft invoice can be allowed');
+      if (inv.milestone_id) throw new ConflictException('This invoice bills a milestone');
+      if (inv.created_by === ctx.user!.id)
+        throw new ForbiddenException('Someone other than the person who drafted it must allow it');
+      await trx
+        .updateTable('customer_invoices')
+        .set({
+          milestone_exception: reason,
+          milestone_exception_by: ctx.user!.id,
+          milestone_exception_at: new Date(),
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'invoice.milestone_exception',
+        entityType: 'customer_invoice',
+        entityId: id,
+        after: { reason },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
   async post(ctx: RequestContext, id: string) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
@@ -593,6 +645,14 @@ export class InvoicesService implements OnModuleInit {
         );
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
+      if (!credit && !inv.milestone_id && !inv.milestone_exception) {
+        // Project work is billed from milestones marked done (docs/standards.md).
+        const projectId = await this.projects.projectOfInvoice(trx, inv);
+        if (projectId && (await this.projects.billsByMilestone(trx, projectId)))
+          throw new ConflictException(
+            'This order is a project billed by milestones: invoice a milestone marked done, or ask the project manager to allow this invoice',
+          );
+      }
       if (new Decimal(inv.total).lte(0))
         throw new UnprocessableEntityException(`The ${this.label(inv)} total must be above zero`);
       if (credit) {
@@ -616,10 +676,13 @@ export class InvoicesService implements OnModuleInit {
         .where('id', '=', inv.customer_id)
         .executeTakeFirstOrThrow();
       const settings = await this.posting.settings(trx, companyId);
+      const deal = await this.dealOf(trx, inv);
       const number = await this.sequences.next(
         trx,
         companyId,
         credit ? 'credit_note' : 'customer_invoice',
+        new Date(),
+        deal,
       );
       const dueDate = inv.due_date ?? addDays(inv.invoice_date, settings.customer_terms_days);
 
@@ -807,6 +870,33 @@ export class InvoicesService implements OnModuleInit {
   }
 
   // -------------------------------------------------------------------------
+
+  /**
+   * The deal an invoice or credit note belongs to, from its sales order or
+   * project; a credit note follows the invoice it credits.
+   */
+  private async dealOf(
+    trx: Kysely<DB>,
+    inv: {
+      sales_order_id: string | null;
+      project_id: string | null;
+      original_invoice_id: string | null;
+    },
+  ): Promise<string | null> {
+    const deal = await dealNoFor(trx, {
+      salesOrderId: inv.sales_order_id,
+      projectId: inv.project_id,
+    });
+    if (deal || !inv.original_invoice_id) return deal;
+    const orig = await trx
+      .selectFrom('customer_invoices')
+      .select(['sales_order_id', 'project_id'])
+      .where('id', '=', inv.original_invoice_id)
+      .executeTakeFirst();
+    return orig
+      ? dealNoFor(trx, { salesOrderId: orig.sales_order_id, projectId: orig.project_id })
+      : null;
+  }
 
   private label(inv: { kind: string }) {
     return inv.kind === 'credit_note' ? 'credit note' : 'invoice';

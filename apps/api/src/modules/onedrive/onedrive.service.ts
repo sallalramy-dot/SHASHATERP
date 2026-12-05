@@ -73,6 +73,12 @@ type Source = {
  * when the API has a public URL. A saved costing workbook comes back as the
  * next revision of its costing sheet.
  */
+export type CostingHandler = (
+  companyId: string,
+  number: string,
+  sheet: { id: string; data: unknown; source_path: string | null },
+) => Promise<string | null>;
+
 @Injectable()
 export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger('OneDrive');
@@ -82,6 +88,7 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly again = new Set<string>();
   private events: SyncEvent[] = [];
   private seq = 0;
+  private readonly costingHandlers: CostingHandler[] = [];
 
   constructor(
     @Inject(DATABASE) private readonly db: Database,
@@ -707,6 +714,31 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       previous_id: doc?.id ?? null,
       revision: row.revision,
     });
+    for (const h of this.costingHandlers) {
+      try {
+        const message = await h(s.company_id, number, {
+          id: row.id,
+          data,
+          source_path: item.path,
+        });
+        if (message)
+          this.emit({
+            company_id: s.company_id,
+            kind: 'costing',
+            path: item.path,
+            number,
+            message,
+          });
+      } catch (e) {
+        this.emit({
+          company_id: s.company_id,
+          kind: 'costing',
+          path: item.path,
+          number,
+          message: `The quotation was not updated from Excel: ${(e as Error).message}`,
+        });
+      }
+    }
   }
 
   private latestCosting(companyId: string) {
@@ -788,6 +820,11 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
   // -------------------------------------------------------------------------
   // What the rest of the ERP reads
   // -------------------------------------------------------------------------
+
+  /** Called after a saved workbook became a new costing-sheet revision (the live quote follows it). */
+  onCostingSaved(h: CostingHandler) {
+    this.costingHandlers.push(h);
+  }
 
   private emit(e: Omit<SyncEvent, 'seq' | 'at'>) {
     this.events.push({ ...e, seq: ++this.seq, at: new Date().toISOString() });

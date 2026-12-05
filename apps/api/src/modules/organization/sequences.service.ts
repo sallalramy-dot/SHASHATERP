@@ -17,11 +17,52 @@ export function formatNumber(
   padding: number,
   year: number | null,
   yearDigits = 4,
+  deal?: string | number | null,
 ): string {
   const n = String(value).padStart(padding, '0');
-  if (!year) return `${prefix}-${n}`;
+  const d = deal === null || deal === undefined || deal === '' ? '' : `${deal}-`;
+  if (!year) return `${prefix}-${d}${n}`;
   const y = yearDigits === 2 ? String(year % 100).padStart(2, '0') : String(year);
-  return `${prefix}-${y}-${n}`;
+  return `${prefix}-${y}-${d}${n}`;
+}
+
+/**
+ * The deal ID a document belongs to, found from what it was made from:
+ * a quotation, a sales order (its quotation), a project (its sales order) or
+ * an invoice (its sales order or project). Null when it has no deal.
+ */
+export async function dealNoFor(
+  executor: Kysely<DB>,
+  ref: { quotationId?: string | null; salesOrderId?: string | null; projectId?: string | null },
+): Promise<string | null> {
+  let salesOrderId = ref.salesOrderId ?? null;
+  if (!salesOrderId && ref.projectId) {
+    const p = await executor
+      .selectFrom('projects as p')
+      .leftJoin('tenders as t', 't.id', 'p.tender_id')
+      .select(['p.sales_order_id', 't.deal_no'])
+      .where('p.id', '=', ref.projectId)
+      .executeTakeFirst();
+    if (p?.deal_no) return String(p.deal_no);
+    salesOrderId = p?.sales_order_id ?? null;
+  }
+  let quotationId = ref.quotationId ?? null;
+  if (!quotationId && salesOrderId) {
+    const so = await executor
+      .selectFrom('sales_orders')
+      .select('quotation_id')
+      .where('id', '=', salesOrderId)
+      .executeTakeFirst();
+    quotationId = so?.quotation_id ?? null;
+  }
+  if (!quotationId) return null;
+  const row = await executor
+    .selectFrom('quotations as q')
+    .innerJoin('tenders as t', 't.id', 'q.tender_id')
+    .select('t.deal_no')
+    .where('q.id', '=', quotationId)
+    .executeTakeFirst();
+  return row ? String(row.deal_no) : null;
 }
 
 /**
@@ -49,6 +90,7 @@ export class SequencesService {
     companyId: string,
     documentType: string,
     at = new Date(),
+    deal?: string | number | null,
   ): Promise<string> {
     const company = await executor
       .selectFrom('companies')
@@ -80,7 +122,81 @@ export class SequencesService {
       row.padding,
       row.show_year ? year : null,
       row.year_digits,
+      deal,
     );
+  }
+
+  /**
+   * A number for a document issued on a given date (Rami, 2026-12-04: the
+   * year in a number is the year the document was issued). This year's
+   * documents take the running counter; one issued in an earlier year (a
+   * record carried over from before the ERP) takes the next free number of
+   * that year, found among the documents already numbered in it, so this
+   * year's counter is not touched.
+   */
+  async issuedOn(
+    executor: Kysely<DB>,
+    companyId: string,
+    documentType: 'sales_order' | 'receipt_voucher' | 'payment_voucher',
+    date: string,
+    deal?: string | number | null,
+  ): Promise<string> {
+    const company = await executor
+      .selectFrom('companies')
+      .select('timezone')
+      .where('id', '=', companyId)
+      .executeTakeFirstOrThrow();
+    const year = Number(date.slice(0, 4));
+    if (year >= yearIn(company.timezone))
+      return this.next(executor, companyId, documentType, new Date(), deal);
+    const seq = await executor
+      .selectFrom('document_sequences')
+      .select(['prefix', 'padding', 'year_digits'])
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', documentType)
+      .executeTakeFirst();
+    if (!seq) throw new NotFoundException(`No numbering configured for '${documentType}'`);
+    const head = formatNumber(seq.prefix, 0, 1, year, seq.year_digits).slice(0, -1);
+    const taken =
+      documentType === 'sales_order'
+        ? await executor
+            .selectFrom('sales_orders')
+            .select('number')
+            .where('company_id', '=', companyId)
+            .where('number', 'like', `${head}%`)
+            .execute()
+        : await executor
+            .selectFrom('payments')
+            .select('number')
+            .where('company_id', '=', companyId)
+            .where('direction', '=', documentType === 'receipt_voucher' ? 'in' : 'out')
+            .where('number', 'like', `${head}%`)
+            .execute();
+    const last = Math.max(0, ...taken.map((r) => Number(/(\d+)$/.exec(r.number)?.[1] ?? 0)));
+    return formatNumber(seq.prefix, last + 1, seq.padding, year, seq.year_digits, deal);
+  }
+
+  /** Next deal ID: one counter that never restarts. */
+  async nextDealNo(executor: Kysely<DB>, companyId: string): Promise<number> {
+    const row = await executor
+      .updateTable('document_sequences')
+      .set({ next_value: sql`next_value + 1`, updated_at: new Date() })
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', 'deal')
+      .returning(sql<string>`next_value - 1`.as('allocated'))
+      .executeTakeFirst();
+    if (!row) throw new NotFoundException(`No numbering configured for 'deal'`);
+    return Number(row.allocated);
+  }
+
+  /** Keep the deal counter past a deal ID taken from an archived quote. */
+  async advanceDealPast(executor: Kysely<DB>, companyId: string, dealNo: number) {
+    await executor
+      .updateTable('document_sequences')
+      .set({ next_value: sql`GREATEST(next_value, ${dealNo + 1})`, updated_at: new Date() })
+      .where('company_id', '=', companyId)
+      .where('document_type', '=', 'deal')
+      .execute();
   }
 
   /**
@@ -113,6 +229,8 @@ export class SequencesService {
       .where('company_id', '=', companyId)
       .where('document_type', '=', documentType)
       .execute();
+    // An archived quote number is also the deal ID made from it.
+    if (documentType === 'quotation') await this.advanceDealPast(executor, companyId, used);
   }
 
   list(companyId: string) {

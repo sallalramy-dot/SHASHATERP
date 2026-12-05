@@ -15,6 +15,7 @@ import { zbody } from '../../common/zod-validation.pipe';
 import { partsBody } from '../maintenance/maintenance.controller';
 import { day, num, positive, text } from '../procurement/procurement.controller';
 import { ServiceService } from './service.service';
+import { reportPeriod } from '../../common/query-dates';
 
 const uuid = z.string().uuid();
 const optUuid = uuid.nullable().optional();
@@ -381,6 +382,7 @@ export class ServiceController {
   @Get('reports/sla')
   @RequirePermissions('service.read')
   slaReport(@Ctx() ctx: RequestContext, @Query('from') from: string, @Query('to') to: string) {
+    reportPeriod(from, to);
     return this.service.slaReport(ctx, from, to);
   }
 

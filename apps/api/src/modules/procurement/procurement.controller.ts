@@ -218,6 +218,7 @@ const poBody = z.object({
   supplierReference: text(100),
   requisitionId: uuid.nullable().optional(),
   salesOrderId: uuid.nullable().optional(),
+  projectId: uuid.nullable().optional(),
   projectReference: text(100),
   notes: text(4000),
   internalNotes: text(4000),
