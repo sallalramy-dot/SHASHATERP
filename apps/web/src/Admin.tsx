@@ -781,6 +781,8 @@ interface SalesSettings {
   contact_email: string | null;
   proposal_why_us?: string | null;
   proposal_references?: string | null;
+  po_tolerance_pct: string;
+  default_credit_limit: string | null;
 }
 
 export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
@@ -810,6 +812,8 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
       contactEmail: s.contact_email ?? '',
       proposalWhyUs: s.proposal_why_us ?? '',
       proposalReferences: s.proposal_references ?? '',
+      poTolerancePct: plain(s.po_tolerance_pct),
+      defaultCreditLimit: s.default_credit_limit === null ? '' : plain(s.default_credit_limit),
     });
   }, [settings.data]);
   if (!settings.data) return <ErrorText error={settings.error} />;
@@ -860,6 +864,15 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
           </div>
         </Card>
       )}
+      <Card title="Order review (when a deal is won)">
+        <div className="grid">
+          {field('poTolerancePct', 'Customer PO may differ from the quote by up to (%)')}
+          {field(
+            'defaultCreditLimit',
+            'Credit limit for customers without their own (AED, blank = no limit)',
+          )}
+        </div>
+      </Card>
       <Card title="Terms printed on quotations">
         <div className="grid">
           {field('validityDays', 'Validity (days)')}
@@ -924,6 +937,8 @@ export function SalesSettingsPage({ canManage }: { canManage: boolean }) {
                         contactEmail: nul('contactEmail'),
                         proposalWhyUs: nul('proposalWhyUs'),
                         proposalReferences: nul('proposalReferences'),
+                        poTolerancePct: f.poTolerancePct || '0',
+                        defaultCreditLimit: nul('defaultCreditLimit'),
                       }),
                     }),
                   );

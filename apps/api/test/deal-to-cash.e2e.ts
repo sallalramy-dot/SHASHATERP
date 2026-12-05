@@ -168,17 +168,35 @@ describe('deal-to-cash controls (e2e)', () => {
   it('bills the advance as billing in advance, not sales (G2)', async () => {
     const sales = await as(t, SALES);
     const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+    const convert = (extra: Record<string, unknown>) =>
+      sales.post(`/quotations/${quotationId}/convert`).send({
+        optionId: q.body.options[0].id,
+        customerPoNumber: 'CR-PO-1',
+        customerPoDate: today,
+        ...extra,
+      });
+    // Order review (G4): a PO below the accepted option needs a reason.
+    const short = await convert({ customerPoAmount: '18000' }).expect(422);
+    expect(short.body.code).toBe('po_mismatch');
     soId = (
-      await sales
-        .post(`/quotations/${quotationId}/convert`)
-        .send({
-          optionId: q.body.options[0].id,
-          customerPoNumber: 'CR-PO-1',
-          customerPoDate: today,
-        })
-        .expect(201)
+      await convert({
+        customerPoAmount: '18000',
+        poDifferenceReason: 'Customer rounded down; agreed by phone',
+      }).expect(201)
     ).body.id;
+    const so = await sales.get(`/sales-orders/${soId}`).expect(200);
+    expect(so.body.po_difference_reason).toMatch(/rounded down/);
+    expect(so.body.includes_installation).toBe(true);
     const pm = await as(t, PM);
+    // No kick-off without the customer's PO on file.
+    await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(422);
+    await sales
+      .post('/documents')
+      .field('entityType', 'sales_order')
+      .field('entityId', soId)
+      .field('category', 'contract')
+      .attach('file', Buffer.from('%PDF-1.4 PO'), { filename: 'CR-PO-1.pdf' })
+      .expect(201);
     const p = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
     projectId = p.body.id;
     expect(p.body.milestones.map((m: { proof_kind: string }) => m.proof_kind)).toEqual([
@@ -330,5 +348,87 @@ describe('deal-to-cash controls (e2e)', () => {
     const p = await pm.get(`/projects/${projectId}`).expect(200);
     expect(Number(p.body.documents.money.invoiced)).toBeCloseTo(18867.92 * 1.05, 1);
     expect(p.body.documents.money.received).toBe('0.00');
+  });
+
+  it('types lines, splits the budget and follows supply-only to the project (G4, G14, G15, G16)', async () => {
+    const est = await as(t, EST);
+    const q = await est
+      .post('/quotations')
+      .send({
+        customerId,
+        projectName: 'Lobby screen, supply only',
+        includesInstallation: false,
+        options: [
+          {
+            name: 'Main',
+            sections: [
+              {
+                title: 'Screen',
+                lines: [
+                  {
+                    productId,
+                    description: 'LED cabinet',
+                    quantity: '4',
+                    unitCost: '1000',
+                    costCurrency: 'AED',
+                    shippingPct: '10',
+                    marginPct: '50',
+                  },
+                  {
+                    description: 'Testing and commissioning on site',
+                    quantity: '1',
+                    unitCost: '2000',
+                    costCurrency: 'AED',
+                    marginPct: '50',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+      .expect(201);
+    const lines = q.body.options[0].sections[0].lines;
+    expect(lines.map((l: { line_type: string }) => l.line_type)).toEqual(['bought_in', 'service']);
+    // Services carry no freight unless costed so.
+    expect(Number(lines[1].shipping_pct)).toBe(0);
+    await est.post(`/quotations/${q.body.id}/submit`).send({}).expect(201);
+    await approveAll(q.body.id);
+    const sales = await as(t, SALES);
+    const so = await sales
+      .post(`/quotations/${q.body.id}/convert`)
+      .send({ optionId: q.body.options[0].id, customerPoAmount: q.body.options[0].net_total })
+      .expect(201);
+    const order = await sales.get(`/sales-orders/${so.body.id}`).expect(200);
+    expect(order.body.includes_installation).toBe(false);
+    await sales
+      .post('/documents')
+      .field('entityType', 'sales_order')
+      .field('entityId', so.body.id)
+      .field('category', 'contract')
+      .attach('file', Buffer.from('%PDF-1.4 PO'), { filename: 'PO.pdf' })
+      .expect(201);
+    const p = await (
+      await as(t, PM)
+    )
+      .post(`/projects/from-sales-order/${so.body.id}`)
+      .send({})
+      .expect(201);
+    expect(p.body.includes_installation).toBe(false);
+    const budget = Object.fromEntries(
+      p.body.wbs.map((w: { category: string; budget_cost: string }) => [
+        w.category,
+        Number(w.budget_cost),
+      ]),
+    );
+    expect(budget).toMatchObject({ materials: 4000, logistics: 400, subcontract: 2000 });
+
+    // No credit limit of their own: the company default (AED 250,000) applies.
+    const credit = await sales
+      .get(`/customers/${customerId}/credit?amount=300000&currency=AED`)
+      .expect(200);
+    expect(credit.body.limit_is_default).toBe(true);
+    expect(credit.body.blocked).toBe(true);
+    expect(credit.body.reasons.join(' ')).toMatch(/default credit limit/);
   });
 });

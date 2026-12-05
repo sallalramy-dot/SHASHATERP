@@ -21,6 +21,7 @@ import type {
   QuotationSectionsTable,
   QuotationStatus,
   QuotationsTable,
+  LineType,
 } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { isUuid, likePattern } from '../../common/columns';
@@ -50,6 +51,20 @@ type OptionRow = Selectable<QuotationOptionsTable>;
 type SectionRow = Selectable<QuotationSectionsTable>;
 type LineRow = Selectable<QuotationLinesTable>;
 
+const SERVICE_WORDS =
+  /(install|commission|testing|training|labou?r|programming|configuration|site work|supervision|maintenance|support)/i;
+
+/** A line's type from its product, else from its wording (same rule as migration 0031). */
+export function inferLineType(
+  productKind: string | null | undefined,
+  description: string,
+): LineType {
+  if (productKind === 'service') return 'service';
+  if (productKind === 'finished_good' || productKind === 'assembly') return 'product';
+  if (productKind) return 'bought_in';
+  return SERVICE_WORDS.test(description) ? 'service' : 'bought_in';
+}
+
 export interface LineInput {
   id?: string;
   productId?: string | null;
@@ -69,6 +84,8 @@ export interface LineInput {
   unitPriceOverride?: string | null;
   /** Set by the workbook import: the line's place in its costing tab. */
   sourceRef?: number | null;
+  /** Standard product, custom build, bought-in or service. Inferred when left out. */
+  lineType?: LineType | null;
 }
 export interface SectionInput {
   title: string;
@@ -106,6 +123,8 @@ export interface QuotationInput {
   paymentTerms?: string | null;
   deliveryTerms?: string | null;
   warrantyTerms?: string | null;
+  /** Supply and install (default), or supply only. */
+  includesInstallation?: boolean;
   notes?: string | null;
   summary?: string | null;
   internalNotes?: string | null;
@@ -472,6 +491,7 @@ export class QuotationsService implements OnModuleInit {
           payment_terms: input.paymentTerms ?? settings.payment_terms,
           delivery_terms: input.deliveryTerms ?? settings.delivery_terms,
           warranty_terms: input.warrantyTerms ?? settings.warranty_terms,
+          includes_installation: input.includesInstallation ?? true,
           notes: input.notes ?? settings.notes,
           summary: input.summary ?? null,
           internal_notes: input.internalNotes ?? null,
@@ -583,6 +603,9 @@ export class QuotationsService implements OnModuleInit {
         ...(input.paymentTerms !== undefined && { payment_terms: input.paymentTerms }),
         ...(input.deliveryTerms !== undefined && { delivery_terms: input.deliveryTerms }),
         ...(input.warrantyTerms !== undefined && { warranty_terms: input.warrantyTerms }),
+        ...(input.includesInstallation !== undefined && {
+          includes_installation: input.includesInstallation,
+        }),
         ...(input.notes !== undefined && { notes: input.notes }),
         ...(input.summary !== undefined && { summary: input.summary }),
         ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
@@ -1616,6 +1639,7 @@ export class QuotationsService implements OnModuleInit {
   ) {
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!, trx);
+    const productKinds = new Map<string, string>();
     const productIds = [
       ...new Set(
         options
@@ -1626,12 +1650,13 @@ export class QuotationsService implements OnModuleInit {
     if (productIds.length) {
       const found = await trx
         .selectFrom('products')
-        .select('id')
+        .select(['id', 'kind'])
         .where('company_id', '=', ctx.companyId!)
         .where('id', 'in', productIds)
         .execute();
       if (found.length !== productIds.length)
         throw new BadRequestException('Unknown product on a line');
+      for (const p of found) productKinds.set(p.id, p.kind);
     }
     const seen = new Set<string>();
     for (const [oi, o] of options.entries()) {
@@ -1677,6 +1702,12 @@ export class QuotationsService implements OnModuleInit {
               const prev = l.id && !seen.has(l.id) ? previous.get(l.id) : undefined;
               const lineId = prev ? l.id! : randomUUID();
               seen.add(lineId);
+              const lineType =
+                l.lineType ??
+                prev?.line_type ??
+                inferLineType(l.productId ? productKinds.get(l.productId) : null, l.description);
+              // Services travel by no ship: no freight and duty unless costed so.
+              const shipDefault = lineType === 'service' ? '0' : settings.default_shipping_pct;
               // Users without the costing permission keep the stored costing
               // inputs of existing lines and get the defaults on new ones.
               const cost = canCost
@@ -1686,7 +1717,7 @@ export class QuotationsService implements OnModuleInit {
                     unit_cost: l.unitCost ?? '0',
                     cost_currency: l.costCurrency ?? settings.default_cost_currency,
                     supplier_discount_pct: l.supplierDiscountPct ?? '0',
-                    shipping_pct: l.shippingPct ?? settings.default_shipping_pct,
+                    shipping_pct: l.shippingPct ?? shipDefault,
                     margin_pct: l.marginPct ?? settings.default_margin_pct,
                   }
                 : prev
@@ -1705,7 +1736,7 @@ export class QuotationsService implements OnModuleInit {
                       unit_cost: '0',
                       cost_currency: settings.default_cost_currency,
                       supplier_discount_pct: '0',
-                      shipping_pct: settings.default_shipping_pct,
+                      shipping_pct: shipDefault,
                       margin_pct: settings.default_margin_pct,
                     };
               return {
@@ -1722,6 +1753,7 @@ export class QuotationsService implements OnModuleInit {
                 unit_price_override: l.unitPriceOverride ?? null,
                 // Where the line sits in the costing workbook, to write edits back.
                 source_ref: prev?.source_ref ?? null,
+                line_type: lineType,
                 ...cost,
               };
             }),

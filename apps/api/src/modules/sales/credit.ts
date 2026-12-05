@@ -12,6 +12,8 @@ export interface CreditCheck {
   base_currency: string;
   status: string;
   credit_limit: string | null;
+  /** True when the customer has no limit of their own and the company default applies. */
+  limit_is_default: boolean;
   /** Open receivables in the base currency (posted invoices less payments and credit notes). */
   open_receivables: string;
   /** Open receivables more than the allowed days past due. */
@@ -52,6 +54,8 @@ export async function creditCheck(
     .where('customers.company_id', '=', companyId)
     .executeTakeFirstOrThrow();
   const allowed = c.credit_overdue_days ?? DEFAULT_OVERDUE_DAYS;
+  // No limit of their own: the company default applies (null there = no limit).
+  const limit = c.credit_limit ?? (await settings.get(companyId, executor)).default_credit_limit;
   const cutoff = new Date(Date.now() - allowed * 864e5).toISOString().slice(0, 10);
   const open = await executor
     .selectFrom('customer_invoices')
@@ -74,9 +78,9 @@ export async function creditCheck(
   const exposure = receivables.plus(orderBase);
   const reasons: string[] = [];
   if (c.status === 'on_hold') reasons.push('The customer is on credit hold.');
-  if (c.credit_limit !== null && exposure.gt(c.credit_limit))
+  if (limit !== null && exposure.gt(limit))
     reasons.push(
-      `This order takes the customer to ${c.base_currency} ${exposure.toFixed(2)}, over their credit limit of ${c.base_currency} ${new Decimal(c.credit_limit).toFixed(2)}.`,
+      `This order takes the customer to ${c.base_currency} ${exposure.toFixed(2)}, over their ${c.credit_limit === null ? 'default ' : ''}credit limit of ${c.base_currency} ${new Decimal(limit).toFixed(2)}.`,
     );
   if (overdue.gt(0))
     reasons.push(
@@ -86,14 +90,14 @@ export async function creditCheck(
     customer_id: c.id,
     base_currency: c.base_currency,
     status: c.status,
-    credit_limit: c.credit_limit,
+    credit_limit: limit,
+    limit_is_default: c.credit_limit === null && limit !== null,
     open_receivables: receivables.toFixed(2),
     overdue_amount: overdue.toFixed(2),
     overdue_days_allowed: allowed,
     order_amount: orderBase.toFixed(2),
     exposure: exposure.toFixed(2),
-    available:
-      c.credit_limit === null ? null : new Decimal(c.credit_limit).minus(exposure).toFixed(2),
+    available: limit === null ? null : new Decimal(limit).minus(exposure).toFixed(2),
     blocked: reasons.length > 0,
     reasons,
   };

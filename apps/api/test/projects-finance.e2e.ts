@@ -223,6 +223,14 @@ describe('projects and finance (e2e)', () => {
   describe('projects', () => {
     it('creates a project from the sales order with a starter WBS and billing milestones', async () => {
       const pm = await as(t, PM);
+      // The customer's PO on file before kick-off (order review).
+      await pm
+        .post('/documents')
+        .field('entityType', 'sales_order')
+        .field('entityId', soId)
+        .field('category', 'contract')
+        .attach('file', Buffer.from('%PDF-1.4 PO'), { filename: 'PO.pdf' })
+        .expect(201);
       const p = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
       projectId = p.body.id;
       projectCode = p.body.code;

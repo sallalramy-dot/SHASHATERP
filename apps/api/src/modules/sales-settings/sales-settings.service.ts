@@ -37,6 +37,8 @@ export const SETTINGS_DEFAULTS = {
   contact_email: null as string | null,
   proposal_why_us: null as string | null,
   proposal_references: null as string | null,
+  po_tolerance_pct: '1.00',
+  default_credit_limit: '250000.00' as string | null,
 };
 
 @Injectable()

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { RecordFiles } from './Presales';
 import { SalesOrderDeliveries } from './Deliveries';
 import { EmailButton } from './EmailDocument';
 import { api } from './api';
@@ -53,6 +54,9 @@ interface Order extends OrderRow {
   option_name: string | null;
   project_reference: string | null;
   customer_po_date: string | null;
+  customer_po_amount: string | null;
+  po_difference_reason: string | null;
+  includes_installation: boolean;
   requested_delivery: string | null;
   incoterms: string | null;
   payment_terms: string | null;
@@ -372,7 +376,11 @@ export function SalesOrderPage({
             <dd>
               {o.customer_po_number ?? '–'}
               {o.customer_po_date && ` of ${date(o.customer_po_date)}`}
+              {o.customer_po_amount && <small>{money(o.customer_po_amount)} before VAT</small>}
+              {o.po_difference_reason && <small>Difference: {o.po_difference_reason}</small>}
             </dd>
+            <dt>Scope</dt>
+            <dd>{o.includes_installation ? 'Supply and install' : 'Supply only'}</dd>
             <dt>{t('Acknowledged')}</dt>
             <dd>
               {o.acknowledged_at ? (
@@ -476,6 +484,7 @@ export function SalesOrderPage({
         </div>
       </Card>
       <SalesOrderDeliveries salesOrderId={id} />
+      <RecordFiles entityType="sales_order" entityId={id} />
       <RecordTimeline entityType="sales_order" entityId={id} />
     </section>
   );

@@ -515,6 +515,32 @@ export class ProjectsService implements OnModuleInit {
         .where('status', '!=', 'cancelled')
         .executeTakeFirst();
       if (existing) throw new ConflictException(`Project ${existing.code} already exists`);
+      // Order review (G4): no kick-off without the customer's signed PO or
+      // contract on file (on the order, its quote or its deal).
+      const contract = await trx
+        .selectFrom('documents as d')
+        .select('d.id')
+        .where('d.company_id', '=', companyId)
+        .where('d.category', '=', 'contract')
+        .where('d.archived_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('d.entity_type', '=', 'sales_order'), eb('d.entity_id', '=', so.id)]),
+            ...(so.quotation_id
+              ? [
+                  eb.and([
+                    eb('d.entity_type', '=', 'quotation'),
+                    eb('d.entity_id', '=', so.quotation_id),
+                  ]),
+                ]
+              : []),
+          ]),
+        )
+        .executeTakeFirst();
+      if (!contract)
+        throw new UnprocessableEntityException(
+          `Attach the customer's PO or signed contract to ${so.number} (category "Contract / PO") before kicking off the project.`,
+        );
       // The project reference is the deal's: SHA-YY-DEAL (docs/standards.md).
       const deal = so.quotation_id
         ? await trx
@@ -546,7 +572,7 @@ export class ProjectsService implements OnModuleInit {
         description: input.description ?? null,
         location: input.location ?? null,
         siteId: input.siteId ?? null,
-        includesInstallation: input.includesInstallation,
+        includesInstallation: input.includesInstallation ?? so.includes_installation,
       });
       if (deal)
         await trx
@@ -561,18 +587,31 @@ export class ProjectsService implements OnModuleInit {
           .set({ project_reference: project.code, updated_at: new Date() })
           .where('id', '=', so.id)
           .execute();
-      // ASSUMPTION: starter structure for a supply-and-install project; the
-      // project manager edits it before submitting the budget.
+      // ASSUMPTION: starter structure; the project manager edits it before
+      // submitting the budget. The order's cost is split by line (G16):
+      // ex-works cost of goods to materials, service lines to installation,
+      // freight and duty (delivered less ex-works) to logistics.
+      const budget = await this.budgetSplit(trx, so.id, so.cost_total);
       await this.writeWbs(trx, project, [
         { code: '1', name: 'Engineering, submittals and approvals', category: 'engineering' },
         {
           code: '2',
           name: 'Materials and equipment',
           category: 'materials',
-          budgetCost: new Decimal(so.cost_total).toFixed(2),
+          budgetCost: budget.materials,
         },
-        { code: '3', name: 'Installation and commissioning', category: 'subcontract' },
-        { code: '4', name: 'Logistics, freight and duty', category: 'logistics' },
+        {
+          code: '3',
+          name: 'Installation and commissioning',
+          category: 'subcontract',
+          ...(budget.installation !== '0.00' && { budgetCost: budget.installation }),
+        },
+        {
+          code: '4',
+          name: 'Logistics, freight and duty',
+          category: 'logistics',
+          ...(budget.logistics !== '0.00' && { budgetCost: budget.logistics }),
+        },
         { code: '5', name: 'Project management and site costs', category: 'other' },
       ]);
       // Billing follows the winning quote's payment terms; when they can't
@@ -586,6 +625,39 @@ export class ProjectsService implements OnModuleInit {
       return projectId;
     });
     return this.get(ctx, id);
+  }
+
+  /** The order's cost split into materials, installation and logistics (G16). */
+  private async budgetSplit(trx: Kysely<DB>, salesOrderId: string, costTotal: string) {
+    const lines = await trx
+      .selectFrom('sales_order_lines')
+      .select(['line_type', 'quantity', 'line_cost', 'unit_cost_ex_works'])
+      .where('sales_order_id', '=', salesOrderId)
+      .execute();
+    let materials = new Decimal(0);
+    let installation = new Decimal(0);
+    let logistics = new Decimal(0);
+    for (const l of lines) {
+      const cost = new Decimal(l.line_cost ?? 0);
+      if (l.line_type === 'service') {
+        installation = installation.plus(cost);
+        continue;
+      }
+      const exWorks =
+        l.unit_cost_ex_works === null
+          ? cost
+          : Decimal.min(cost, new Decimal(l.unit_cost_ex_works).times(l.quantity));
+      materials = materials.plus(exWorks);
+      logistics = logistics.plus(cost.minus(exWorks));
+    }
+    // Orders without costed lines: everything under materials, as before.
+    if (!lines.length || materials.plus(installation).plus(logistics).isZero())
+      materials = new Decimal(costTotal);
+    return {
+      materials: materials.toFixed(2),
+      installation: installation.toFixed(2),
+      logistics: logistics.toFixed(2),
+    };
   }
 
   private async createIn(

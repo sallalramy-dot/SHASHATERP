@@ -305,6 +305,14 @@ describe('order to cash (e2e)', () => {
 
   it('opens the project and requisitions what is not in stock', async () => {
     const pm = await as(t, PM);
+    // The customer's PO on file before kick-off (order review).
+    await pm
+      .post('/documents')
+      .field('entityType', 'sales_order')
+      .field('entityId', soId)
+      .field('category', 'contract')
+      .attach('file', Buffer.from('%PDF-1.4 PO'), { filename: 'PO.pdf' })
+      .expect(201);
     const project = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
     projectId = project.body.id;
     // Billing follows the winning quote's payment terms (the default 50/50 here).

@@ -439,6 +439,8 @@ export interface SalesSettingsTable {
   proposal_references: string | null;
   updated_by: string | null;
   updated_at: Timestamp;
+  po_tolerance_pct: Generated<string>;
+  default_credit_limit: NumericNullable;
 }
 
 export type QuotationStatus =
@@ -501,6 +503,7 @@ export interface QuotationsTable {
   lines_review: string | null;
   lines_checked_by: string | null;
   lines_checked_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
 }
 
 export interface QuotationOptionsTable {
@@ -568,6 +571,7 @@ export interface QuotationLinesTable {
   source_ref: number | null;
   /** Made at go-live to carry a quoted price until the quote's items are known. */
   stand_in: Generated<boolean>;
+  line_type: LineType | null;
 }
 
 export interface SalesOrdersTable {
@@ -607,6 +611,9 @@ export interface SalesOrdersTable {
   created_at: Timestamp;
   updated_at: Timestamp;
   acknowledged_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
+  customer_po_amount: NumericNullable;
+  po_difference_reason: string | null;
 }
 
 export interface SalesOrderLinesTable {
@@ -627,6 +634,8 @@ export interface SalesOrderLinesTable {
   invoiced_qty: NumericDefault;
   /** Copied from a quote's go-live stand-in line: the order's items are not known yet. */
   stand_in: Generated<boolean>;
+  line_type: LineType | null;
+  unit_cost_ex_works: NumericNullable;
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,6 +1350,8 @@ export interface ProjectMilestonesTable {
   achieved_by: string | null;
   proof_kind: ProofKind | null;
 }
+
+export type LineType = 'product' | 'custom' | 'bought_in' | 'service';
 
 export type ProofKind =
   | 'contract'

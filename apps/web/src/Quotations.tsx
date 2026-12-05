@@ -123,6 +123,7 @@ interface Quotation {
   payment_terms: string | null;
   delivery_terms: string | null;
   warranty_terms: string | null;
+  includes_installation: boolean;
   notes: string | null;
   /** Proposal summary printed on the summary page. */
   summary?: string | null;
@@ -403,6 +404,7 @@ type Header = {
   paymentTerms: string;
   deliveryTerms: string;
   warrantyTerms: string;
+  scope: string;
   notes: string;
   summary: string;
   internalNotes: string;
@@ -422,6 +424,7 @@ function headerOf(q: Quotation): Header {
     paymentTerms: q.payment_terms ?? '',
     deliveryTerms: q.delivery_terms ?? '',
     warrantyTerms: q.warranty_terms ?? '',
+    scope: q.includes_installation === false ? 'supply' : 'install',
     notes: q.notes ?? '',
     summary: q.summary ?? '',
     internalNotes: q.internal_notes ?? '',
@@ -775,6 +778,7 @@ export function QuotationPage({
           paymentTerms: nul(header.paymentTerms),
           deliveryTerms: nul(header.deliveryTerms),
           warrantyTerms: nul(header.warrantyTerms),
+          includesInstallation: header.scope !== 'supply',
           notes: nul(header.notes),
           summary: nul(header.summary),
           internalNotes: nul(header.internalNotes),
@@ -1031,6 +1035,12 @@ export function QuotationPage({
           </Field>
           <Field label="Warranty" wide>
             <input {...h('warrantyTerms')} />
+          </Field>
+          <Field label="Scope">
+            <select {...h('scope')}>
+              <option value="install">Supply and install</option>
+              <option value="supply">Supply only</option>
+            </select>
           </Field>
           <Field label="Proposal summary (first lines the customer reads)" wide>
             <textarea
@@ -1514,9 +1524,20 @@ function Convert({
   const [po, setPo] = useState('');
   const [poDate, setPoDate] = useState('');
   const [delivery, setDelivery] = useState('');
+  const [poAmount, setPoAmount] = useState('');
+  const [reason, setReason] = useState('');
   const action = useAction();
+  const chosen = quotation.options.find((o) => o.id === optionId);
+  const net = Number(chosen?.net_total ?? 0);
+  const difference = poAmount ? Number(poAmount) - net : 0;
+  const offBy = poAmount && Math.abs(difference) > 0.005;
   return (
     <Card title="Convert to sales order">
+      <p className="muted">
+        Order review: enter the customer's PO as it is written. A PO that differs from the accepted
+        option needs a reason. Attach the PO file (category "Contract / PO") to the order before the
+        project is kicked off.
+      </p>
       <div className="grid">
         <Field label="Option the customer accepted">
           <select value={optionId} onChange={(e) => setOptionId(e.target.value)}>
@@ -1536,6 +1557,25 @@ function Convert({
         <Field label="Requested delivery">
           <input type="date" value={delivery} onChange={(e) => setDelivery(e.target.value)} />
         </Field>
+        <Field label={`PO amount before VAT (${quotation.currency})`}>
+          <input
+            inputMode="decimal"
+            value={poAmount}
+            placeholder={chosen?.net_total ?? ''}
+            onChange={(e) => setPoAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+          />
+          {offBy && (
+            <small>
+              {difference > 0 ? 'Above' : 'Below'} the accepted option by{' '}
+              {money(String(Math.abs(difference).toFixed(2)), quotation.currency)}
+            </small>
+          )}
+        </Field>
+        {offBy && (
+          <Field label="Reason for the difference">
+            <input value={reason} onChange={(e) => setReason(e.target.value)} />
+          </Field>
+        )}
       </div>
       <ErrorText error={action.error} />
       <div className="buttons">
@@ -1551,6 +1591,8 @@ function Convert({
                   customerPoNumber: po || null,
                   customerPoDate: poDate || null,
                   requestedDelivery: delivery || null,
+                  customerPoAmount: poAmount || null,
+                  poDifferenceReason: offBy ? reason || null : null,
                 }),
               });
               onDone(so.id);

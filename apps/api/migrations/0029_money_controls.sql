@@ -42,5 +42,6 @@ UPDATE project_milestones SET proof_kind = CASE stage
   WHEN 6 THEN 'tc_certificate' WHEN 7 THEN 'handover_certificate' WHEN 8 THEN 'dlp_certificate'
   ELSE 'any' END
 WHERE proof_kind IS NULL;
-CREATE UNIQUE INDEX project_milestones_one_proof
-  ON project_milestones (proof_document_id) WHERE proof_document_id IS NOT NULL;
+-- One proof per milestone is enforced when a milestone is marked done (under
+-- the project's row lock; a proof belongs to that project or its order). No
+-- unique index: milestones closed before this rule may share a file.
