@@ -599,7 +599,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .execute();
     const rv = await t.db
       .selectFrom('payments')
-      .select(['id', sql<string>`to_char(payment_date, 'YYYY')`.as('year')])
+      .select(['id', sql<string>`to_char(payment_date, 'YY')`.as('year')])
       .where('direction', '=', 'in')
       .where('notes', 'like', '%converted at go-live%')
       .orderBy('payment_date')
@@ -675,7 +675,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .select('number')
       .where('id', '=', rv.id)
       .executeTakeFirstOrThrow();
-    expect(rvAfter.number).toMatch(new RegExp(`^RV-${rv.year}-\\d{6}$`));
+    expect(rvAfter.number).toMatch(new RegExp(`^RV-${rv.year}-\\d{4}$`));
     expect(openInvoice).not.toBeNull();
     if (openInvoice) {
       const paid = await t.db

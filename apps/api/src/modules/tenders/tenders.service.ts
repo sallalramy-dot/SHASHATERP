@@ -682,6 +682,7 @@ export class TendersService {
       .updateTable('tenders')
       .set({
         status: 'won',
+        probability: 100,
         winner_bid_id: bidId,
         close_reason: note,
         closed_at: new Date(),
@@ -757,6 +758,7 @@ export class TendersService {
         .updateTable('tenders')
         .set({
           status: outcome,
+          probability: 0,
           close_reason: text,
           lost_reason_code: outcome === 'lost' ? reasonCode! : null,
           closed_at: new Date(),
@@ -797,6 +799,11 @@ export class TendersService {
         .updateTable('tenders')
         .set({
           status: 'open',
+          // Back to the stage's usual chance (won set 100, lost 0).
+          probability: sql<number>`CASE sales_stage ${sql.join(
+            Object.entries(STAGE_PROBABILITY).map(([k, v]) => sql`WHEN ${k} THEN ${v}`),
+            sql` `,
+          )} ELSE 30 END`,
           winner_bid_id: null,
           close_reason: null,
           lost_reason_code: null,
@@ -1423,6 +1430,7 @@ export async function expireDeals(trx: Kysely<DB>, companyId: string, today = ne
       .updateTable('tenders')
       .set({
         status: 'lost',
+        probability: 0,
         lost_reason_code: 'expired',
         close_reason: LOST_REASON_LABEL.expired,
         closed_at: today,

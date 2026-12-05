@@ -17,6 +17,7 @@ describe('supply chain (e2e)', () => {
   const OPS = 'ops@test.local';
   const CEO = 'ceo@test.local';
   const WHM = 'warehouse@test.local';
+  const FIN = 'finance@test.local';
   const STORES = 'stores@test.local';
   const EMP = 'employee@test.local';
 
@@ -40,7 +41,8 @@ describe('supply chain (e2e)', () => {
   beforeAll(async () => {
     t = await setup();
     const opsId = await createUser(t, OPS, ['ops_director']);
-    await createUser(t, CEO, ['ceo'], { group: true });
+    const ceoId = await createUser(t, CEO, ['ceo'], { group: true });
+    await createUser(t, FIN, ['finance_manager'], { managerId: ceoId });
     const procId = await createUser(t, PROC, ['procurement_manager'], { managerId: opsId });
     await createUser(t, BUYER, ['buyer'], { managerId: procId });
     const whmId = await createUser(t, WHM, ['warehouse_manager'], { managerId: opsId });
@@ -232,7 +234,7 @@ describe('supply chain (e2e)', () => {
           lines: [{ productId: prod.PSU, quantity: '100' }],
         })
         .expect(201);
-      expect(pr.body.number).toMatch(/^PR-\d{4}-000001$/);
+      expect(pr.body.number).toMatch(/^PR-\d{2}-0001$/);
       // 10 USD × 3.685 from the preferred price list entry.
       expect(pr.body.lines[0]).toMatchObject({
         estimated_unit_cost: '36.850000',
@@ -287,7 +289,7 @@ describe('supply chain (e2e)', () => {
           responseDue: '2026-12-15',
         })
         .expect(201);
-      expect(rfq.body.number).toMatch(/^RFQ-\d{4}-000001$/);
+      expect(rfq.body.number).toMatch(/^RFQ-\d{2}-0001$/);
       expect(rfq.body.lines).toHaveLength(1);
       const lineId = rfq.body.lines[0].id;
       await buyer
@@ -447,7 +449,7 @@ describe('supply chain (e2e)', () => {
           lines: [{ purchaseOrderLineId: psuPo.lines[0].id, quantity: '60' }],
         })
         .expect(201);
-      expect(grn.body.number).toMatch(/^GRN-\d{4}-000001$/);
+      expect(grn.body.number).toMatch(/^GRN-\d{2}-0001$/);
       expect(grn.body.lines[0]).toMatchObject({
         location_code: 'RECV',
         inspection_status: 'not_required',
@@ -685,6 +687,36 @@ describe('supply chain (e2e)', () => {
         ['A-01-01', '30.0000'],
         ['RECV', '70.0000'],
       ]);
+      // Put away (G18): the first receipt's 60 to storage, once only; then back
+      // to the dock for the tests below.
+      const grns = await stores.get(`/goods-receipts?purchaseOrderId=${psuPo.id}`).expect(200);
+      const first = grns.body.find((g: { number: string }) => g.number.endsWith('-0001'));
+      await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(201);
+      await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(409);
+      const after = await stores.get(`/stock/balances?productId=${prod.PSU}`).expect(200);
+      expect(
+        after.body.map((b: { location_code: string; quantity: string }) => [
+          b.location_code,
+          b.quantity,
+        ]),
+      ).toEqual([
+        ['A-01-01', '30.0000'],
+        ['RECV', '10.0000'],
+        ['STOCK', '60.0000'],
+      ]);
+      await stores
+        .post('/stock-transfers')
+        .send({
+          lines: [
+            {
+              productId: prod.PSU,
+              quantity: '60',
+              fromLocationId: loc.STOCK,
+              toLocationId: loc.RECV,
+            },
+          ],
+        })
+        .expect(201);
     });
   });
 
@@ -833,14 +865,16 @@ describe('supply chain (e2e)', () => {
       await stores.post(`/stock-adjustments/${adj.body.id}/post`).expect(409);
       const s = await stores.post(`/stock-adjustments/${adj.body.id}/submit`).expect(201);
       // 2 × the moving average (≈ 1246.96 USD × 3.685 = 4595.05 AED) ≥ 5,000:
-      // manager and Operations Director. The average carries the rounding of
+      // manager, Finance Manager (from 1,000) and Operations Director. The average carries the rounding of
       // earlier movements: 9190.09 rather than 9190.10.
       expect(s.body.approval_amount).toBe('9190.09');
       expect(s.body.approval.steps.map((x: { name: string }) => x.name)).toEqual([
         'Line manager',
+        'Finance Manager',
         'Operations Director',
       ]);
       await approve(WHM, adj.body.id);
+      await approve(FIN, adj.body.id);
       await approve(OPS, adj.body.id);
       const posted = await stores.post(`/stock-adjustments/${adj.body.id}/post`).expect(201);
       expect(posted.body).toMatchObject({ status: 'posted', value_change: '-9190.09' });

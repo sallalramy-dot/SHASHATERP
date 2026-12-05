@@ -134,6 +134,7 @@ export class TimelineService {
         'a.actor_type',
         'a.metadata',
         'a.after',
+        'a.before',
         'u.display_name as actor_name',
       ])
       .where('a.company_id', '=', ctx.companyId!)
@@ -163,7 +164,10 @@ export class TimelineService {
         action: e.action,
         actor_name: e.actor_name ?? (e.actor_type === 'system' ? 'System' : null),
         step: stepOf(e.after),
-        note: noteOf(e.after) ?? noteOf(e.metadata),
+        note:
+          [detailOf(e.action, e.before, e.after), noteOf(e.after) ?? noteOf(e.metadata)]
+            .filter(Boolean)
+            .join(' · ') || null,
       })),
     ].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
   }
@@ -275,6 +279,18 @@ function noteOf(data: unknown): string | null {
   const m = data as Record<string, unknown>;
   for (const k of ['comment', 'note', 'reason'])
     if (typeof m[k] === 'string' && m[k]) return String(m[k]).slice(0, 300);
+  return null;
+}
+/** What changed, for entries whose action alone says too little (G22). */
+function detailOf(action: string, before: unknown, after: unknown): string | null {
+  const b = (before && typeof before === 'object' ? before : {}) as Record<string, unknown>;
+  const a = (after && typeof after === 'object' ? after : {}) as Record<string, unknown>;
+  if (action === 'project.stage_changed' && a.stage !== undefined)
+    return `Stage ${b.stage ?? '?'} → ${a.stage}`;
+  if (action === 'project.milestone_achieved' && typeof a.milestone === 'string')
+    return a.milestone;
+  if (action.endsWith('.status_changed') && a.status !== undefined)
+    return `${b.status ?? '?'} → ${a.status}`;
   return null;
 }
 /** The approval step an audit entry is about, when there is one. */

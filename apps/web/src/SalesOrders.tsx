@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
+import { RecordFiles } from './Presales';
 import { SalesOrderDeliveries } from './Deliveries';
 import { EmailButton } from './EmailDocument';
-import { api } from './api';
+import { api, can } from './api';
 import {
   Card,
   date,
@@ -53,6 +54,9 @@ interface Order extends OrderRow {
   option_name: string | null;
   project_reference: string | null;
   customer_po_date: string | null;
+  customer_po_amount: string | null;
+  po_difference_reason: string | null;
+  includes_installation: boolean;
   requested_delivery: string | null;
   incoterms: string | null;
   payment_terms: string | null;
@@ -309,6 +313,28 @@ export function SalesOrderPage({
             Requisition materials
           </button>
         )}
+        {can('production.orders.manage') && ['confirmed', 'in_progress'].includes(o.status) && (
+          <button
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                const r = await post<{ created: string[] }>(
+                  `/sales-orders/${id}/plan-production`,
+                  {},
+                );
+                if (r.created.length === 1) go(`/production-orders/${r.created[0]}`);
+                else
+                  setMessage(
+                    r.created.length
+                      ? `${r.created.length} production orders planned (Engineering › Production orders).`
+                      : 'Nothing to produce: no open line is a product built in house with a released BoM.',
+                  );
+              })
+            }
+          >
+            Plan production
+          </button>
+        )}
         {canProject && o.status !== 'cancelled' && (
           <button
             disabled={action.busy}
@@ -372,7 +398,11 @@ export function SalesOrderPage({
             <dd>
               {o.customer_po_number ?? '–'}
               {o.customer_po_date && ` of ${date(o.customer_po_date)}`}
+              {o.customer_po_amount && <small>{money(o.customer_po_amount)} before VAT</small>}
+              {o.po_difference_reason && <small>Difference: {o.po_difference_reason}</small>}
             </dd>
+            <dt>Scope</dt>
+            <dd>{o.includes_installation ? 'Supply and install' : 'Supply only'}</dd>
             <dt>{t('Acknowledged')}</dt>
             <dd>
               {o.acknowledged_at ? (
@@ -476,6 +506,7 @@ export function SalesOrderPage({
         </div>
       </Card>
       <SalesOrderDeliveries salesOrderId={id} />
+      <RecordFiles entityType="sales_order" entityId={id} />
       <RecordTimeline entityType="sales_order" entityId={id} />
     </section>
   );

@@ -14,6 +14,7 @@ import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { DocumentsService } from '../documents/documents.service';
 import { InvoicesService } from '../finance/invoices.service';
+import { StatementService } from '../finance/statement.service';
 import { StockService } from '../inventory/stock.service';
 import { EMAIL_SENDER, EmailSender } from '../notifications/email-sender';
 import { poRef } from '../procurement/po-pdf';
@@ -28,6 +29,7 @@ export const OUTBOUND_TYPES = [
   'goods_issue',
   'customer_invoice',
   'purchase_order',
+  'customer_statement',
 ] as const satisfies readonly OutboundDocumentType[];
 
 /** What it takes to read and to email each kind of document. */
@@ -56,6 +58,12 @@ const RULES: Record<OutboundDocumentType, { read: Permission; send: Permission; 
     read: 'procurement.orders.read',
     send: 'procurement.orders.manage',
     label: 'Purchase Order',
+  },
+  // G21: the statement of account doubles as the payment reminder.
+  customer_statement: {
+    read: 'finance.read',
+    send: 'finance.invoices.manage',
+    label: 'Statement of Account',
   },
 };
 
@@ -106,6 +114,7 @@ export class OutboundService {
     private readonly stock: StockService,
     private readonly invoices: InvoicesService,
     private readonly purchaseOrders: PurchaseOrdersService,
+    private readonly statements: StatementService,
   ) {}
 
   /** A ready-to-send draft: recipients, subject and message. */
@@ -279,6 +288,8 @@ export class OutboundService {
         return this.invoices.pdf(ctx, id);
       case 'purchase_order':
         return this.purchaseOrders.pdf(ctx, id);
+      case 'customer_statement':
+        return this.statements.pdf(ctx, id);
     }
   }
 
@@ -419,6 +430,24 @@ export class OutboundService {
             `Please find attached our ${label} ${number} for ${i.currency} ${total}` +
             (i.kind === 'invoice' && i.due_date ? `, due on ${i.due_date}.` : '.'),
           blocked: posted ? null : `Only a posted ${label.toLowerCase()} can be emailed`,
+        };
+      }
+      case 'customer_statement': {
+        const st = await this.statements.statement(ctx, id);
+        const c = st.customer;
+        const f = (v: string) => Number(v).toLocaleString('en-US', { minimumFractionDigits: 2 });
+        const overdue = Number(st.overdue) > 0;
+        return {
+          number: c.code,
+          to: emails(c.email),
+          greeting: c.name,
+          subject: overdue
+            ? `Payment reminder – ${st.currency} ${f(st.overdue)} overdue`
+            : `Statement of account as of ${st.to}`,
+          intro: overdue
+            ? `Please find attached your statement of account. According to our records ${st.currency} ${f(st.overdue)} is overdue (balance ${st.currency} ${f(st.closing_balance)}). We would be grateful for your payment, or a note of any item you dispute.`
+            : `Please find attached your statement of account as of ${st.to}, showing a balance of ${st.currency} ${f(st.closing_balance)}.`,
+          blocked: st.lines.length ? null : "There is nothing on this customer's account yet",
         };
       }
       case 'purchase_order': {

@@ -5,7 +5,12 @@ import { t } from './i18n';
 import { ErrorText, Field, date, useAction } from './ui';
 
 export type OutboundType =
-  'quotation' | 'sales_order' | 'goods_issue' | 'customer_invoice' | 'purchase_order';
+  | 'quotation'
+  | 'sales_order'
+  | 'goods_issue'
+  | 'customer_invoice'
+  | 'purchase_order'
+  | 'customer_statement';
 
 interface Draft {
   documentNumber: string;

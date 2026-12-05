@@ -66,7 +66,26 @@ interface Milestone {
   proof_file_name: string | null;
   proof_goods_issue_id: string | null;
   proof_delivery_note: string | null;
+  proof_kind: ProofKind | null;
 }
+type ProofKind =
+  | 'contract'
+  | 'drawing'
+  | 'delivery'
+  | 'tc_certificate'
+  | 'handover_certificate'
+  | 'dlp_certificate'
+  | 'any';
+/** What proves a milestone, and the file types that count (G6). */
+const PROOF: Record<ProofKind, { label: string; categories: string[] | null }> = {
+  contract: { label: 'Customer PO or contract', categories: ['contract'] },
+  drawing: { label: 'Approved drawings / submittals', categories: ['drawing'] },
+  delivery: { label: 'Signed delivery note', categories: [] },
+  tc_certificate: { label: 'T&C / SAT certificate', categories: ['tc_certificate'] },
+  handover_certificate: { label: 'Handover certificate', categories: ['handover_certificate'] },
+  dlp_certificate: { label: 'Final acceptance (end of DLP)', categories: ['dlp_certificate'] },
+  any: { label: 'Any project document', categories: null },
+};
 interface LinkedDocs {
   quotations: { id: string; number: string; revision: number; status: string; party: string }[];
   purchase_orders: {
@@ -94,6 +113,24 @@ interface LinkedDocs {
     milestone_id: string | null;
     delivery_note: string | null;
   }[];
+  bills?: {
+    id: string;
+    number: string | null;
+    status: string;
+    total: string;
+    amount_paid: string;
+    currency: string;
+    supplier_invoice_no: string | null;
+    party: string;
+  }[];
+  money?: {
+    invoiced: string;
+    received: string;
+    outstanding: string;
+    overdue: string;
+    supplier_bills: string;
+    supplier_paid: string;
+  };
 }
 interface Project extends ProjectRow {
   customer_id: string | null;
@@ -112,6 +149,48 @@ interface Project extends ProjectRow {
   dlp_ends_on: string | null;
   stages: Record<string, string>;
   documents: LinkedDocs;
+  closed_at?: string | null;
+  installation: Installation | null;
+  retention_pct: string;
+  retention: { held: string; released: string } | null;
+  variations: Variation[];
+  production: {
+    id: string;
+    number: string;
+    status: string;
+    quantity: string;
+    fat_result: string | null;
+    sku: string;
+  }[];
+}
+interface Variation {
+  id: string;
+  number: string;
+  title: string;
+  price_change: string;
+  cost_change: string;
+  status: string;
+  customer_reference: string | null;
+  customer_document_id: string | null;
+  approval_request_id: string | null;
+  approved_at: string | null;
+}
+interface Installation {
+  checklist: { item: string; done: boolean; at?: string | null; note?: string | null }[];
+  started_at: string;
+  signed_off_at: string | null;
+  signed_off_by_name: string | null;
+  customer_signatory: string | null;
+  sign_off_file_name: string | null;
+  snags: {
+    id: string;
+    description: string;
+    location: string | null;
+    status: 'open' | 'closed';
+    raised_at: string;
+    raised_by_name: string | null;
+    closing_note: string | null;
+  }[];
 }
 interface Costs {
   contract_value: string;
@@ -460,6 +539,37 @@ export function ProjectPage({
           <dd>{p.location ?? '–'}</dd>
           <dt>Contract value</dt>
           <dd>{money(p.contract_value, 'AED')} ex VAT</dd>
+          {p.documents.money && (
+            <>
+              <dt>Invoiced</dt>
+              <dd>
+                {money(p.documents.money.invoiced, 'AED')} <span className="muted">incl. VAT</span>
+              </dd>
+              <dt>Received</dt>
+              <dd>{money(p.documents.money.received, 'AED')}</dd>
+              <dt>Outstanding</dt>
+              <dd>
+                {money(p.documents.money.outstanding, 'AED')}
+                {Number(p.documents.money.overdue) > 0 && (
+                  <span className="warning">
+                    {' '}
+                    · {money(p.documents.money.overdue, 'AED')} overdue
+                  </span>
+                )}
+              </dd>
+              {showCosts && (
+                <>
+                  <dt>Supplier bills</dt>
+                  <dd>
+                    {money(p.documents.money.supplier_bills, 'AED')}{' '}
+                    <span className="muted">
+                      · paid {money(p.documents.money.supplier_paid, 'AED')}
+                    </span>
+                  </dd>
+                </>
+              )}
+            </>
+          )}
           {showCosts && (
             <>
               <dt>Budget cost</dt>
@@ -482,6 +592,32 @@ export function ProjectPage({
         approval={p.approval}
         note="The budget becomes the project's cost baseline once approved."
       />
+      {p.production?.length > 0 && (
+        <Card title="Production">
+          <table className="lines">
+            <tbody>
+              {p.production.map((o) => (
+                <tr key={o.id}>
+                  <td>
+                    <Link to={`/production-orders/${o.id}`}>{o.number}</Link>
+                  </td>
+                  <td>{o.sku}</td>
+                  <td className="num">{plain(o.quantity)}</td>
+                  <td>{o.fat_result ? `FAT ${o.fat_result}` : '–'}</td>
+                  <td>
+                    <Status value={o.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+      {p.includes_installation && (
+        <InstallationCard project={p} canManage={canManage} onChange={setData} />
+      )}
+      <VariationsCard project={p} canManage={canManage} onSaved={refresh} />
+      <RetentionCard project={p} canManage={canManage} canInvoice={canInvoice} onSaved={refresh} />
       <RecordFiles entityType="project" entityId={p.id} />
       <RecordWorkbooks entityType="project" entityId={p.id} canCreate={canManage} />
       <div className="toolbar">
@@ -1243,9 +1379,23 @@ function MarkDone({
   );
   const action = useAction();
   if (!open) return <button onClick={() => setOpen(true)}>Mark done…</button>;
-  const signed = project.documents.deliveries.filter((d) => d.pod_document_id);
+  const kind = PROOF[milestone.proof_kind ?? 'any'];
+  const signed =
+    milestone.proof_kind === 'delivery' || milestone.proof_kind === 'any' || !milestone.proof_kind
+      ? project.documents.deliveries.filter((d) => d.pod_document_id)
+      : [];
+  // A file proves one milestone only, and only a file of the right type.
+  const usedIds = new Set(
+    project.milestones.filter((x) => x.id !== milestone.id).map((x) => x.proof_document_id),
+  );
+  const files = (docs.data ?? []).filter(
+    (d) =>
+      !usedIds.has(d.id) &&
+      (kind.categories === null || kind.categories.includes(d.category ?? '')),
+  );
   return (
     <div>
+      <div className="muted small">Proof needed: {kind.label}</div>
       <select value={proof} onChange={(e) => setProof(e.target.value)} aria-label="Proof">
         <option value="">Proof…</option>
         {signed.map((d) => (
@@ -1253,7 +1403,7 @@ function MarkDone({
             Signed delivery note {d.number}
           </option>
         ))}
-        {docs.data?.map((d) => (
+        {files.map((d) => (
           <option key={d.id} value={`doc:${d.id}`}>
             {d.file_name}
             {d.category ? ` (${d.category})` : ''}
@@ -1278,8 +1428,11 @@ function MarkDone({
         Done
       </button>{' '}
       <button onClick={() => setOpen(false)}>Cancel</button>
-      {docs.data && !docs.data.length && !signed.length && (
-        <div className="muted small">Upload the certificate or PO under Files first.</div>
+      {docs.data && !files.length && !signed.length && (
+        <div className="muted small">
+          Nothing to pick yet: upload the {kind.label.toLowerCase()} under Files and choose that
+          type.
+        </div>
       )}
       <ErrorText error={action.error} />
     </div>
@@ -1320,6 +1473,12 @@ function LinkedDocsCard({ d }: { d: LinkedDocs }) {
       to: `/invoices/${i.id}`,
       label: i.number ?? 'Draft',
       detail: `${labelOf(i.status)} · ${money(i.total, i.currency)}${i.milestone_id ? ' · milestone' : ''}${i.delivery_note ? ` · ${i.delivery_note}` : ''}`,
+    })),
+    ...(d.bills ?? []).map((b) => ({
+      group: 'Supplier bill',
+      to: `/bills/${b.id}`,
+      label: b.number ?? 'Draft',
+      detail: `${b.party}${b.supplier_invoice_no ? ` inv. ${b.supplier_invoice_no}` : ''} · ${labelOf(b.status)} · ${money(b.total, b.currency)}`,
     })),
   ];
   return (
@@ -1381,5 +1540,420 @@ function TemplatePicker({
       </select>
       <span className="muted small">Replaces the milestones not yet done; save to keep.</span>
     </div>
+  );
+}
+
+/** Installation record (G8): checklist, snags and the customer's sign-off. */
+function InstallationCard({
+  project: p,
+  canManage,
+  onChange,
+}: {
+  project: Project;
+  canManage: boolean;
+  onChange: (p: Project) => void;
+}) {
+  const inst = p.installation;
+  const action = useAction();
+  const [snag, setSnag] = useState('');
+  const [signing, setSigning] = useState(false);
+  const [sign, setSign] = useState({ customerSignatory: '', documentId: '' });
+  const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
+    signing ? `/documents?entityType=project&entityId=${p.id}` : null,
+  );
+  const call = (path: string, body: object = {}) =>
+    action.run(async () => onChange(await post<Project>(`/projects/${p.id}/${path}`, body)));
+  if (!inst)
+    return (
+      <Card title="Installation record">
+        <p className="muted">
+          Checklist, snags and the customer's sign-off. Handover (stage 7) needs the signed-off
+          record.
+        </p>
+        <ErrorText error={action.error} />
+        {canManage && (
+          <button disabled={action.busy || p.stage < 4} onClick={() => call('installation')}>
+            Start the installation record
+          </button>
+        )}
+      </Card>
+    );
+  const locked = !!inst.signed_off_at || !canManage;
+  const open = inst.snags.filter((x) => x.status === 'open');
+  return (
+    <Card title="Installation record">
+      {inst.signed_off_at ? (
+        <p>
+          Signed off {date(inst.signed_off_at)} by {inst.customer_signatory} (recorded by{' '}
+          {inst.signed_off_by_name ?? '–'})
+          {inst.sign_off_file_name && ` · ${inst.sign_off_file_name}`}
+        </p>
+      ) : (
+        <p className="muted small">
+          {inst.checklist.filter((c) => c.done).length} of {inst.checklist.length} done ·{' '}
+          {open.length} open snag(s)
+        </p>
+      )}
+      <ul className="checklist">
+        {inst.checklist.map((c, index) => (
+          <li key={index}>
+            <label>
+              <input
+                type="checkbox"
+                checked={c.done}
+                disabled={locked || action.busy}
+                onChange={(e) => call('installation/check', { index, done: e.target.checked })}
+              />{' '}
+              {c.item}
+              {c.at && <span className="muted small"> · {date(c.at)}</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <h4>Snags</h4>
+      {inst.snags.length === 0 && <p className="muted small">None recorded.</p>}
+      <ul>
+        {inst.snags.map((x) => (
+          <li key={x.id}>
+            <Status value={x.status} /> {x.description}
+            {x.location && <span className="muted"> · {x.location}</span>}
+            {x.closing_note && <span className="muted"> · {x.closing_note}</span>}
+            {x.status === 'open' && !locked && (
+              <button
+                className="link"
+                disabled={action.busy}
+                onClick={() => {
+                  const note = window.prompt('How was it fixed?');
+                  if (note) void call(`snags/${x.id}/close`, { note });
+                }}
+              >
+                Close
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {!locked && (
+        <div className="buttons">
+          <input placeholder="New snag" value={snag} onChange={(e) => setSnag(e.target.value)} />
+          <button
+            disabled={action.busy || !snag.trim()}
+            onClick={async () => {
+              await call('snags', { description: snag.trim() });
+              setSnag('');
+            }}
+          >
+            Add snag
+          </button>
+          <span className="grow" />
+          <button className="primary" disabled={action.busy} onClick={() => setSigning(true)}>
+            Customer sign-off
+          </button>
+        </div>
+      )}
+      {signing && !locked && (
+        <div className="grid">
+          <Field label="Signed by (customer)">
+            <input
+              value={sign.customerSignatory}
+              onChange={(e) => setSign({ ...sign, customerSignatory: e.target.value })}
+            />
+          </Field>
+          <Field label="Signed T&C / SAT certificate (filed on the project)">
+            <select
+              value={sign.documentId}
+              onChange={(e) => setSign({ ...sign, documentId: e.target.value })}
+            >
+              <option value="">Choose…</option>
+              {(docs.data ?? [])
+                .filter((d) => d.category === 'tc_certificate')
+                .map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.file_name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !sign.documentId || sign.customerSignatory.trim().length < 2}
+              onClick={() => call('installation/sign-off', sign)}
+            >
+              Record sign-off
+            </button>
+            <button onClick={() => void docs.reload()}>Refresh files</button>
+          </div>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
+  );
+}
+
+/** Variation orders (G9): numbered changes after the order, approved like a quote. */
+function VariationsCard({
+  project: p,
+  canManage,
+  onSaved,
+}: {
+  project: Project;
+  canManage: boolean;
+  onSaved: (p?: Project) => Promise<void>;
+}) {
+  const action = useAction();
+  const [form, setForm] = useState<null | {
+    title: string;
+    priceChange: string;
+    costChange: string;
+    customerReference: string;
+    customerDocumentId: string;
+  }>(null);
+  const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
+    form ? `/documents?entityType=project&entityId=${p.id}` : null,
+  );
+  const live = ['active', 'on_hold'].includes(p.status);
+  const list = p.variations ?? [];
+  if (!list.length && !(canManage && live)) return null;
+  const approved = list
+    .filter((v) => v.status === 'approved')
+    .reduce((t, v) => t + Number(v.price_change), 0);
+  return (
+    <Card title="Variation orders">
+      <p className="muted small">
+        A change after the order needs the customer&apos;s written instruction and the same approval
+        as a quotation. Once approved it adds to the budget and contract, and an addition gets its
+        own milestone to invoice.
+      </p>
+      {list.length > 0 && (
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Number</th>
+              <th>Change</th>
+              <th className="num">Price</th>
+              <th className="num">Cost</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((v) => (
+              <tr key={v.id}>
+                <td>{v.number}</td>
+                <td>
+                  {v.title}
+                  {v.customer_reference && (
+                    <span className="muted small"> · {v.customer_reference}</span>
+                  )}
+                </td>
+                <td className="num">{money(v.price_change)}</td>
+                <td className="num">{money(v.cost_change)}</td>
+                <td>
+                  <Status value={v.status} />
+                </td>
+                <td>
+                  {canManage && ['draft', 'rejected'].includes(v.status) && (
+                    <>
+                      <button
+                        className="link"
+                        disabled={action.busy || !v.customer_document_id}
+                        title={
+                          v.customer_document_id
+                            ? undefined
+                            : "Attach the customer's instruction first"
+                        }
+                        onClick={() =>
+                          action.run(async () => {
+                            await post(`/projects/variations/${v.id}/submit`);
+                            await onSaved();
+                          })
+                        }
+                      >
+                        Submit for approval
+                      </button>{' '}
+                      <button
+                        className="link"
+                        disabled={action.busy}
+                        onClick={() =>
+                          action.run(async () => {
+                            await post(`/projects/variations/${v.id}/cancel`);
+                            await onSaved();
+                          })
+                        }
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={2}>Approved variations</td>
+              <td className="num">{money(String(approved))}</td>
+              <td colSpan={3} />
+            </tr>
+          </tfoot>
+        </table>
+      )}
+      {canManage && live && !form && (
+        <button
+          onClick={() =>
+            setForm({
+              title: '',
+              priceChange: '',
+              costChange: '',
+              customerReference: '',
+              customerDocumentId: '',
+            })
+          }
+        >
+          New variation
+        </button>
+      )}
+      {form && (
+        <div className="grid">
+          <Field label="What changes">
+            <input
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+            />
+          </Field>
+          <Field label="Price change, AED ex VAT (negative for an omission)">
+            <input
+              value={form.priceChange}
+              onChange={(e) => setForm({ ...form, priceChange: e.target.value })}
+            />
+          </Field>
+          <Field label="Cost change, AED">
+            <input
+              value={form.costChange}
+              onChange={(e) => setForm({ ...form, costChange: e.target.value })}
+            />
+          </Field>
+          <Field label="Customer reference (letter, email, VO no.)">
+            <input
+              value={form.customerReference}
+              onChange={(e) => setForm({ ...form, customerReference: e.target.value })}
+            />
+          </Field>
+          <Field label="Customer's instruction (filed on the project)">
+            <select
+              value={form.customerDocumentId}
+              onChange={(e) => setForm({ ...form, customerDocumentId: e.target.value })}
+            >
+              <option value="">Attach later…</option>
+              {(docs.data ?? []).map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.file_name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !form.title.trim() || !form.priceChange.trim()}
+              onClick={() =>
+                action.run(async () => {
+                  await post(`/projects/${p.id}/variations`, {
+                    title: form.title.trim(),
+                    priceChange: form.priceChange.trim(),
+                    costChange: form.costChange.trim() || '0',
+                    customerReference: form.customerReference.trim() || null,
+                    customerDocumentId: form.customerDocumentId || null,
+                  });
+                  setForm(null);
+                  await onSaved();
+                })
+              }
+            >
+              Save draft
+            </button>
+            <button onClick={() => void docs.reload()}>Refresh files</button>
+            <button onClick={() => setForm(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
+  );
+}
+
+/** Retention (G9): the share of each milestone invoice the customer holds until the DLP ends. */
+function RetentionCard({
+  project: p,
+  canManage,
+  canInvoice,
+  onSaved,
+}: {
+  project: Project;
+  canManage: boolean;
+  canInvoice: boolean;
+  onSaved: (p?: Project) => Promise<void>;
+}) {
+  const action = useAction();
+  const [pctText, setPct] = useState(String(Number(p.retention_pct ?? 0)));
+  const held = Number(p.retention?.held ?? 0);
+  const released = Number(p.retention?.released ?? 0);
+  const anyInvoice = Number(p.documents.money?.invoiced ?? 0) > 0;
+  if (!canManage && !held && !released && !Number(p.retention_pct)) return null;
+  return (
+    <Card title="Retention">
+      <p className="muted small">
+        Off unless the contract has it (typically 5–10%). It is set before the first invoice and
+        held back from each milestone invoice as a separate receivable, then released when the DLP
+        ends or the final acceptance certificate is filed.
+      </p>
+      <dl className="facts">
+        <dt>Retention</dt>
+        <dd>
+          {canManage && !anyInvoice && ['draft', 'active', 'on_hold'].includes(p.status) ? (
+            <span className="buttons">
+              <input className="narrow" value={pctText} onChange={(e) => setPct(e.target.value)} />%
+              <button
+                disabled={action.busy || Number(pctText) === Number(p.retention_pct)}
+                onClick={() =>
+                  action.run(async () =>
+                    onSaved(
+                      await api<Project>(`/projects/${p.id}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ retentionPct: pctText.trim() || '0' }),
+                      }),
+                    ),
+                  )
+                }
+              >
+                Save
+              </button>
+            </span>
+          ) : (
+            pct(p.retention_pct)
+          )}
+        </dd>
+        <dt>Held by the customer</dt>
+        <dd>{money(String(held), 'AED')}</dd>
+        <dt>Released</dt>
+        <dd>{money(String(released), 'AED')}</dd>
+      </dl>
+      {canInvoice && held > 0 && (
+        <button
+          disabled={action.busy}
+          onClick={() => {
+            if (!window.confirm('Release the retention? It becomes due from the customer.')) return;
+            void action.run(async () => {
+              await post(`/finance/projects/${p.id}/release-retention`);
+              await onSaved();
+            });
+          }}
+        >
+          Release retention
+        </button>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
   );
 }

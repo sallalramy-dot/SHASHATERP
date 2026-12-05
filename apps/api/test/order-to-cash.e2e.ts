@@ -27,6 +27,7 @@ describe('order to cash (e2e)', () => {
   const FIN = 'finance@test.local';
   const ACC = 'accountant@test.local';
   const PM = 'pm@test.local';
+  const TRS = 'treasury@test.local';
   const APPROVERS = [MGR, OPS, CEO, PROC, FIN, WHM];
 
   let today: string;
@@ -44,6 +45,7 @@ describe('order to cash (e2e)', () => {
   let poId: string;
   let giId: string;
   let invoiceId: string;
+  let projectId: string;
 
   /** Approve every pending step of a document, whoever it is waiting on. */
   const approveAll = async (documentId: string) => {
@@ -89,6 +91,7 @@ describe('order to cash (e2e)', () => {
     const finId = await createUser(t, FIN, ['finance_manager'], { managerId: ceoId });
     await createUser(t, ACC, ['accountant'], { managerId: finId });
     await createUser(t, PM, ['project_manager'], { managerId: opsId });
+    await createUser(t, TRS, ['treasury'], { managerId: finId });
 
     // Capture outgoing email instead of sending it.
     sent = [];
@@ -302,7 +305,16 @@ describe('order to cash (e2e)', () => {
 
   it('opens the project and requisitions what is not in stock', async () => {
     const pm = await as(t, PM);
+    // The customer's PO on file before kick-off (order review).
+    await pm
+      .post('/documents')
+      .field('entityType', 'sales_order')
+      .field('entityId', soId)
+      .field('category', 'contract')
+      .attach('file', Buffer.from('%PDF-1.4 PO'), { filename: 'PO.pdf' })
+      .expect(201);
     const project = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    projectId = project.body.id;
     // Billing follows the winning quote's payment terms (the default 50/50 here).
     const so = await t.db
       .selectFrom('sales_orders')
@@ -377,7 +389,7 @@ describe('order to cash (e2e)', () => {
   it('receives the goods and delivers them with a delivery note', async () => {
     const stores = await as(t, STORES);
     const po = await stores.get(`/purchase-orders/${poId}`).expect(200);
-    await stores
+    const grn = await stores
       .post('/goods-receipts')
       .send({
         purchaseOrderId: poId,
@@ -388,6 +400,21 @@ describe('order to cash (e2e)', () => {
         })),
       })
       .expect(201);
+    // Goods bought for a customer order are inspected before use (G18) …
+    for (const l of grn.body.lines as {
+      id: string;
+      quantity: string;
+      inspection_status: string;
+    }[]) {
+      expect(l.inspection_status).toBe('pending');
+      await stores
+        .post(`/goods-receipts/${grn.body.id}/lines/${l.id}/inspect`)
+        .send({ acceptedQty: l.quantity, rejectedQty: '0' })
+        .expect(201);
+    }
+    // … and, once accepted, reserved to the order.
+    const held = await stores.get(`/stock-reservations?salesOrderId=${soId}`).expect(200);
+    expect(held.body.length).toBeGreaterThan(0);
 
     const so = await (await as(t, SALES)).get(`/sales-orders/${soId}`).expect(200);
     const gi = await stores
@@ -398,7 +425,7 @@ describe('order to cash (e2e)', () => {
         lines: so.body.lines.map((l: { id: string; quantity: string }) => ({
           productId: moduleId,
           quantity: l.quantity,
-          locationId: loc.RECV,
+          locationId: loc.STOCK,
           salesOrderLineId: l.id,
         })),
       })
@@ -539,7 +566,9 @@ describe('order to cash (e2e)', () => {
       .send({ code: 'BANK-AED', name: 'Current account', bankName: 'Test Bank', currency: 'AED' })
       .expect(201);
     const acc = await as(t, ACC);
-    const pay = await acc
+    // Receipts are recorded by treasury, not the accountant who invoiced.
+    const trs = await as(t, TRS);
+    const pay = await trs
       .post('/finance/payments')
       .send({
         direction: 'in',
@@ -550,10 +579,55 @@ describe('order to cash (e2e)', () => {
         allocations: [{ invoiceId, amount: '4200.00' }],
       })
       .expect(201);
-    await acc.post(`/finance/payments/${pay.body.id}/post`).expect(201);
+    await trs.post(`/finance/payments/${pay.body.id}/post`).expect(201);
     expect((await acc.get(`/finance/invoices/${invoiceId}`)).body.status).toBe('paid');
 
     const sales = await as(t, SALES);
+    // Not complete while its project is not handed over (G17).
+    const early = await sales
+      .patch(`/sales-orders/${soId}`)
+      .send({ status: 'completed' })
+      .expect(409);
+    expect(early.body.message).toMatch(/not handed over/);
+    const pm = await as(t, PM);
+    // Stage gates (G5): no handover before the budget is approved and the
+    // customer has signed the installation off (G8).
+    const gated = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
+    expect(gated.body.message).toMatch(/budget/);
+    await pm.post(`/projects/${projectId}/submit`).send({}).expect(201);
+    await approveAll(projectId);
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
+    const noSignOff = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
+    expect(noSignOff.body.message).toMatch(/signed off/);
+    let p = (await pm.post(`/projects/${projectId}/installation`).send({}).expect(201)).body;
+    for (const [index] of p.installation.checklist.entries())
+      p = (
+        await pm
+          .post(`/projects/${projectId}/installation/check`)
+          .send({ index, done: true })
+          .expect(201)
+      ).body;
+    p = (
+      await pm
+        .post(`/projects/${projectId}/snags`)
+        .send({ description: 'Scratch on the frame, bay 2' })
+        .expect(201)
+    ).body;
+    const cert = await pm
+      .post('/documents')
+      .field('entityType', 'project')
+      .field('entityId', projectId)
+      .field('category', 'tc_certificate')
+      .attach('file', Buffer.from('%PDF-1.4 SAT'), { filename: 'SAT-signed.pdf' })
+      .expect(201);
+    const signOff = { customerSignatory: 'Facilities manager', documentId: cert.body.id };
+    await pm.post(`/projects/${projectId}/installation/sign-off`).send(signOff).expect(409);
+    await pm
+      .post(`/projects/${projectId}/snags/${p.installation.snags[0].id}/close`)
+      .send({ note: 'Touched up' })
+      .expect(201);
+    await pm.post(`/projects/${projectId}/installation/sign-off`).send(signOff).expect(201);
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(201);
     const done = await sales
       .patch(`/sales-orders/${soId}`)
       .send({ status: 'completed' })

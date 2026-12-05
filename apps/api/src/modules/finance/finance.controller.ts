@@ -27,6 +27,8 @@ import { PaymentsService } from './payments.service';
 import { ReportsService } from './reports.service';
 import { FinanceSetupService } from './setup.service';
 import { VatService } from './vat.service';
+import { StatementService } from './statement.service';
+import { ChequesService } from './cheques.service';
 
 const uuid = z.string().uuid();
 const currency = z.string().regex(/^[A-Z]{3}$/);
@@ -294,7 +296,118 @@ export class FinanceController {
     private readonly assets: AssetsService,
     private readonly vat: VatService,
     private readonly reports: ReportsService,
+    private readonly statements: StatementService,
+    private readonly cheques: ChequesService,
   ) {}
+
+  // ---- Retention (G9) ------------------------------------------------------
+
+  @Post('projects/:projectId/release-retention')
+  @RequirePermissions('finance.invoices.manage')
+  releaseRetention(
+    @Ctx() ctx: RequestContext,
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+  ) {
+    return this.invoices.releaseRetention(ctx, projectId);
+  }
+
+  // ---- Statements of account and post-dated cheques (G21) -----------------
+
+  @Get('statements/:customerId')
+  @RequirePermissions('finance.read')
+  statement(
+    @Ctx() ctx: RequestContext,
+    @Param('customerId', ParseUUIDPipe) customerId: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const d = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
+    return this.statements.statement(ctx, customerId, { from: d(from), to: d(to) });
+  }
+
+  @Get('statements/:customerId/pdf')
+  @RequirePermissions('finance.read')
+  async statementPdf(
+    @Ctx() ctx: RequestContext,
+    @Param('customerId', ParseUUIDPipe) customerId: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, fileName } = await this.statements.pdf(ctx, customerId);
+    res.setHeader('content-type', 'application/pdf');
+    res.setHeader('content-disposition', `inline; filename="${fileName}"`);
+    res.send(buffer);
+  }
+
+  @Get('cheques')
+  @RequirePermissions('finance.read')
+  listCheques(
+    @Ctx() ctx: RequestContext,
+    @Query('status') status?: string,
+    @Query('customerId') customerId?: string,
+  ) {
+    return this.cheques.list(ctx, {
+      status: status && /^[a-z]{1,12}$/.test(status) ? status : undefined,
+      customerId: customerId && uuid.safeParse(customerId).success ? customerId : undefined,
+    });
+  }
+
+  @Post('cheques')
+  @RequirePermissions('finance.payments.manage')
+  receiveCheque(
+    @Ctx() ctx: RequestContext,
+    @Body(
+      zbody(
+        z.object({
+          customerId: uuid,
+          chequeNo: z.string().trim().min(1).max(50),
+          bankName: z.string().trim().min(1).max(200),
+          chequeDate: z.string().date(),
+          amount: positive(14, 2),
+          currency: z
+            .string()
+            .regex(/^[A-Z]{3}$/)
+            .optional(),
+          invoiceIds: z.array(uuid).max(50).optional(),
+          notes: z.string().max(1000).nullable().optional(),
+        }),
+      ),
+    )
+    b: {
+      customerId: string;
+      chequeNo: string;
+      bankName: string;
+      chequeDate: string;
+      amount: string;
+      currency?: string;
+      invoiceIds?: string[];
+      notes?: string | null;
+    },
+  ) {
+    return this.cheques.create(ctx, b);
+  }
+
+  @Post('cheques/:id/status')
+  @RequirePermissions('finance.payments.manage')
+  chequeStatus(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          status: z.enum(['deposited', 'cleared', 'bounced', 'returned']),
+          paymentId: uuid.nullable().optional(),
+          notes: z.string().max(1000).nullable().optional(),
+        }),
+      ),
+    )
+    b: {
+      status: 'deposited' | 'cleared' | 'bounced' | 'returned';
+      paymentId?: string | null;
+      notes?: string | null;
+    },
+  ) {
+    return this.cheques.setStatus(ctx, id, b);
+  }
 
   // ---- Dashboard and reports ---------------------------------------------
 

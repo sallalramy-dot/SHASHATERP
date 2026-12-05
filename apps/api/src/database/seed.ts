@@ -26,15 +26,36 @@ export const SYSTEM_ROLES: {
 }[] = [
   {
     code: 'system_admin',
-    name: 'System administrator',
-    description: 'Full access, including users, roles and configuration',
+    name: 'System administrator (break-glass)',
+    description:
+      'Full access to everything. For initial set-up and emergencies only; day-to-day administration uses the IT administrator role',
     permissions: ALL_PERMISSIONS,
+  },
+  {
+    code: 'it_admin',
+    name: 'IT administrator',
+    description:
+      'Users, roles, companies and numbering, with read access to settings and the audit log; no business transactions',
+    permissions: [
+      'iam.users.read',
+      'iam.users.manage',
+      'iam.roles.read',
+      'iam.roles.manage',
+      'org.companies.read',
+      'org.companies.manage',
+      'org.sequences.manage',
+      'approvals.policies.read',
+      'audit.read',
+      'governance.read',
+    ],
   },
   {
     code: 'ceo',
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'production.orders.read',
+
       'sales.credit.override',
       'hr.employees.read',
       'hr.salary.read',
@@ -75,6 +96,10 @@ export const SYSTEM_ROLES: {
     name: 'Operations Director',
     description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
+      'production.orders.read',
+      'production.orders.manage',
+      'production.fat.manage',
+
       'hr.employees.read',
       'maintenance.read',
       'service.read',
@@ -162,6 +187,8 @@ export const SYSTEM_ROLES: {
     name: 'Sales engineer',
     description: 'Customers, pipeline and quotations; sees selling prices, not costs or margins',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',
@@ -206,6 +233,9 @@ export const SYSTEM_ROLES: {
     name: 'Design engineer',
     description: 'Maintains products and bills of material',
     permissions: [
+      'production.orders.read',
+      'production.fat.manage',
+
       'org.companies.read',
       'approvals.requests.submit',
       'documents.read',
@@ -276,6 +306,9 @@ export const SYSTEM_ROLES: {
     description:
       'Warehouses, locations and reorder rules, all stock movements; approves stock adjustments',
     permissions: [
+      'production.orders.read',
+      'production.orders.manage',
+
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',
@@ -304,6 +337,8 @@ export const SYSTEM_ROLES: {
     description:
       'Receives and inspects goods, moves and issues stock, runs counts (no stock values)',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'approvals.requests.submit',
       'documents.read',
@@ -366,7 +401,7 @@ export const SYSTEM_ROLES: {
     code: 'accountant',
     name: 'Accountant',
     description:
-      'Invoices, supplier bills, payments, journals, bank reconciliation and fixed assets',
+      'Invoices, supplier bills, journals, bank reconciliation and fixed assets (payments are treasury)',
     permissions: [
       'finance.expenses.manage',
       'org.companies.read',
@@ -386,10 +421,27 @@ export const SYSTEM_ROLES: {
       'finance.reports.read',
       'finance.invoices.manage',
       'finance.bills.manage',
-      'finance.payments.manage',
       'finance.journals.manage',
       'finance.banking.manage',
       'finance.assets.manage',
+    ],
+  },
+  {
+    code: 'treasury',
+    name: 'Treasury',
+    description:
+      'Prepares and posts supplier payments and customer receipts; cannot book bills or change suppliers',
+    permissions: [
+      'org.companies.read',
+      'iam.users.read',
+      'documents.read',
+      'documents.upload',
+      'approvals.requests.submit',
+      'crm.customers.read',
+      'procurement.suppliers.read',
+      'finance.read',
+      'finance.reports.read',
+      'finance.payments.manage',
     ],
   },
   {
@@ -397,6 +449,8 @@ export const SYSTEM_ROLES: {
     name: 'Project manager',
     description: 'Runs projects: WBS, budgets, milestones and project costs; raises requisitions',
     permissions: [
+      'production.orders.read',
+
       'org.companies.read',
       'iam.users.read',
       'documents.read',
@@ -664,6 +718,7 @@ const SEQUENCES: {
   { type: 'delivery_note', prefix: 'SHA-DN', padding: 3, yearDigits: 2 },
   { type: 'purchase_requisition', prefix: 'PR' },
   { type: 'purchase_order', prefix: 'SHA-PO', padding: 3, yearDigits: 2 },
+  { type: 'variation_order', prefix: 'SHA-VO', padding: 3, yearDigits: 2 },
   { type: 'payment_voucher', prefix: 'PV' },
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'SHA-CUS', padding: 4, resetYearly: false },
@@ -824,6 +879,20 @@ export const DEMO_USERS = [
     reportsTo: 'service@shashat.local',
   },
   {
+    email: 'treasury@shashat.local',
+    name: 'Demo Treasury Officer',
+    title: 'Treasury Officer',
+    role: 'treasury',
+    reportsTo: 'finance@shashat.local',
+  },
+  {
+    email: 'it@shashat.local',
+    name: 'Demo IT Administrator',
+    title: 'IT Administrator',
+    role: 'it_admin',
+    reportsTo: 'ops@shashat.local',
+  },
+  {
     email: 'auditor@shashat.local',
     name: 'Demo Auditor',
     title: 'Internal Auditor',
@@ -890,10 +959,10 @@ export async function seed(db: Database, opts: SeedOptions) {
           company_id: company.id,
           document_type: sq.type,
           prefix: sq.prefix,
-          padding: sq.padding ?? 6,
+          padding: sq.padding ?? 4,
           reset_yearly: sq.resetYearly ?? true,
           show_year: sq.showYear ?? sq.resetYearly ?? true,
-          year_digits: sq.yearDigits ?? 4,
+          year_digits: sq.yearDigits ?? 2,
         })
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();
@@ -937,8 +1006,9 @@ export async function seed(db: Database, opts: SeedOptions) {
       .onConflict((oc) => oc.doNothing())
       .execute();
 
-    // Illustrative DoA for quotations (AED): line manager always,
-    // Operations Director from 100,000, CEO from 500,000.
+    // Starter DoA for quotations (AED, agreed placeholders 2026-12-03): line
+    // manager always; Operations Director from 250,000 or a margin under
+    // 50 %; CEO from 1,000,000 or a margin under 40 %.
     const hasPolicy = await trx
       .selectFrom('approval_policies')
       .select('id')
@@ -972,7 +1042,8 @@ export async function seed(db: Database, opts: SeedOptions) {
             name: 'Operations Director',
             approver_kind: 'role',
             approver_role_id: roleIds.ops_director,
-            min_amount: '100000.00',
+            min_amount: '250000.00',
+            below_margin_pct: '50',
           },
           {
             policy_id: policy.id,
@@ -980,7 +1051,8 @@ export async function seed(db: Database, opts: SeedOptions) {
             name: 'CEO',
             approver_kind: 'role',
             approver_role_id: roleIds.ceo,
-            min_amount: '500000.00',
+            min_amount: '1000000.00',
+            below_margin_pct: '40',
           },
         ])
         .execute();
@@ -1082,7 +1154,12 @@ export async function seed(db: Database, opts: SeedOptions) {
       {
         type: 'stock_adjustment',
         name: 'Stock adjustment / write-off approval (starter DoA)',
-        steps: chain('5000.00', '25000.00'),
+        // Finance sees every write-off of AED 1,000 or more: the
+        // compensating control for stock custodians who also adjust.
+        steps: [
+          ...chain('5000.00', '25000.00'),
+          role(15, 'Finance Manager', 'finance_manager', '1000.00'),
+        ],
       },
       // Finance DoA (starter figures, AED, editable under Approval rules).
       {

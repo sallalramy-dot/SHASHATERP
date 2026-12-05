@@ -81,6 +81,8 @@ const PaymentList = lazyScreen(() => import('./Finance'), 'PaymentList');
 const PaymentPage = lazyScreen(() => import('./Finance'), 'PaymentPage');
 const ReportsPage = lazyScreen(() => import('./Finance'), 'ReportsPage');
 const VatPage = lazyScreen(() => import('./Finance'), 'VatPage');
+const StatementPage = lazyScreen(() => import('./Receivables'), 'StatementPage');
+const ChequesPage = lazyScreen(() => import('./Receivables'), 'ChequesPage');
 const AccessReviewPage = lazyScreen(() => import('./Governance'), 'AccessReviewPage');
 const AccessReviews = lazyScreen(() => import('./Governance'), 'AccessReviews');
 const ControlReport = lazyScreen(() => import('./Governance'), 'ControlReport');
@@ -119,6 +121,8 @@ const MovementsPage = lazyScreen(() => import('./Stores'), 'MovementsPage');
 const NewReceipt = lazyScreen(() => import('./Stores'), 'NewReceipt');
 const ReceiptList = lazyScreen(() => import('./Stores'), 'ReceiptList');
 const ReceiptPage = lazyScreen(() => import('./Stores'), 'ReceiptPage');
+const ProductionList = lazyScreen(() => import('./Production'), 'ProductionList');
+const ProductionPage = lazyScreen(() => import('./Production'), 'ProductionPage');
 const StockPage = lazyScreen(() => import('./Stores'), 'StockPage');
 const WarehousesPage = lazyScreen(() => import('./Stores'), 'WarehousesPage');
 
@@ -315,6 +319,11 @@ export function App() {
       icon: 'engineering',
       items: [
         { path: 'products', label: 'Products & BoMs', show: can('engineering.products.read') },
+        {
+          path: 'production-orders',
+          label: 'Production orders',
+          show: can('production.orders.read'),
+        },
       ],
     },
     {
@@ -364,6 +373,8 @@ export function App() {
         { path: 'invoices', label: 'Customer invoices', show: can('finance.read') },
         { path: 'bills', label: 'Supplier bills', show: can('finance.read') },
         { path: 'payments', label: 'Payments', show: can('finance.read') },
+        { path: 'statements', label: 'Customer statements', show: can('finance.read') },
+        { path: 'cheques', label: 'Post-dated cheques', show: can('finance.read') },
         { path: 'journals', label: 'Journals', show: can('finance.read') },
         { path: 'banking', label: 'Bank reconciliation', show: can('finance.read') },
         { path: 'assets', label: 'Fixed assets', show: can('finance.read') },
@@ -583,7 +594,11 @@ export function App() {
         );
       case 'suppliers':
         return id ? (
-          <SupplierPage id={id} canEdit={can('procurement.suppliers.manage')} />
+          <SupplierPage
+            id={id}
+            canEdit={can('procurement.suppliers.manage')}
+            canVerifyBank={can('finance.settings.manage')}
+          />
         ) : (
           <SupplierList canEdit={can('procurement.suppliers.manage')} />
         );
@@ -647,6 +662,10 @@ export function App() {
         ) : (
           <PaymentList canManage={can('finance.payments.manage')} />
         );
+      case 'statements':
+        return <StatementPage customerId={id} canSend={can('finance.invoices.manage')} />;
+      case 'cheques':
+        return <ChequesPage canManage={can('finance.payments.manage')} />;
       case 'journals':
         return id ? (
           <JournalPage id={id} canManage={can('finance.journals.manage')} />
@@ -675,6 +694,16 @@ export function App() {
         return <ReportsPage />;
       case 'finance-settings':
         return <FinanceSettings canManage={can('finance.settings.manage')} />;
+      case 'production-orders':
+        return id ? (
+          <ProductionPage
+            id={id}
+            canManage={can('production.orders.manage')}
+            canFat={can('production.fat.manage')}
+          />
+        ) : (
+          <ProductionList canManage={can('production.orders.manage')} />
+        );
       case 'stock':
         return <StockPage />;
       case 'goods-receipts':
@@ -1109,6 +1138,7 @@ const pageIcon: Record<string, IconName> = {
   suppliers: 'building',
   stock: 'stores',
   'goods-receipts': 'truck',
+  'production-orders': 'engineering',
   'stock-movements': 'swap',
   'stock-adjustments': 'admin',
   'stock-counts': 'list',

@@ -21,13 +21,30 @@ export function paidStatus<T extends InvoiceStatus | BillStatus>(
 export async function settleInvoice(trx: Kysely<DB>, invoiceId: string, amount: Decimal) {
   const inv = await trx
     .selectFrom('customer_invoices')
-    .select(['id', 'number', 'total', 'amount_paid', 'status'])
+    .select([
+      'id',
+      'number',
+      'total',
+      'amount_paid',
+      'status',
+      'retention_amount',
+      'retention_released_at',
+    ])
     .where('id', '=', invoiceId)
     .forUpdate()
     .executeTakeFirstOrThrow();
   if (!['posted', 'partially_paid', 'paid'].includes(inv.status))
     throw new UnprocessableEntityException(`${inv.number ?? 'The invoice'} is not posted`);
   const paid = new Decimal(inv.amount_paid).plus(amount);
+  // Retention the customer holds is not due until it is released.
+  const held = inv.retention_released_at ? new Decimal(0) : new Decimal(inv.retention_amount);
+  const payable = new Decimal(inv.total).minus(held);
+  if (amount.gt(0) && paid.gt(payable))
+    throw new UnprocessableEntityException(
+      held.gt(0)
+        ? `${inv.number}: only ${payable.minus(inv.amount_paid).toFixed(2)} is open; ${held.toFixed(2)} retention is held until it is released`
+        : `${inv.number}: only ${new Decimal(inv.total).minus(inv.amount_paid).toFixed(2)} is open`,
+    );
   if (paid.gt(inv.total))
     throw new UnprocessableEntityException(
       `${inv.number}: only ${new Decimal(inv.total).minus(inv.amount_paid).toFixed(2)} is open`,

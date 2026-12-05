@@ -7,9 +7,17 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
+import { VariationsService } from './variations.service';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
-import type { DB, ProjectStage, ProjectStatus, WbsCategory } from '../../database/schema';
+import type {
+  DB,
+  ProofKind,
+  ProjectStage,
+  ProjectStatus,
+  WbsCategory,
+} from '../../database/schema';
+import { toBase } from '../finance/settlement';
 import type { RequestContext } from '../../common/auth-context';
 import { emitEvent } from '../../common/domain-events';
 import { isUuid, likePattern } from '../../common/columns';
@@ -35,6 +43,8 @@ export interface ProjectInput {
   description?: string | null;
   /** Installation and T&C are in the deal's terms (stage 6 applies). */
   includesInstallation?: boolean;
+  /** Share of each milestone invoice the customer holds until the DLP ends. */
+  retentionPct?: string;
 }
 
 export interface WbsInput {
@@ -56,9 +66,61 @@ export interface MilestoneInput {
   notes?: string | null;
   /** The project stage that earns the milestone (1–9). */
   stage?: number | null;
+  /** What proves it; defaults from the stage. */
+  proofKind?: ProofKind | null;
+}
+
+/** Document categories that prove each kind of milestone (G6, 2026-12-05). */
+export const PROOF_CATEGORIES: Record<Exclude<ProofKind, 'any' | 'delivery'>, string[]> = {
+  contract: ['contract'],
+  drawing: ['drawing'],
+  tc_certificate: ['tc_certificate'],
+  handover_certificate: ['handover_certificate'],
+  dlp_certificate: ['dlp_certificate'],
+};
+export const PROOF_LABELS: Record<ProofKind, string> = {
+  contract: 'the customer PO or contract',
+  drawing: 'the approved drawings / submittals',
+  delivery: 'a delivery note signed by the customer',
+  tc_certificate: 'the testing and commissioning (SAT) certificate',
+  handover_certificate: 'the handover / acceptance certificate',
+  dlp_certificate: 'the final acceptance (end of DLP) certificate',
+  any: 'a document filed on the project',
+};
+
+/** The proof a milestone at this stage needs by default. */
+export function proofKindForStage(stage: number | null): ProofKind {
+  switch (stage) {
+    case 1:
+      return 'contract';
+    case 2:
+      return 'drawing';
+    case 5:
+      return 'delivery';
+    case 6:
+      return 'tc_certificate';
+    case 7:
+      return 'handover_certificate';
+    case 8:
+      return 'dlp_certificate';
+    default:
+      return 'any';
+  }
 }
 
 /** The 9 project stages (docs/standards.md). */
+/** Starter installation checklist (G8); a project may start with its own list. */
+export const INSTALLATION_CHECKLIST = [
+  'Site ready (civil works, power, network)',
+  'Structure and mounting installed',
+  'Equipment installed',
+  'Cabling and terminations',
+  'Configuration and calibration',
+  'Site acceptance test (SAT) passed',
+  'Customer training given',
+  'As-built drawings and manuals handed over',
+];
+
 export const PROJECT_STAGES: Record<ProjectStage, string> = {
   1: 'Kick-off / PO received',
   2: 'Engineering / submittals',
@@ -272,6 +334,58 @@ export class ProjectsService implements OnModuleInit {
       approval: await this.approvals.summary(companyId, p.approval_request_id),
       stages: PROJECT_STAGES,
       documents: await this.linkedDocuments(p),
+      installation: await this.installationOf(this.db, id),
+      variations: await this.db
+        .selectFrom('variation_orders')
+        .select([
+          'id',
+          'number',
+          'title',
+          'price_change',
+          'cost_change',
+          'status',
+          'customer_reference',
+          'customer_document_id',
+          'approval_request_id',
+          'approved_at',
+        ])
+        .where('project_id', '=', id)
+        .where('status', '!=', 'cancelled')
+        .orderBy('created_at')
+        .execute(),
+      retention: await this.db
+        .selectFrom('customer_invoices')
+        .select((eb) => [
+          eb.fn
+            .coalesce(
+              eb.fn.sum<string>(
+                sql<string>`CASE WHEN retention_released_at IS NULL THEN retention_amount * fx_rate ELSE 0 END`,
+              ),
+              eb.val('0'),
+            )
+            .as('held'),
+          eb.fn
+            .coalesce(
+              eb.fn.sum<string>(
+                sql<string>`CASE WHEN retention_released_at IS NOT NULL THEN retention_amount * fx_rate ELSE 0 END`,
+              ),
+              eb.val('0'),
+            )
+            .as('released'),
+        ])
+        .where('project_id', '=', id)
+        .where('kind', '=', 'invoice')
+        .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+        .executeTakeFirst(),
+      production: p.sales_order_id
+        ? await this.db
+            .selectFrom('production_orders as o')
+            .innerJoin('products as pr', 'pr.id', 'o.product_id')
+            .select(['o.id', 'o.number', 'o.status', 'o.quantity', 'o.fat_result', 'pr.sku'])
+            .where('o.sales_order_id', '=', p.sales_order_id)
+            .orderBy('o.created_at')
+            .execute()
+        : [],
     };
   }
 
@@ -352,7 +466,87 @@ export class ProjectsService implements OnModuleInit {
         .orderBy('i.created_at')
         .execute(),
     ]);
-    return { quotations, purchase_orders: purchaseOrders, receipts, deliveries, invoices };
+    // Supplier bills booked to the project or its POs, and the money position (G22).
+    const poIds = purchaseOrders.map((po) => po.id);
+    const bills = await db
+      .selectFrom('vendor_bills as b')
+      .innerJoin('suppliers as s', 's.id', 'b.supplier_id')
+      .select([
+        'b.id',
+        'b.number',
+        'b.status',
+        'b.total',
+        'b.amount_paid',
+        'b.currency',
+        'b.total_base',
+        'b.fx_rate',
+        'b.supplier_invoice_no',
+        's.name as party',
+      ])
+      .where('b.status', '!=', 'cancelled')
+      .where((eb) =>
+        eb.or([
+          eb('b.project_id', '=', p.id),
+          ...(poIds.length ? [eb('b.purchase_order_id', 'in', poIds)] : []),
+        ]),
+      )
+      .orderBy('b.created_at')
+      .execute();
+    const live = invoices.filter((i) => ['posted', 'partially_paid', 'paid'].includes(i.status));
+    const signed = (i: { kind: string; total: string }) =>
+      i.kind === 'credit_note' ? new Decimal(i.total).neg() : new Decimal(i.total);
+    const invoiced = live.reduce((n, i) => n.plus(signed(i)), new Decimal(0));
+    const paid = await (live.length
+      ? db
+          .selectFrom('payment_allocations as a')
+          .innerJoin('payments as pay', 'pay.id', 'a.payment_id')
+          .select((eb) => eb.fn.sum<string>('a.amount').as('s'))
+          .where(
+            'a.invoice_id',
+            'in',
+            live.map((i) => i.id),
+          )
+          .where('pay.status', '=', 'posted')
+          .executeTakeFirst()
+      : Promise.resolve({ s: '0' }));
+    const received = new Decimal(paid?.s ?? 0);
+    const overdue = live.length
+      ? await db
+          .selectFrom('customer_invoices')
+          .select((eb) => eb.fn.sum<string>(sql`total - amount_paid`).as('s'))
+          .where(
+            'id',
+            'in',
+            live.map((i) => i.id),
+          )
+          .where('kind', '=', 'invoice')
+          .where('due_date', '<', sql<string>`(now() AT TIME ZONE 'Asia/Dubai')::date`)
+          .where('status', 'in', ['posted', 'partially_paid'])
+          .executeTakeFirst()
+      : null;
+    const billsTotal = bills
+      .filter((b) => b.status !== 'draft')
+      .reduce((n, b) => n.plus(b.total_base ?? 0), new Decimal(0));
+    const money = {
+      invoiced: invoiced.toFixed(2),
+      received: received.toFixed(2),
+      outstanding: Decimal.max(invoiced.minus(received), 0).toFixed(2),
+      overdue: new Decimal(overdue?.s ?? 0).toFixed(2),
+      supplier_bills: billsTotal.toFixed(2),
+      supplier_paid: bills
+        .filter((b) => b.status !== 'draft')
+        .reduce((n, b) => n.plus(new Decimal(b.amount_paid).times(b.fx_rate)), new Decimal(0))
+        .toFixed(2),
+    };
+    return {
+      quotations,
+      purchase_orders: purchaseOrders,
+      receipts,
+      deliveries,
+      invoices,
+      bills,
+      money,
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -388,6 +582,32 @@ export class ProjectsService implements OnModuleInit {
         .where('status', '!=', 'cancelled')
         .executeTakeFirst();
       if (existing) throw new ConflictException(`Project ${existing.code} already exists`);
+      // Order review (G4): no kick-off without the customer's signed PO or
+      // contract on file (on the order, its quote or its deal).
+      const contract = await trx
+        .selectFrom('documents as d')
+        .select('d.id')
+        .where('d.company_id', '=', companyId)
+        .where('d.category', '=', 'contract')
+        .where('d.archived_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('d.entity_type', '=', 'sales_order'), eb('d.entity_id', '=', so.id)]),
+            ...(so.quotation_id
+              ? [
+                  eb.and([
+                    eb('d.entity_type', '=', 'quotation'),
+                    eb('d.entity_id', '=', so.quotation_id),
+                  ]),
+                ]
+              : []),
+          ]),
+        )
+        .executeTakeFirst();
+      if (!contract)
+        throw new UnprocessableEntityException(
+          `Attach the customer's PO or signed contract to ${so.number} (category "Contract / PO") before kicking off the project.`,
+        );
       // The project reference is the deal's: SHA-YY-DEAL (docs/standards.md).
       const deal = so.quotation_id
         ? await trx
@@ -419,7 +639,7 @@ export class ProjectsService implements OnModuleInit {
         description: input.description ?? null,
         location: input.location ?? null,
         siteId: input.siteId ?? null,
-        includesInstallation: input.includesInstallation,
+        includesInstallation: input.includesInstallation ?? so.includes_installation,
       });
       if (deal)
         await trx
@@ -434,18 +654,31 @@ export class ProjectsService implements OnModuleInit {
           .set({ project_reference: project.code, updated_at: new Date() })
           .where('id', '=', so.id)
           .execute();
-      // ASSUMPTION: starter structure for a supply-and-install project; the
-      // project manager edits it before submitting the budget.
+      // ASSUMPTION: starter structure; the project manager edits it before
+      // submitting the budget. The order's cost is split by line (G16):
+      // ex-works cost of goods to materials, service lines to installation,
+      // freight and duty (delivered less ex-works) to logistics.
+      const budget = await this.budgetSplit(trx, so.id, so.cost_total);
       await this.writeWbs(trx, project, [
         { code: '1', name: 'Engineering, submittals and approvals', category: 'engineering' },
         {
           code: '2',
           name: 'Materials and equipment',
           category: 'materials',
-          budgetCost: new Decimal(so.cost_total).toFixed(2),
+          budgetCost: budget.materials,
         },
-        { code: '3', name: 'Installation and commissioning', category: 'subcontract' },
-        { code: '4', name: 'Logistics, freight and duty', category: 'logistics' },
+        {
+          code: '3',
+          name: 'Installation and commissioning',
+          category: 'subcontract',
+          ...(budget.installation !== '0.00' && { budgetCost: budget.installation }),
+        },
+        {
+          code: '4',
+          name: 'Logistics, freight and duty',
+          category: 'logistics',
+          ...(budget.logistics !== '0.00' && { budgetCost: budget.logistics }),
+        },
         { code: '5', name: 'Project management and site costs', category: 'other' },
       ]);
       // Billing follows the winning quote's payment terms; when they can't
@@ -459,6 +692,39 @@ export class ProjectsService implements OnModuleInit {
       return projectId;
     });
     return this.get(ctx, id);
+  }
+
+  /** The order's cost split into materials, installation and logistics (G16). */
+  private async budgetSplit(trx: Kysely<DB>, salesOrderId: string, costTotal: string) {
+    const lines = await trx
+      .selectFrom('sales_order_lines')
+      .select(['line_type', 'quantity', 'line_cost', 'unit_cost_ex_works'])
+      .where('sales_order_id', '=', salesOrderId)
+      .execute();
+    let materials = new Decimal(0);
+    let installation = new Decimal(0);
+    let logistics = new Decimal(0);
+    for (const l of lines) {
+      const cost = new Decimal(l.line_cost ?? 0);
+      if (l.line_type === 'service') {
+        installation = installation.plus(cost);
+        continue;
+      }
+      const exWorks =
+        l.unit_cost_ex_works === null
+          ? cost
+          : Decimal.min(cost, new Decimal(l.unit_cost_ex_works).times(l.quantity));
+      materials = materials.plus(exWorks);
+      logistics = logistics.plus(cost.minus(exWorks));
+    }
+    // Orders without costed lines: everything under materials, as before.
+    if (!lines.length || materials.plus(installation).plus(logistics).isZero())
+      materials = new Decimal(costTotal);
+    return {
+      materials: materials.toFixed(2),
+      installation: installation.toFixed(2),
+      logistics: logistics.toFixed(2),
+    };
   }
 
   private async createIn(
@@ -525,7 +791,24 @@ export class ProjectsService implements OnModuleInit {
       await this.checkRefs(trx, companyId, input);
       if (input.contractValue !== undefined && p.status === 'pending_approval')
         throw new ConflictException('Withdraw the budget from approval first');
+      if (
+        input.retentionPct !== undefined &&
+        !new Decimal(input.retentionPct).eq(p.retention_pct)
+      ) {
+        const posted = await trx
+          .selectFrom('customer_invoices')
+          .select('id')
+          .where('project_id', '=', id)
+          .where('kind', '=', 'invoice')
+          .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+          .executeTakeFirst();
+        if (posted)
+          throw new ConflictException(
+            'Retention cannot change once the project has posted invoices; agree a variation instead',
+          );
+      }
       const set = {
+        ...(input.retentionPct !== undefined && { retention_pct: input.retentionPct }),
         ...(input.name !== undefined && { name: input.name }),
         ...(input.customerId !== undefined && { customer_id: input.customerId }),
         ...(input.projectManagerId !== undefined && { project_manager_id: input.projectManagerId }),
@@ -645,14 +928,29 @@ export class ProjectsService implements OnModuleInit {
         throw new ConflictException(
           `"${m.name}" is earned at stage ${m.stage} (${PROJECT_STAGES[m.stage as ProjectStage]}); the project is at stage ${p.stage}`,
         );
+      const kind: ProofKind = m.proof_kind ?? proofKindForStage(m.stage);
       if (!input.proofDocumentId && !input.proofGoodsIssueId)
-        throw new UnprocessableEntityException(
-          'Attach the proof: a document on the project or a signed delivery note',
-        );
+        throw new UnprocessableEntityException(`Attach the proof: ${PROOF_LABELS[kind]}`);
+      if (kind === 'delivery' && !input.proofGoodsIssueId)
+        throw new UnprocessableEntityException(`"${m.name}" is proven by ${PROOF_LABELS.delivery}`);
       if (input.proofDocumentId) {
+        if (kind === 'delivery')
+          throw new UnprocessableEntityException(
+            `"${m.name}" is proven by ${PROOF_LABELS.delivery}, not a file`,
+          );
+        const used = await trx
+          .selectFrom('project_milestones')
+          .select('name')
+          .where('proof_document_id', '=', input.proofDocumentId)
+          .where('id', '!=', m.id)
+          .executeTakeFirst();
+        if (used)
+          throw new UnprocessableEntityException(
+            `That document already proves "${used.name}"; each milestone needs its own proof`,
+          );
         const doc = await trx
           .selectFrom('documents')
-          .select('id')
+          .select(['id', 'category'])
           .where('id', '=', input.proofDocumentId)
           .where('company_id', '=', companyId)
           .where('archived_at', 'is', null)
@@ -673,6 +971,10 @@ export class ProjectsService implements OnModuleInit {
         if (!doc)
           throw new UnprocessableEntityException(
             'The proof must be a document filed on this project or its sales order',
+          );
+        if (kind !== 'any' && !PROOF_CATEGORIES[kind].includes(doc.category ?? ''))
+          throw new UnprocessableEntityException(
+            `"${m.name}" is proven by ${PROOF_LABELS[kind]}: file it under that type first`,
           );
       }
       if (input.proofGoodsIssueId) {
@@ -714,6 +1016,9 @@ export class ProjectsService implements OnModuleInit {
           proof_goods_issue_id: input.proofGoodsIssueId ?? null,
         },
       });
+      // Delivery proven: what was billed in advance becomes revenue.
+      if (input.proofGoodsIssueId || (m.stage ?? 0) >= 5)
+        await this.releaseAdvanceRevenue(trx, ctx, id);
       await emitEvent(trx, {
         companyId,
         type: 'project.milestone_achieved',
@@ -730,6 +1035,18 @@ export class ProjectsService implements OnModuleInit {
    * no installation. Closing (9) needs every milestone invoiced and every
    * invoice of the project paid. Going back needs a reason.
    */
+  private stageListeners: ((
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    project: { id: string; sales_order_id: string | null; dlp_ends_on: string | null },
+    to: number,
+  ) => Promise<void>)[] = [];
+
+  /** Other modules act when a project moves forward (e.g. installed base at handover). */
+  onStage(listener: (typeof this.stageListeners)[number]) {
+    this.stageListeners.push(listener);
+  }
+
   async setStage(
     ctx: RequestContext,
     id: string,
@@ -738,9 +1055,9 @@ export class ProjectsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const p = await this.lock(trx, companyId, id);
-      if (['cancelled', 'closed'].includes(p.status))
-        throw new ConflictException(`The project is ${p.status}`);
       const to = input.stage as ProjectStage;
+      if (p.status === 'cancelled' || (p.status === 'closed' && to >= p.stage))
+        throw new ConflictException(`The project is ${p.status}`);
       if (!PROJECT_STAGES[to]) throw new UnprocessableEntityException('Unknown stage');
       if (to === p.stage) return;
       if (to === 6 && !p.includes_installation)
@@ -749,6 +1066,7 @@ export class ProjectsService implements OnModuleInit {
         );
       if (to < p.stage && !input.note?.trim())
         throw new UnprocessableEntityException('Say why the project goes back a stage');
+      if (to > p.stage) await this.checkStageGates(trx, p, to, input.dlpEndsOn ?? p.dlp_ends_on);
       if (to === 9) {
         const open = await trx
           .selectFrom('project_milestones')
@@ -770,16 +1088,50 @@ export class ProjectsService implements OnModuleInit {
             `Waiting for payment: ${unpaid.map((i) => i.number).join(', ')}`,
           );
       }
+      // Handed over: anything still billed in advance becomes revenue.
+      if (to >= 7) await this.releaseAdvanceRevenue(trx, ctx, id);
       await trx
         .updateTable('projects')
         .set({
           stage: to,
           stage_changed_at: new Date(),
           ...(input.dlpEndsOn !== undefined && { dlp_ends_on: input.dlpEndsOn }),
+          // G5: stage 9 closes the project; reopening returns it to active.
+          ...(to === 9 && { status: 'closed', closed_at: new Date() }),
+          ...(p.stage === 9 && to < 9 && { status: 'active', closed_at: null }),
           updated_at: new Date(),
         })
         .where('id', '=', id)
         .execute();
+      // Closed: the sales order is complete too.
+      if (to === 9 && p.sales_order_id) {
+        const so = await trx
+          .updateTable('sales_orders')
+          .set({ status: 'completed', updated_at: new Date() })
+          .where('id', '=', p.sales_order_id)
+          .where('status', 'in', ['confirmed', 'in_progress'])
+          .returning(['id', 'number'])
+          .executeTakeFirst();
+        if (so)
+          await this.audit.record(trx, ctx, {
+            action: 'sales_order.completed',
+            entityType: 'sales_order',
+            entityId: so.id,
+            after: { status: 'completed', by: `project ${p.code} closed` },
+          });
+      }
+      if (to > p.stage)
+        for (const l of this.stageListeners)
+          await l(
+            trx,
+            ctx,
+            {
+              id,
+              sales_order_id: p.sales_order_id,
+              dlp_ends_on: input.dlpEndsOn ?? p.dlp_ends_on,
+            },
+            to,
+          );
       await this.audit.record(trx, ctx, {
         action: 'project.stage_changed',
         entityType: 'project',
@@ -799,6 +1151,301 @@ export class ProjectsService implements OnModuleInit {
   }
 
   /**
+   * Entry checks for moving a project forward (G5). Each stage passed on the
+   * way is checked, so skipping ahead cannot dodge a gate.
+   */
+  private async checkStageGates(
+    trx: Kysely<DB>,
+    p: {
+      id: string;
+      stage: number;
+      approved_budget_cost: string | null;
+      sales_order_id: string | null;
+      includes_installation: boolean;
+    },
+    to: number,
+    dlpEndsOn: string | null,
+  ) {
+    const passing = (s: number) => p.stage < s && to >= s;
+    if (passing(3) && p.approved_budget_cost === null)
+      throw new ConflictException('Approve the project budget before procurement starts (stage 3)');
+    if (passing(5) && p.sales_order_id) {
+      const open = await trx
+        .selectFrom('production_orders')
+        .select('number')
+        .where('sales_order_id', '=', p.sales_order_id)
+        .where('status', 'in', ['planned', 'released', 'in_progress'])
+        .execute();
+      if (open.length)
+        throw new ConflictException(
+          `Production is not finished: ${open.map((o) => o.number).join(', ')}`,
+        );
+    }
+    if (passing(7)) {
+      if (p.sales_order_id) {
+        const undelivered = await trx
+          .selectFrom('sales_order_lines as l')
+          .innerJoin('products as pr', 'pr.id', 'l.product_id')
+          .select(['l.line_no', 'pr.sku'])
+          .where('l.sales_order_id', '=', p.sales_order_id)
+          .where('pr.kind', '!=', 'service')
+          .where(sql<boolean>`l.delivered_qty < l.quantity`)
+          .execute();
+        if (undelivered.length)
+          throw new ConflictException(
+            `Not delivered yet: ${undelivered.map((l) => l.sku).join(', ')}`,
+          );
+      }
+      if (p.includes_installation) {
+        const inst = await trx
+          .selectFrom('project_installations')
+          .select('signed_off_at')
+          .where('project_id', '=', p.id)
+          .executeTakeFirst();
+        if (!inst?.signed_off_at)
+          throw new ConflictException(
+            'The installation is not signed off by the customer (installation record)',
+          );
+      }
+    }
+    if (passing(8)) {
+      const handover = await trx
+        .selectFrom('project_milestones')
+        .select('name')
+        .where('project_id', '=', p.id)
+        .where('stage', '=', 7)
+        .where('status', '=', 'planned')
+        .executeTakeFirst();
+      if (handover)
+        throw new ConflictException(
+          `Mark "${handover.name}" done with the handover certificate first`,
+        );
+      if (!dlpEndsOn)
+        throw new UnprocessableEntityException('Give the date the defects liability period ends');
+    }
+    if (passing(9)) {
+      const today = new Date().toISOString().slice(0, 10);
+      if (dlpEndsOn && dlpEndsOn > today)
+        throw new ConflictException(
+          `The defects liability period runs until ${dlpEndsOn}: close the project after it ends`,
+        );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Installation record (G8)
+  // -------------------------------------------------------------------------
+
+  private async installationOf(executor: Kysely<DB>, projectId: string) {
+    const rec = await executor
+      .selectFrom('project_installations as i')
+      .leftJoin('users as u', 'u.id', 'i.signed_off_by')
+      .leftJoin('documents as d', 'd.id', 'i.sign_off_document_id')
+      .selectAll('i')
+      .select(['u.display_name as signed_off_by_name', 'd.file_name as sign_off_file_name'])
+      .where('i.project_id', '=', projectId)
+      .executeTakeFirst();
+    if (!rec) return null;
+    const snags = await executor
+      .selectFrom('project_snags as s')
+      .leftJoin('users as r', 'r.id', 's.raised_by')
+      .selectAll('s')
+      .select('r.display_name as raised_by_name')
+      .where('s.project_id', '=', projectId)
+      .orderBy('s.raised_at')
+      .execute();
+    return { ...rec, snags };
+  }
+
+  private async installationFor(trx: Kysely<DB>, ctx: RequestContext, projectId: string) {
+    const p = await this.lock(trx, ctx.companyId!, projectId);
+    if (!p.includes_installation)
+      throw new UnprocessableEntityException('Installation is not in this contract (supply only)');
+    const rec = await trx
+      .selectFrom('project_installations')
+      .selectAll()
+      .where('project_id', '=', projectId)
+      .forUpdate()
+      .executeTakeFirst();
+    return { p, rec };
+  }
+
+  async startInstallation(ctx: RequestContext, projectId: string, items?: string[]) {
+    await this.db.transaction().execute(async (trx) => {
+      const { p, rec } = await this.installationFor(trx, ctx, projectId);
+      if (rec) throw new ConflictException('The installation record is already open');
+      if (p.stage < 4)
+        throw new ConflictException('Start the installation record from production / delivery on');
+      const list = (items?.length ? items : INSTALLATION_CHECKLIST).map((item) => ({
+        item,
+        done: false,
+      }));
+      await trx
+        .insertInto('project_installations')
+        .values({
+          project_id: projectId,
+          checklist: JSON.stringify(list),
+          started_by: ctx.user!.id,
+        })
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_started',
+        entityType: 'project',
+        entityId: projectId,
+        after: { items: list.length },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async tickInstallation(
+    ctx: RequestContext,
+    projectId: string,
+    input: { index: number; done: boolean; note?: string | null },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const list = rec.checklist;
+      if (!list[input.index]) throw new NotFoundException('No such checklist item');
+      list[input.index] = {
+        ...list[input.index],
+        done: input.done,
+        by: input.done ? ctx.user!.id : null,
+        at: input.done ? new Date().toISOString() : null,
+        note: input.note ?? list[input.index].note ?? null,
+      };
+      await trx
+        .updateTable('project_installations')
+        .set({ checklist: JSON.stringify(list), updated_at: new Date() })
+        .where('project_id', '=', projectId)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_checked',
+        entityType: 'project',
+        entityId: projectId,
+        after: { item: list[input.index].item, done: input.done },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async raiseSnag(
+    ctx: RequestContext,
+    projectId: string,
+    input: { description: string; location?: string | null },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const row = await trx
+        .insertInto('project_snags')
+        .values({
+          project_id: projectId,
+          description: input.description,
+          location: input.location ?? null,
+          raised_by: ctx.user!.id,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, ctx, {
+        action: 'project.snag_raised',
+        entityType: 'project',
+        entityId: projectId,
+        after: { snag: row.id, description: input.description },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  async closeSnag(ctx: RequestContext, projectId: string, snagId: string, note: string) {
+    await this.db.transaction().execute(async (trx) => {
+      await this.installationFor(trx, ctx, projectId);
+      const res = await trx
+        .updateTable('project_snags')
+        .set({
+          status: 'closed',
+          closed_by: ctx.user!.id,
+          closed_at: new Date(),
+          closing_note: note,
+        })
+        .where('id', '=', snagId)
+        .where('project_id', '=', projectId)
+        .where('status', '=', 'open')
+        .executeTakeFirst();
+      if (res.numUpdatedRows === 0n) throw new NotFoundException('Open snag not found');
+      await this.audit.record(trx, ctx, {
+        action: 'project.snag_closed',
+        entityType: 'project',
+        entityId: projectId,
+        after: { snag: snagId, note },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  /**
+   * The customer signs the installation off: every checklist item done, no
+   * open snag, and the signed T&C / SAT certificate filed on the project.
+   */
+  async signOffInstallation(
+    ctx: RequestContext,
+    projectId: string,
+    input: { customerSignatory: string; documentId: string },
+  ) {
+    await this.db.transaction().execute(async (trx) => {
+      const { rec } = await this.installationFor(trx, ctx, projectId);
+      if (!rec) throw new NotFoundException('Start the installation record first');
+      if (rec.signed_off_at) throw new ConflictException('The installation is already signed off');
+      const open = rec.checklist.filter((c) => !c.done).map((c) => c.item);
+      if (open.length) throw new ConflictException(`Not done yet: ${open.join(', ')}`);
+      const snags = await trx
+        .selectFrom('project_snags')
+        .select('description')
+        .where('project_id', '=', projectId)
+        .where('status', '=', 'open')
+        .execute();
+      if (snags.length)
+        throw new ConflictException(
+          `${snags.length} snag(s) still open: ${snags.map((x) => x.description).join('; ')}`,
+        );
+      const doc = await trx
+        .selectFrom('documents')
+        .select(['id', 'category'])
+        .where('id', '=', input.documentId)
+        .where('company_id', '=', ctx.companyId!)
+        .where('entity_type', '=', 'project')
+        .where('entity_id', '=', projectId)
+        .where('archived_at', 'is', null)
+        .executeTakeFirst();
+      if (!doc || doc.category !== 'tc_certificate')
+        throw new UnprocessableEntityException(
+          'File the signed T&C / SAT certificate on the project (category "T&C / SAT certificate")',
+        );
+      await trx
+        .updateTable('project_installations')
+        .set({
+          signed_off_at: new Date(),
+          signed_off_by: ctx.user!.id,
+          customer_signatory: input.customerSignatory,
+          sign_off_document_id: doc.id,
+          updated_at: new Date(),
+        })
+        .where('project_id', '=', projectId)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'project.installation_signed_off',
+        entityType: 'project',
+        entityId: projectId,
+        after: { customer_signatory: input.customerSignatory, document: doc.id },
+      });
+    });
+    return this.get(ctx, projectId);
+  }
+
+  /**
    * The project a customer invoice bills, if any: the invoice's own project,
    * else the open project of its sales order.
    */
@@ -815,6 +1462,111 @@ export class ProjectsService implements OnModuleInit {
       .where('status', '!=', 'cancelled')
       .executeTakeFirst();
     return p?.id ?? null;
+  }
+
+  /**
+   * Whether an invoice bills a milestone earned before delivery while the
+   * project's revenue is not yet released: its net is billing in advance.
+   */
+  async isAdvanceBilling(trx: Kysely<DB>, inv: { milestone_id: string | null }) {
+    if (!inv.milestone_id) return false;
+    const m = await trx
+      .selectFrom('project_milestones as m')
+      .innerJoin('projects as p', 'p.id', 'm.project_id')
+      .select(['m.stage', 'p.revenue_released_at'])
+      .where('m.id', '=', inv.milestone_id)
+      .executeTakeFirst();
+    return !!m && m.stage !== null && m.stage < 5 && !m.revenue_released_at;
+  }
+
+  /** The contract value billing may reach (approved variations included). */
+  async contractValue(trx: Kysely<DB>, projectId: string) {
+    const p = await trx
+      .selectFrom('projects')
+      .select(['contract_value', 'sales_order_id'])
+      .where('id', '=', projectId)
+      .executeTakeFirstOrThrow();
+    const vo = await this.approvedVariations(trx, projectId);
+    return {
+      value: new Decimal(p.contract_value ?? 0).plus(vo),
+      salesOrderId: p.sales_order_id,
+    };
+  }
+
+  /** Net contract price change from approved variation orders. */
+  async approvedVariations(trx: Kysely<DB>, projectId: string) {
+    return VariationsService.approvedPrice(trx, projectId);
+  }
+
+  /**
+   * Move what the project billed in advance to revenue, once delivery is
+   * proven: Dr billing in advance / Cr each line's revenue account. Runs once
+   * per invoice; later advance invoices of the project go straight to revenue.
+   */
+  async releaseAdvanceRevenue(trx: Kysely<DB>, ctx: RequestContext, projectId: string) {
+    const companyId = ctx.companyId!;
+    const invoices = await trx
+      .selectFrom('customer_invoices')
+      .select(['id', 'number', 'kind', 'currency', 'fx_rate', 'project_id'])
+      .where('project_id', '=', projectId)
+      .where('revenue_deferred', '=', true)
+      .where('revenue_released_at', 'is', null)
+      .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+      .execute();
+    const date = await this.posting.today(trx, companyId);
+    for (const inv of invoices) {
+      const credit = inv.kind === 'credit_note';
+      const lines = await trx
+        .selectFrom('customer_invoice_lines')
+        .select(['account_id', 'line_total', 'description', 'project_id', 'wbs_id'])
+        .where('invoice_id', '=', inv.id)
+        .execute();
+      const fx = new Decimal(inv.fx_rate);
+      const gl = [];
+      for (const l of lines) {
+        const net = toBase(l.line_total, fx);
+        if (net.isZero()) continue;
+        const common = {
+          description: `Revenue on delivery: ${l.description}`.slice(0, 300),
+          projectId: l.project_id ?? inv.project_id,
+          wbsId: l.wbs_id,
+          currency: inv.currency,
+          amountCurrency: l.line_total,
+          fxRate: fx,
+        };
+        gl.push({
+          account: { key: 'billing_in_advance' as const },
+          ...(credit ? { credit: net } : { debit: net }),
+          ...common,
+        });
+        gl.push({
+          account: l.account_id,
+          ...(credit ? { debit: net } : { credit: net }),
+          ...common,
+        });
+      }
+      const journal = gl.length
+        ? await this.posting.post(trx, ctx, {
+            date,
+            sourceType: 'revenue_release',
+            sourceId: inv.id,
+            sourceNumber: inv.number,
+            description: `Revenue released on delivery: ${inv.number}`,
+            lines: gl,
+          })
+        : null;
+      await trx
+        .updateTable('customer_invoices')
+        .set({ revenue_released_at: new Date(), revenue_release_journal_id: journal?.id ?? null })
+        .where('id', '=', inv.id)
+        .execute();
+    }
+    await trx
+      .updateTable('projects')
+      .set({ revenue_released_at: new Date() })
+      .where('id', '=', projectId)
+      .where('revenue_released_at', 'is', null)
+      .execute();
   }
 
   /** Whether the project bills by milestones (it has any). */
@@ -1361,6 +2113,7 @@ export class ProjectsService implements OnModuleInit {
         amount: m.amount ?? null,
         notes: m.notes ?? null,
         stage: m.stage ?? null,
+        proof_kind: m.proofKind ?? proofKindForStage(m.stage ?? null),
         sort_order: (i + 1) * 10,
       };
       const prior = m.id ? existing.find((e) => e.id === m.id) : undefined;

@@ -72,7 +72,7 @@ describe('commercial modules (e2e)', () => {
           estimatedValue: '120000',
         })
         .expect(201);
-      expect(o.body.number).toMatch(/^OPP-\d{4}-0001$/);
+      expect(o.body.number).toMatch(/^OPP-\d{2}-0001$/);
       expect(o.body.stage).toBe('lead');
       opportunityId = o.body.id;
 
@@ -438,9 +438,14 @@ describe('commercial modules (e2e)', () => {
         .expect(200);
       expect(note.body.status).toBe('approved');
 
-      const terms = await est
+      const warn = await est
         .put(`/quotations/${quotationId}`)
         .send({ paymentTerms: '100% in advance' })
+        .expect(409); // G23: an approved quote is not sent back to draft silently
+      expect(warn.body.code).toBe('approval_reset');
+      const terms = await est
+        .put(`/quotations/${quotationId}`)
+        .send({ paymentTerms: '100% in advance', confirmReset: true })
         .expect(200);
       expect(terms.body.status).toBe('draft');
       await est.post(`/quotations/${quotationId}/send`).send({}).expect(409);
@@ -484,7 +489,10 @@ describe('commercial modules (e2e)', () => {
           })),
         })),
       }));
-      const changed = await est.put(`/quotations/${quotationId}`).send({ options }).expect(200);
+      const changed = await est
+        .put(`/quotations/${quotationId}`)
+        .send({ options, confirmReset: true })
+        .expect(200);
       expect(changed.body.status).toBe('draft');
       expect(changed.body.options[0].net_total).not.toBe('121088.97');
 

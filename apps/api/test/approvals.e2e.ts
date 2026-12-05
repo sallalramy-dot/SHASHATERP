@@ -53,7 +53,7 @@ describe('approval engine (e2e)', () => {
     const sales = await as(t, 'sales@test.local');
     const res = await sales
       .post('/approvals/requests')
-      .send(quote('large', '600000.00'))
+      .send(quote('large', '1200000.00'))
       .expect(201);
     const id = res.body.id;
     expect(res.body.steps.map((s: { name: string }) => s.name)).toEqual([
@@ -230,7 +230,7 @@ describe('approval engine (e2e)', () => {
     const both = await createUser(t, 'both@test.local', ['manager', 'ops_director']);
     await createUser(t, 'junior@test.local', ['employee'], { managerId: both });
     const junior = await as(t, 'junior@test.local');
-    const res = await junior.post('/approvals/requests').send(quote('sod', '150000')).expect(201);
+    const res = await junior.post('/approvals/requests').send(quote('sod', '300000')).expect(201);
     const approver = await as(t, 'both@test.local');
     await approver.post(`/approvals/requests/${res.body.id}/approve`).send({}).expect(200);
     const second = await approver
@@ -248,7 +248,7 @@ describe('approval engine (e2e)', () => {
 
   it('keeps in-flight requests on their policy version when the policy changes', async () => {
     const sales = await as(t, 'sales@test.local');
-    const res = await sales.post('/approvals/requests').send(quote('ver', '200000')).expect(201);
+    const res = await sales.post('/approvals/requests').send(quote('ver', '400000')).expect(201);
     expect(res.body.steps).toHaveLength(2);
 
     const admin = await as(t, 'admin@test.local');

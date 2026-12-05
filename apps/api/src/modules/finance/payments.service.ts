@@ -1,3 +1,4 @@
+import { bankPending } from '../procurement/suppliers.service';
 import {
   ConflictException,
   Inject,
@@ -7,7 +8,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { DB, PaymentStatus } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
@@ -299,6 +300,7 @@ export class PaymentsService implements OnModuleInit {
       if (!['draft', 'rejected'].includes(p.status))
         throw new ConflictException(`This payment is ${p.status}`);
       const party = await this.party(trx, companyId, p.party_type, p.party_id);
+      await this.assertBankVerified(trx, companyId, p);
       const round = p.approval_round + 1;
       const request = await this.approvals.submit(
         ctx,
@@ -364,6 +366,7 @@ export class PaymentsService implements OnModuleInit {
               ? 'The payment changed after approval; submit it again'
               : `The payment is not approved (${check.reason.replace(/_/g, ' ')})`,
           );
+        await this.assertBankVerified(trx, companyId, p);
       }
       const party = await this.party(trx, companyId, p.party_type, p.party_id);
       const bank = await this.bank(trx, companyId, p.bank_account_id);
@@ -742,6 +745,9 @@ export class PaymentsService implements OnModuleInit {
             'total',
             'amount_paid',
             'customer_id as party_id',
+            sql<string>`CASE WHEN retention_released_at IS NULL THEN retention_amount ELSE 0 END`.as(
+              'held',
+            ),
           ])
           .where('id', '=', a.invoiceId)
           .where('company_id', '=', p.company_id)
@@ -756,6 +762,7 @@ export class PaymentsService implements OnModuleInit {
             'total',
             'amount_paid',
             'supplier_id as party_id',
+            sql<string>`0`.as('held'),
           ])
           .where('id', '=', a.billId!)
           .where('company_id', '=', p.company_id)
@@ -771,9 +778,33 @@ export class PaymentsService implements OnModuleInit {
       throw new UnprocessableEntityException(
         `${doc.number} is in ${doc.currency}; pay it from a ${doc.currency} account`,
       );
-    const open = new Decimal(doc.total).minus(doc.amount_paid);
+    // Retention the customer holds is not due until it is released.
+    const open = new Decimal(doc.total).minus(doc.amount_paid).minus(doc.held ?? 0);
     if (new Decimal(a.amount).gt(open))
-      throw new UnprocessableEntityException(`${doc.number}: only ${open.toFixed(2)} is open`);
+      throw new UnprocessableEntityException(
+        new Decimal(doc.held ?? 0).gt(0)
+          ? `${doc.number}: only ${open.toFixed(2)} is due; ${new Decimal(doc.held).toFixed(2)} retention is held until it is released`
+          : `${doc.number}: only ${open.toFixed(2)} is open`,
+      );
+  }
+
+  /** A supplier whose bank details changed is not paid until a second person verifies them. */
+  private async assertBankVerified(
+    executor: Kysely<DB>,
+    companyId: string,
+    p: { party_type: 'customer' | 'supplier'; party_id: string },
+  ) {
+    if (p.party_type !== 'supplier') return;
+    const s = await executor
+      .selectFrom('suppliers')
+      .select(['name', 'bank_changed_at', 'bank_verified_at'])
+      .where('id', '=', p.party_id)
+      .where('company_id', '=', companyId)
+      .executeTakeFirst();
+    if (s && bankPending(s))
+      throw new ConflictException(
+        `${s.name}'s bank details were changed and have not been verified yet. A finance manager must verify them (call-back) before the supplier is paid.`,
+      );
   }
 
   private async party(

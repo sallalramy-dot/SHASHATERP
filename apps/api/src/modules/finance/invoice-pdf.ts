@@ -40,6 +40,8 @@ export interface InvoicePdfData {
     vat_amount: string;
     total: string;
     total_base: string;
+    retention_amount?: string | null;
+    retention_released_at?: Date | string | null;
   };
   customer: {
     code: string;
@@ -150,6 +152,14 @@ export function renderInvoicePdf(d: InvoicePdfData): Promise<Buffer> {
     const vatAed = (Number(inv.vat_amount) * Number(inv.fx_rate)).toFixed(2);
     after.push([`VAT in AED (rate ${Number(inv.fx_rate)})`, money(vatAed)]);
     after.push(['Total in AED', money(inv.total_base)]);
+  }
+  // Retention held by the customer is shown so the amount due now is clear.
+  if (Number(inv.retention_amount ?? 0) > 0 && !inv.retention_released_at) {
+    after.push([`Retention held until the end of the DLP (${cur})`, money(inv.retention_amount!)]);
+    after.push([
+      `Due now (${cur})`,
+      money((Number(inv.total) - Number(inv.retention_amount)).toFixed(2)),
+    ]);
   }
   totals(
     doc,

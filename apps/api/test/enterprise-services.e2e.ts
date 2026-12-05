@@ -20,6 +20,7 @@ describe('enterprise services (e2e)', () => {
   const FIN = 'finance@test.local';
   const FINHR = 'finhr@test.local'; // finance manager who also manages salaries
   const ACC = 'accountant@test.local';
+  const TRS = 'treasury@test.local';
   const HRM = 'hr@test.local';
   const HRO = 'hrofficer@test.local';
   const MGR = 'manager@test.local';
@@ -72,6 +73,7 @@ describe('enterprise services (e2e)', () => {
       managerId: ids.ceo,
     });
     ids.acc = await createUser(t, ACC, ['accountant'], { managerId: ids.fin });
+    await createUser(t, TRS, ['treasury'], { managerId: ids.fin });
     ids.hrm = await createUser(t, HRM, ['hr_manager'], { managerId: ids.ceo });
     ids.hro = await createUser(t, HRO, ['hr_officer'], { managerId: ids.hrm });
     ids.mgr = await createUser(t, MGR, ['manager'], { managerId: ids.ops });
@@ -370,7 +372,8 @@ describe('enterprise services (e2e)', () => {
       expect(rows[rows.length - 1]).toMatch(/^SCR,/);
 
       await hro.post(`/hr/payroll/${runId}/pay`).send({}).expect(403); // not finance
-      const paid = await (await as(t, ACC)).post(`/hr/payroll/${runId}/pay`).send({}).expect(201);
+      await (await as(t, ACC)).post(`/hr/payroll/${runId}/pay`).send({}).expect(403); // treasury pays
+      const paid = await (await as(t, TRS)).post(`/hr/payroll/${runId}/pay`).send({}).expect(201);
       expect(paid.body.status).toBe('paid');
       const slip = await (
         await as(t, EMP)
@@ -809,6 +812,14 @@ describe('enterprise services (e2e)', () => {
       expect(report.body.scheduled_jobs.map((j: { job: string }) => j.job)).toEqual(
         expect.arrayContaining(['approvals.reminders', 'hr.document_expiry']),
       );
+    });
+
+    it('ships starter roles that do not conflict on their own, apart from the break-glass admin', async () => {
+      const roles = await (await as(t, CEO)).get('/governance/sod/roles').expect(200);
+      const codes = roles.body.map((r: { code: string }) => r.code);
+      expect(codes).toContain('system_admin');
+      for (const c of ['accountant', 'treasury', 'it_admin', 'hr_officer', 'buyer'])
+        expect(codes).not.toContain(c);
     });
   });
 });

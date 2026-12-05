@@ -65,3 +65,35 @@ describe('policy step resolution', () => {
     expect(() => toCents('1e5')).toThrow();
   });
 });
+
+describe('applicableSteps with margin floors (quotations)', () => {
+  const s = (sequence: number, min: string | null, below: string | null): PolicyStepConfig => ({
+    sequence,
+    name: `s${sequence}`,
+    approver_kind: 'role',
+    approver_role_id: 'r',
+    approver_user_id: null,
+    min_amount: min,
+    below_margin_pct: below,
+  });
+  // Agreed placeholders: line manager always; Ops from 250k or under 50 %; CEO from 1M or under 40 %.
+  const doa = [s(10, null, null), s(20, '250000', '50'), s(30, '1000000', '40')];
+  const seq = (amount: string, margin: string | null) =>
+    applicableSteps(doa, amount, margin).map((x) => x.sequence);
+
+  it('needs only the line manager for a small, healthy-margin quote', () => {
+    expect(seq('60000', '52')).toEqual([10]);
+  });
+  it('adds the Operations Director when the margin is under 50 %', () => {
+    expect(seq('60000', '47.2')).toEqual([10, 20]);
+  });
+  it('adds the CEO when the margin is under 40 %, whatever the amount', () => {
+    expect(seq('20000', '35')).toEqual([10, 20, 30]);
+  });
+  it('still escalates on amount alone', () => {
+    expect(seq('1200000', '55')).toEqual([10, 20, 30]);
+  });
+  it('ignores margin floors for documents without a margin', () => {
+    expect(seq('60000', null)).toEqual([10]);
+  });
+});

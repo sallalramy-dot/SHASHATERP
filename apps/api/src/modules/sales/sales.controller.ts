@@ -59,6 +59,7 @@ const line = z.object({
   shippingPct: num(3, 4).optional(),
   marginPct: percent.optional(),
   unitPriceOverride: num(14, 2).nullable().optional(),
+  lineType: z.enum(['product', 'custom', 'bought_in', 'service']).nullable().optional(),
 });
 const section = z.object({
   title: z.string().trim().min(1).max(300),
@@ -91,11 +92,13 @@ const quotationFields = z.object({
   incoterms: text(500),
   paymentTerms: text(1000),
   deliveryTerms: text(1000),
+  includesInstallation: z.boolean().optional(),
   warrantyTerms: text(1000),
   notes: text(8000),
   summary: text(4000),
   internalNotes: text(8000),
   contactEmail: z.string().email().nullable().optional(),
+  confirmReset: z.boolean().optional(),
   salespersonId: z.string().uuid().nullable().optional(),
   options: z.array(option).min(1).max(10).optional(),
 });
@@ -117,6 +120,8 @@ const settingsBody = z.object({
   contactEmail: z.string().email().nullable().optional(),
   proposalWhyUs: text(4000),
   proposalReferences: text(4000),
+  poTolerancePct: percent.optional(),
+  defaultCreditLimit: num(14, 2).nullable().optional(),
 });
 const settingsMap = {
   fxRates: 'fx_rates',
@@ -135,6 +140,8 @@ const settingsMap = {
   contactEmail: 'contact_email',
   proposalWhyUs: 'proposal_why_us',
   proposalReferences: 'proposal_references',
+  poTolerancePct: 'po_tolerance_pct',
+  defaultCreditLimit: 'default_credit_limit',
 } as const;
 
 const COST_SETTINGS = [
@@ -160,6 +167,8 @@ function sellingView<T extends Record<string, unknown>>(ctx: RequestContext, s: 
     contact_email: s.contact_email,
     proposal_why_us: s.proposal_why_us,
     proposal_references: s.proposal_references,
+    po_tolerance_pct: s.po_tolerance_pct,
+    default_credit_limit: s.default_credit_limit,
   };
 }
 
@@ -168,6 +177,9 @@ const convertBody = z.object({
   customerPoNumber: text(100),
   customerPoDate: z.string().date().nullable().optional(),
   requestedDelivery: z.string().date().nullable().optional(),
+  /** The amount on the customer's PO, before VAT, checked against the accepted option. */
+  customerPoAmount: num(14, 2).nullable().optional(),
+  poDifferenceReason: z.string().trim().max(1000).nullable().optional(),
   notes: text(4000),
 });
 const creditReleaseBody = z.object({

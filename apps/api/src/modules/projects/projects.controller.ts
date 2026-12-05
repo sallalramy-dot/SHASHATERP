@@ -14,6 +14,7 @@ import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-conte
 import { zbody } from '../../common/zod-validation.pipe';
 import { day, num, text } from '../procurement/procurement.controller';
 import { ProjectsService } from './projects.service';
+import { VariationsService } from './variations.service';
 
 const uuid = z.string().uuid();
 const code = z
@@ -34,7 +35,34 @@ const projectBody = z.object({
   contractValue: num(14, 2).optional(),
   description: text(4000),
   includesInstallation: z.boolean().optional(),
+  retentionPct: num(3, 2)
+    .refine((v) => Number(v) <= 20, 'at most 20%')
+    .optional(),
 });
+const variationBody = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  description: text(4000),
+  priceChange: z
+    .string()
+    .trim()
+    .regex(/^-?\d{1,14}(\.\d{1,2})?$/, 'an amount, negative for an omission')
+    .optional(),
+  costChange: z
+    .string()
+    .trim()
+    .regex(/^-?\d{1,14}(\.\d{1,2})?$/, 'an amount, negative for a saving')
+    .optional(),
+  customerReference: text(200),
+  customerDocumentId: uuid.nullable().optional(),
+});
+const variationCreate = variationBody.extend({
+  title: z.string().trim().min(1).max(300),
+  priceChange: z
+    .string()
+    .trim()
+    .regex(/^-?\d{1,14}(\.\d{1,2})?$/, 'an amount'),
+});
+
 const projectCreate = projectBody.extend({ name: z.string().trim().min(1).max(300) });
 
 const wbsBody = z.object({
@@ -77,6 +105,18 @@ const milestonesBody = z.object({
         amount: num(14, 2).nullable().optional(),
         notes: text(2000),
         stage: z.number().int().min(1).max(9).nullable().optional(),
+        proofKind: z
+          .enum([
+            'contract',
+            'drawing',
+            'delivery',
+            'tc_certificate',
+            'handover_certificate',
+            'dlp_certificate',
+            'any',
+          ])
+          .nullable()
+          .optional(),
       }),
     )
     .max(100),
@@ -89,7 +129,10 @@ const statusBody = z.object({
 
 @Controller('projects')
 export class ProjectsController {
-  constructor(private readonly projects: ProjectsService) {}
+  constructor(
+    private readonly projects: ProjectsService,
+    private readonly variations: VariationsService,
+  ) {}
 
   @Get()
   @RequirePermissions('projects.read')
@@ -216,6 +259,124 @@ export class ProjectsController {
     body: { stage: number; note?: string | null; dlpEndsOn?: string | null },
   ) {
     return this.projects.setStage(ctx, id, body);
+  }
+
+  // Installation record (G8): checklist, snags and the customer's sign-off.
+  @Post(':id/installation')
+  @RequirePermissions('projects.manage')
+  startInstallation(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(z.object({ items: z.array(z.string().trim().min(1).max(200)).max(50).optional() })))
+    body: { items?: string[] },
+  ) {
+    return this.projects.startInstallation(ctx, id, body.items);
+  }
+
+  @Post(':id/installation/check')
+  @RequirePermissions('projects.manage')
+  tickInstallation(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          index: z.number().int().min(0).max(49),
+          done: z.boolean(),
+          note: z.string().max(500).nullable().optional(),
+        }),
+      ),
+    )
+    body: { index: number; done: boolean; note?: string | null },
+  ) {
+    return this.projects.tickInstallation(ctx, id, body);
+  }
+
+  @Post(':id/snags')
+  @RequirePermissions('projects.manage')
+  raiseSnag(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          description: z.string().trim().min(1).max(1000),
+          location: z.string().max(200).nullable().optional(),
+        }),
+      ),
+    )
+    body: { description: string; location?: string | null },
+  ) {
+    return this.projects.raiseSnag(ctx, id, body);
+  }
+
+  @Post(':id/snags/:snagId/close')
+  @RequirePermissions('projects.manage')
+  closeSnag(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('snagId', ParseUUIDPipe) snagId: string,
+    @Body(zbody(z.object({ note: z.string().trim().min(1).max(1000) }))) body: { note: string },
+  ) {
+    return this.projects.closeSnag(ctx, id, snagId, body.note);
+  }
+
+  @Post(':id/installation/sign-off')
+  @RequirePermissions('projects.manage')
+  signOff(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(
+      zbody(
+        z.object({
+          customerSignatory: z.string().trim().min(2).max(200),
+          documentId: z.string().uuid(),
+        }),
+      ),
+    )
+    body: { customerSignatory: string; documentId: string },
+  ) {
+    return this.projects.signOffInstallation(ctx, id, body);
+  }
+
+  // ---- Variation orders (G9) ----------------------------------------------
+
+  @Get(':id/variations')
+  @RequirePermissions('projects.read')
+  listVariations(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.variations.list(ctx, id);
+  }
+
+  @Post(':id/variations')
+  @RequirePermissions('projects.manage')
+  createVariation(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(variationCreate)) body: z.infer<typeof variationCreate>,
+  ) {
+    return this.variations.create(ctx, id, body);
+  }
+
+  @Patch('variations/:voId')
+  @RequirePermissions('projects.manage')
+  updateVariation(
+    @Ctx() ctx: RequestContext,
+    @Param('voId', ParseUUIDPipe) voId: string,
+    @Body(zbody(variationBody)) body: z.infer<typeof variationBody>,
+  ) {
+    return this.variations.update(ctx, voId, body);
+  }
+
+  @Post('variations/:voId/submit')
+  @RequirePermissions('projects.manage', 'approvals.requests.submit')
+  submitVariation(@Ctx() ctx: RequestContext, @Param('voId', ParseUUIDPipe) voId: string) {
+    return this.variations.submit(ctx, voId);
+  }
+
+  @Post('variations/:voId/cancel')
+  @RequirePermissions('projects.manage')
+  cancelVariation(@Ctx() ctx: RequestContext, @Param('voId', ParseUUIDPipe) voId: string) {
+    return this.variations.cancel(ctx, voId);
   }
 
   @Post(':id/submit')
