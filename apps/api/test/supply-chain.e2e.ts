@@ -234,7 +234,7 @@ describe('supply chain (e2e)', () => {
           lines: [{ productId: prod.PSU, quantity: '100' }],
         })
         .expect(201);
-      expect(pr.body.number).toMatch(/^PR-\d{4}-000001$/);
+      expect(pr.body.number).toMatch(/^PR-\d{2}-0001$/);
       // 10 USD × 3.685 from the preferred price list entry.
       expect(pr.body.lines[0]).toMatchObject({
         estimated_unit_cost: '36.850000',
@@ -289,7 +289,7 @@ describe('supply chain (e2e)', () => {
           responseDue: '2026-12-15',
         })
         .expect(201);
-      expect(rfq.body.number).toMatch(/^RFQ-\d{4}-000001$/);
+      expect(rfq.body.number).toMatch(/^RFQ-\d{2}-0001$/);
       expect(rfq.body.lines).toHaveLength(1);
       const lineId = rfq.body.lines[0].id;
       await buyer
@@ -449,7 +449,7 @@ describe('supply chain (e2e)', () => {
           lines: [{ purchaseOrderLineId: psuPo.lines[0].id, quantity: '60' }],
         })
         .expect(201);
-      expect(grn.body.number).toMatch(/^GRN-\d{4}-000001$/);
+      expect(grn.body.number).toMatch(/^GRN-\d{2}-0001$/);
       expect(grn.body.lines[0]).toMatchObject({
         location_code: 'RECV',
         inspection_status: 'not_required',
@@ -690,7 +690,7 @@ describe('supply chain (e2e)', () => {
       // Put away (G18): the first receipt's 60 to storage, once only; then back
       // to the dock for the tests below.
       const grns = await stores.get(`/goods-receipts?purchaseOrderId=${psuPo.id}`).expect(200);
-      const first = grns.body.find((g: { number: string }) => g.number.endsWith('000001'));
+      const first = grns.body.find((g: { number: string }) => g.number.endsWith('-0001'));
       await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(201);
       await stores.post(`/goods-receipts/${first.id}/put-away`).send({}).expect(409);
       const after = await stores.get(`/stock/balances?productId=${prod.PSU}`).expect(200);

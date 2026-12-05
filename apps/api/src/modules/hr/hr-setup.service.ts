@@ -158,7 +158,7 @@ export class HrSetupService {
           company_id: companyId,
           document_type: sq.type,
           prefix: sq.prefix,
-          padding: sq.padding ?? 6,
+          padding: sq.padding ?? 4,
           reset_yearly: sq.resetYearly ?? true,
           show_year: sq.resetYearly ?? true,
         })

@@ -59,7 +59,15 @@ export async function creditCheck(
   const cutoff = new Date(Date.now() - allowed * 864e5).toISOString().slice(0, 10);
   const open = await executor
     .selectFrom('customer_invoices')
-    .select(['kind', 'total', 'amount_paid', 'fx_rate', 'due_date'])
+    .select([
+      'kind',
+      'total',
+      'amount_paid',
+      'fx_rate',
+      'due_date',
+      'retention_amount',
+      'retention_released_at',
+    ])
     .where('company_id', '=', companyId)
     .where('customer_id', '=', customerId)
     .where('status', 'in', ['posted', 'partially_paid'])
@@ -70,7 +78,12 @@ export async function creditCheck(
     const left = new Decimal(i.total).minus(i.amount_paid).times(i.fx_rate);
     const signed = i.kind === 'credit_note' ? left.neg() : left;
     receivables = receivables.plus(signed);
-    if (i.kind !== 'credit_note' && i.due_date && i.due_date < cutoff) overdue = overdue.plus(left);
+    // Retention still held is owed but not yet due, so it is never overdue.
+    const held = i.retention_released_at
+      ? new Decimal(0)
+      : Decimal.min(left, new Decimal(i.retention_amount).times(i.fx_rate));
+    if (i.kind !== 'credit_note' && i.due_date && i.due_date < cutoff)
+      overdue = overdue.plus(left.minus(held));
   }
   const orderBase = order
     ? new Decimal(order.amount).times(await fxToBase(settings, executor, companyId, order.currency))

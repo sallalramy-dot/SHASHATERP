@@ -718,6 +718,7 @@ const SEQUENCES: {
   { type: 'delivery_note', prefix: 'SHA-DN', padding: 3, yearDigits: 2 },
   { type: 'purchase_requisition', prefix: 'PR' },
   { type: 'purchase_order', prefix: 'SHA-PO', padding: 3, yearDigits: 2 },
+  { type: 'variation_order', prefix: 'SHA-VO', padding: 3, yearDigits: 2 },
   { type: 'payment_voucher', prefix: 'PV' },
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'SHA-CUS', padding: 4, resetYearly: false },
@@ -958,10 +959,10 @@ export async function seed(db: Database, opts: SeedOptions) {
           company_id: company.id,
           document_type: sq.type,
           prefix: sq.prefix,
-          padding: sq.padding ?? 6,
+          padding: sq.padding ?? 4,
           reset_yearly: sq.resetYearly ?? true,
           show_year: sq.showYear ?? sq.resetYearly ?? true,
-          year_digits: sq.yearDigits ?? 4,
+          year_digits: sq.yearDigits ?? 2,
         })
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();

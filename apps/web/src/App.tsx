@@ -81,6 +81,8 @@ const PaymentList = lazyScreen(() => import('./Finance'), 'PaymentList');
 const PaymentPage = lazyScreen(() => import('./Finance'), 'PaymentPage');
 const ReportsPage = lazyScreen(() => import('./Finance'), 'ReportsPage');
 const VatPage = lazyScreen(() => import('./Finance'), 'VatPage');
+const StatementPage = lazyScreen(() => import('./Receivables'), 'StatementPage');
+const ChequesPage = lazyScreen(() => import('./Receivables'), 'ChequesPage');
 const AccessReviewPage = lazyScreen(() => import('./Governance'), 'AccessReviewPage');
 const AccessReviews = lazyScreen(() => import('./Governance'), 'AccessReviews');
 const ControlReport = lazyScreen(() => import('./Governance'), 'ControlReport');
@@ -371,6 +373,8 @@ export function App() {
         { path: 'invoices', label: 'Customer invoices', show: can('finance.read') },
         { path: 'bills', label: 'Supplier bills', show: can('finance.read') },
         { path: 'payments', label: 'Payments', show: can('finance.read') },
+        { path: 'statements', label: 'Customer statements', show: can('finance.read') },
+        { path: 'cheques', label: 'Post-dated cheques', show: can('finance.read') },
         { path: 'journals', label: 'Journals', show: can('finance.read') },
         { path: 'banking', label: 'Bank reconciliation', show: can('finance.read') },
         { path: 'assets', label: 'Fixed assets', show: can('finance.read') },
@@ -658,6 +662,10 @@ export function App() {
         ) : (
           <PaymentList canManage={can('finance.payments.manage')} />
         );
+      case 'statements':
+        return <StatementPage customerId={id} canSend={can('finance.invoices.manage')} />;
+      case 'cheques':
+        return <ChequesPage canManage={can('finance.payments.manage')} />;
       case 'journals':
         return id ? (
           <JournalPage id={id} canManage={can('finance.journals.manage')} />

@@ -24,6 +24,7 @@ import { LedgerService } from '../inventory/ledger.service';
 import { MaintenanceService, type PartInput } from '../maintenance/maintenance.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SequencesService } from '../organization/sequences.service';
+import { ProjectsService } from '../projects/projects.service';
 import { addMonths, coverageOn, slaDueDates } from './sla';
 
 const OPEN_TICKET: TicketStatus[] = [
@@ -75,9 +76,34 @@ export class ServiceService implements OnModuleInit {
     private readonly maintenance: MaintenanceService,
     private readonly notifications: NotificationsService,
     private readonly hr: HrSetupService,
+    private readonly projects: ProjectsService,
   ) {}
 
   onModuleInit() {
+    // G20: the installed base is registered at handover from what was
+    // delivered; the warranty runs at least to the end of the DLP.
+    this.projects.onStage(async (trx, ctx, p, to) => {
+      if (!p.sales_order_id) return;
+      if (to >= 7) {
+        const today = await this.posting.today(trx, ctx.companyId!);
+        await this.registerDelivered(trx, ctx, p.sales_order_id, {
+          installedOn: today,
+          warrantyStart: today,
+        });
+      }
+      if (to >= 8 && p.dlp_ends_on)
+        await trx
+          .updateTable('installed_assets')
+          .set({
+            warranty_end: sql`GREATEST(coalesce(warranty_end, ${p.dlp_ends_on}::date), ${p.dlp_ends_on}::date)`,
+            warranty_start: sql`coalesce(warranty_start, installed_on)`,
+            updated_at: new Date(),
+          })
+          .where('sales_order_id', '=', p.sales_order_id)
+          .where('status', '=', 'active')
+          .execute();
+    });
+
     this.approvals.onOutcome('rma', async (trx, ctx, outcome) => {
       if (!isUuid(outcome.documentId)) return;
       const r = await trx
@@ -455,8 +481,27 @@ export class ServiceService implements OnModuleInit {
       warrantyPolicyId?: string | null;
     },
   ) {
+    return this.db
+      .transaction()
+      .execute((trx) => this.registerDelivered(trx, ctx, salesOrderId, input, true));
+  }
+
+  /** Register what was delivered on an order (inside the caller's transaction). */
+  async registerDelivered(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    salesOrderId: string,
+    input: {
+      installedOn?: string | null;
+      warrantyStart?: string | null;
+      siteName?: string | null;
+      siteAddress?: string | null;
+      warrantyPolicyId?: string | null;
+    },
+    strict = false,
+  ) {
     const companyId = ctx.companyId!;
-    return this.db.transaction().execute(async (trx) => {
+    {
       await this.ensure(trx, companyId);
       const so = await trx
         .selectFrom('sales_orders')
@@ -480,8 +525,11 @@ export class ServiceService implements OnModuleInit {
         .where('m.to_location_id', 'is', null)
         .orderBy('m.moved_at')
         .execute();
-      if (!moves.length)
-        throw new UnprocessableEntityException(`Nothing has been delivered on ${so.number} yet`);
+      if (!moves.length) {
+        if (strict)
+          throw new UnprocessableEntityException(`Nothing has been delivered on ${so.number} yet`);
+        return { created: [] as string[] };
+      }
       const existing = await trx
         .selectFrom('installed_assets')
         .select(['serial_id', 'product_id'])
@@ -503,7 +551,7 @@ export class ServiceService implements OnModuleInit {
             siteName: input.siteName ?? so.project_name,
             siteAddress: input.siteAddress ?? null,
             installedOn: input.installedOn ?? null,
-            warrantyStart: input.installedOn ?? gstDate(m.moved_at),
+            warrantyStart: input.warrantyStart ?? input.installedOn ?? gstDate(m.moved_at),
             warrantyPolicyId: input.warrantyPolicyId ?? null,
           });
           created.push(a.number);
@@ -525,13 +573,13 @@ export class ServiceService implements OnModuleInit {
           siteName: input.siteName ?? so.project_name,
           siteAddress: input.siteAddress ?? null,
           installedOn: input.installedOn ?? null,
-          warrantyStart: input.installedOn ?? gstDate(b.at),
+          warrantyStart: input.warrantyStart ?? input.installedOn ?? gstDate(b.at),
           warrantyPolicyId: input.warrantyPolicyId ?? null,
         });
         created.push(a.number);
       }
       return { created };
-    });
+    }
   }
 
   async updateAsset(

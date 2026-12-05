@@ -1379,6 +1379,7 @@ export interface ProjectsTable {
   includes_installation: Generated<boolean>;
   dlp_ends_on: DateNullable;
   closed_at: TimestampNullable;
+  retention_pct: NumericDefault;
   revenue_released_at: TimestampNullable;
   created_by: string | null;
   created_at: Timestamp;
@@ -1560,6 +1561,9 @@ export interface CustomerInvoicesTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  retention_amount: NumericDefault;
+  retention_released_at: TimestampNullable;
+  retention_release_journal_id: string | null;
 }
 
 export interface CustomerInvoiceLinesTable {
@@ -2694,7 +2698,12 @@ export interface WorkbookData {
 }
 
 export type OutboundDocumentType =
-  'quotation' | 'sales_order' | 'goods_issue' | 'customer_invoice' | 'purchase_order';
+  | 'quotation'
+  | 'sales_order'
+  | 'goods_issue'
+  | 'customer_invoice'
+  | 'purchase_order'
+  | 'customer_statement';
 
 export interface OutboundEmailsTable {
   id: Generated<string>;
@@ -3009,6 +3018,8 @@ export interface DB {
   inventory_settings: InventorySettingsTable;
   project_installations: ProjectInstallationsTable;
   project_snags: ProjectSnagsTable;
+  variation_orders: VariationOrdersTable;
+  customer_cheques: CustomerChequesTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;
   finance_settings: FinanceSettingsTable;
@@ -3098,3 +3109,44 @@ export type ApprovalRequest = Selectable<ApprovalRequestsTable>;
 export type ApprovalRequestStep = Selectable<ApprovalRequestStepsTable>;
 export type ApprovalPolicyStep = Selectable<ApprovalPolicyStepsTable>;
 export type DocumentRow = Selectable<DocumentsTable>;
+
+export interface VariationOrdersTable {
+  id: Generated<string>;
+  company_id: string;
+  project_id: string;
+  number: string;
+  title: string;
+  description: string | null;
+  price_change: Numeric;
+  cost_change: NumericDefault;
+  customer_reference: string | null;
+  customer_document_id: string | null;
+  status: Generated<'draft' | 'pending_approval' | 'approved' | 'rejected' | 'cancelled'>;
+  approval_request_id: string | null;
+  approval_round: Generated<number>;
+  approved_at: TimestampNullable;
+  milestone_id: string | null;
+  wbs_id: string | null;
+  created_by: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface CustomerChequesTable {
+  id: Generated<string>;
+  company_id: string;
+  customer_id: string;
+  cheque_no: string;
+  bank_name: string;
+  cheque_date: string;
+  amount: Numeric;
+  currency: Generated<string>;
+  invoice_ids: Generated<string[]>;
+  status: Generated<'held' | 'deposited' | 'cleared' | 'bounced' | 'returned'>;
+  payment_id: string | null;
+  notes: string | null;
+  received_by: string | null;
+  received_at: Generated<Date>;
+  status_at: TimestampNullable;
+  status_by: string | null;
+}

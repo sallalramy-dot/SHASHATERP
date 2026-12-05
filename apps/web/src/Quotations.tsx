@@ -765,28 +765,39 @@ export function QuotationPage({
 
   const save = () =>
     action.run(async () => {
-      const saved = await api<Quotation>(`/quotations/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          contactId: nul(header.contactId),
-          projectName: header.projectName,
-          projectReference: nul(header.projectReference),
-          customerReference: nul(header.customerReference),
-          quoteDate: header.quoteDate,
-          validityDays: Number(header.validityDays) || 30,
-          incoterms: nul(header.incoterms),
-          paymentTerms: nul(header.paymentTerms),
-          deliveryTerms: nul(header.deliveryTerms),
-          warrantyTerms: nul(header.warrantyTerms),
-          includesInstallation: header.scope !== 'supply',
-          notes: nul(header.notes),
-          summary: nul(header.summary),
-          internalNotes: nul(header.internalNotes),
-          contactEmail: nul(header.contactEmail),
-          ...(canCost && { fxRates: parseFx(header.fx) }),
-          options: optionsBody(options, canCost),
-        }),
-      });
+      const put = (confirmReset: boolean) =>
+        api<Quotation>(`/quotations/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            confirmReset,
+            contactId: nul(header.contactId),
+            projectName: header.projectName,
+            projectReference: nul(header.projectReference),
+            customerReference: nul(header.customerReference),
+            quoteDate: header.quoteDate,
+            validityDays: Number(header.validityDays) || 30,
+            incoterms: nul(header.incoterms),
+            paymentTerms: nul(header.paymentTerms),
+            deliveryTerms: nul(header.deliveryTerms),
+            warrantyTerms: nul(header.warrantyTerms),
+            includesInstallation: header.scope !== 'supply',
+            notes: nul(header.notes),
+            summary: nul(header.summary),
+            internalNotes: nul(header.internalNotes),
+            contactEmail: nul(header.contactEmail),
+            ...(canCost && { fxRates: parseFx(header.fx) }),
+            options: optionsBody(options, canCost),
+          }),
+        });
+      let saved: Quotation;
+      try {
+        saved = await put(false);
+      } catch (e) {
+        // An approved quote changed in price, scope or terms needs approval again (G23).
+        if (!/back to draft/.test((e as Error).message)) throw e;
+        if (!window.confirm((e as Error).message)) return undefined;
+        saved = await put(true);
+      }
       setData(saved);
       // The same edit into the costing workbook, so the quote stays one in both places.
       if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);

@@ -61,9 +61,19 @@ export class ExceptionsService {
       const inv = await this.db
         .selectFrom('reporting.receivables_open as r')
         .innerJoin('customers as c', 'c.id', 'r.customer_id')
-        .select(['r.invoice_id', 'r.number', 'r.balance', 'r.days_overdue', 'r.due_date', 'c.name'])
+        .innerJoin('customer_invoices as i', 'i.id', 'r.invoice_id')
+        .select(['r.invoice_id', 'r.number', 'r.days_overdue', 'r.due_date', 'c.name'])
+        // Retention still held is not due, so only the rest can be overdue.
+        .select(
+          sql<string>`r.balance - CASE WHEN i.retention_released_at IS NULL THEN round(i.retention_amount * i.fx_rate, 2) ELSE 0 END`.as(
+            'balance',
+          ),
+        )
         .where('r.company_id', '=', company)
         .where('r.days_overdue', '>', 0)
+        .where(
+          sql<boolean>`i.total - i.amount_paid > CASE WHEN i.retention_released_at IS NULL THEN i.retention_amount ELSE 0 END`,
+        )
         .orderBy('r.days_overdue', 'desc')
         .limit(LIMIT)
         .execute();
@@ -106,6 +116,47 @@ export class ExceptionsService {
           amount: String(b.balance),
           days: n(b.days),
           at: b.due_date,
+        });
+      // Post-dated cheques whose date has come: take them to the bank (G21).
+      const cheques = await this.db
+        .selectFrom('customer_cheques as q')
+        .innerJoin('customers as c', 'c.id', 'q.customer_id')
+        .select([
+          'q.id',
+          'q.cheque_no',
+          'q.amount',
+          'q.cheque_date',
+          'q.status',
+          'c.name',
+          sql<number>`current_date - q.cheque_date`.as('days'),
+        ])
+        .where('q.company_id', '=', company)
+        .where((eb) =>
+          eb.or([
+            eb.and([
+              eb('q.status', '=', 'held'),
+              eb('q.cheque_date', '<=', sql<string>`current_date`),
+            ]),
+            eb('q.status', '=', 'bounced'),
+          ]),
+        )
+        .orderBy('q.cheque_date')
+        .limit(LIMIT)
+        .execute();
+      for (const q of cheques)
+        out.push({
+          id: `cheque:${q.id}`,
+          kind: q.status === 'bounced' ? 'cheque_bounced' : 'cheque_due',
+          level: q.status === 'bounced' ? 'bad' : 'warn',
+          title: `Cheque ${q.cheque_no} · ${q.name}`,
+          detail:
+            q.status === 'bounced'
+              ? 'Bounced: deposit again or agree another payment'
+              : 'Dated today or earlier: deposit it',
+          path: '/cheques',
+          amount: String(q.amount),
+          days: n(q.days),
+          at: q.cheque_date,
         });
     }
 

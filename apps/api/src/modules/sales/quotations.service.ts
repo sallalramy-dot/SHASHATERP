@@ -125,6 +125,8 @@ export interface QuotationInput {
   warrantyTerms?: string | null;
   /** Supply and install (default), or supply only. */
   includesInstallation?: boolean;
+  /** The user has seen that this edit sends an approved quote back to draft (G23). */
+  confirmReset?: boolean;
   notes?: string | null;
   summary?: string | null;
   internalNotes?: string | null;
@@ -654,6 +656,12 @@ export class QuotationsService implements OnModuleInit {
       if (before) {
         const after = await this.materialFields(trx, await this.load(trx, companyId, id));
         if (canonicalJson(before) !== canonicalJson(after)) {
+          if (!input.confirmReset)
+            throw new ConflictException({
+              message:
+                'This change sends the approved quotation back to draft: it must be approved again before it can be sent. Save anyway?',
+              code: 'approval_reset',
+            });
           invalidated = true;
           await trx
             .updateTable('quotations')

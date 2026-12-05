@@ -98,6 +98,7 @@ const quotationFields = z.object({
   summary: text(4000),
   internalNotes: text(8000),
   contactEmail: z.string().email().nullable().optional(),
+  confirmReset: z.boolean().optional(),
   salespersonId: z.string().uuid().nullable().optional(),
   options: z.array(option).min(1).max(10).optional(),
 });

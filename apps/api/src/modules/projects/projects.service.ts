@@ -7,6 +7,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
+import { VariationsService } from './variations.service';
 import { sql, type Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type {
@@ -42,6 +43,8 @@ export interface ProjectInput {
   description?: string | null;
   /** Installation and T&C are in the deal's terms (stage 6 applies). */
   includesInstallation?: boolean;
+  /** Share of each milestone invoice the customer holds until the DLP ends. */
+  retentionPct?: string;
 }
 
 export interface WbsInput {
@@ -332,6 +335,48 @@ export class ProjectsService implements OnModuleInit {
       stages: PROJECT_STAGES,
       documents: await this.linkedDocuments(p),
       installation: await this.installationOf(this.db, id),
+      variations: await this.db
+        .selectFrom('variation_orders')
+        .select([
+          'id',
+          'number',
+          'title',
+          'price_change',
+          'cost_change',
+          'status',
+          'customer_reference',
+          'customer_document_id',
+          'approval_request_id',
+          'approved_at',
+        ])
+        .where('project_id', '=', id)
+        .where('status', '!=', 'cancelled')
+        .orderBy('created_at')
+        .execute(),
+      retention: await this.db
+        .selectFrom('customer_invoices')
+        .select((eb) => [
+          eb.fn
+            .coalesce(
+              eb.fn.sum<string>(
+                sql<string>`CASE WHEN retention_released_at IS NULL THEN retention_amount * fx_rate ELSE 0 END`,
+              ),
+              eb.val('0'),
+            )
+            .as('held'),
+          eb.fn
+            .coalesce(
+              eb.fn.sum<string>(
+                sql<string>`CASE WHEN retention_released_at IS NOT NULL THEN retention_amount * fx_rate ELSE 0 END`,
+              ),
+              eb.val('0'),
+            )
+            .as('released'),
+        ])
+        .where('project_id', '=', id)
+        .where('kind', '=', 'invoice')
+        .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+        .executeTakeFirst(),
       production: p.sales_order_id
         ? await this.db
             .selectFrom('production_orders as o')
@@ -746,7 +791,24 @@ export class ProjectsService implements OnModuleInit {
       await this.checkRefs(trx, companyId, input);
       if (input.contractValue !== undefined && p.status === 'pending_approval')
         throw new ConflictException('Withdraw the budget from approval first');
+      if (
+        input.retentionPct !== undefined &&
+        !new Decimal(input.retentionPct).eq(p.retention_pct)
+      ) {
+        const posted = await trx
+          .selectFrom('customer_invoices')
+          .select('id')
+          .where('project_id', '=', id)
+          .where('kind', '=', 'invoice')
+          .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+          .executeTakeFirst();
+        if (posted)
+          throw new ConflictException(
+            'Retention cannot change once the project has posted invoices; agree a variation instead',
+          );
+      }
       const set = {
+        ...(input.retentionPct !== undefined && { retention_pct: input.retentionPct }),
         ...(input.name !== undefined && { name: input.name }),
         ...(input.customerId !== undefined && { customer_id: input.customerId }),
         ...(input.projectManagerId !== undefined && { project_manager_id: input.projectManagerId }),
@@ -973,6 +1035,18 @@ export class ProjectsService implements OnModuleInit {
    * no installation. Closing (9) needs every milestone invoiced and every
    * invoice of the project paid. Going back needs a reason.
    */
+  private stageListeners: ((
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    project: { id: string; sales_order_id: string | null; dlp_ends_on: string | null },
+    to: number,
+  ) => Promise<void>)[] = [];
+
+  /** Other modules act when a project moves forward (e.g. installed base at handover). */
+  onStage(listener: (typeof this.stageListeners)[number]) {
+    this.stageListeners.push(listener);
+  }
+
   async setStage(
     ctx: RequestContext,
     id: string,
@@ -1046,6 +1120,18 @@ export class ProjectsService implements OnModuleInit {
             after: { status: 'completed', by: `project ${p.code} closed` },
           });
       }
+      if (to > p.stage)
+        for (const l of this.stageListeners)
+          await l(
+            trx,
+            ctx,
+            {
+              id,
+              sales_order_id: p.sales_order_id,
+              dlp_ends_on: input.dlpEndsOn ?? p.dlp_ends_on,
+            },
+            to,
+          );
       await this.audit.record(trx, ctx, {
         action: 'project.stage_changed',
         entityType: 'project',
@@ -1407,9 +1493,9 @@ export class ProjectsService implements OnModuleInit {
     };
   }
 
-  /** Net value of approved variation orders (none until variations exist). */
-  protected async approvedVariations(_trx: Kysely<DB>, _projectId: string) {
-    return new Decimal(0);
+  /** Net contract price change from approved variation orders. */
+  async approvedVariations(trx: Kysely<DB>, projectId: string) {
+    return VariationsService.approvedPrice(trx, projectId);
   }
 
   /**

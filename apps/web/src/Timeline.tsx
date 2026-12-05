@@ -346,6 +346,8 @@ const KIND_LABEL: Record<string, string> = {
   quote_expiring: 'Quotation expiring',
   below_reorder: 'Below reorder level',
   not_put_away: 'Waiting to be put away',
+  cheque_due: 'Cheque due for deposit',
+  cheque_bounced: 'Cheque bounced',
   oa_not_sent: 'Acknowledgement not sent',
   sla_breach: 'Service SLA missed',
   calibration_due: 'Calibration due',
