@@ -181,6 +181,51 @@ export class ExceptionsService {
       }
     }
 
+    // Orders not yet acknowledged to the customer two days after they came in (G17).
+    if (can('sales.orders.read')) {
+      const orders = await this.db
+        .selectFrom('sales_orders as so')
+        .innerJoin('customers as c', 'c.id', 'so.customer_id')
+        .select([
+          'so.id',
+          'so.number',
+          'so.customer_po_number',
+          'c.name',
+          'so.created_at',
+          sql<number>`current_date - so.created_at::date`.as('days'),
+        ])
+        .where('so.company_id', '=', company)
+        .where('so.acknowledged_at', 'is', null)
+        .where('so.status', 'not in', ['cancelled', 'completed'])
+        .where(sql<boolean>`so.created_at < now() - interval '2 days'`)
+        // Orders converted from the archive were acknowledged outside the ERP.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('migration_promotions as mp')
+                .select('mp.id')
+                .where('mp.target_type', '=', 'sales_order')
+                .whereRef('mp.target_id', '=', 'so.id'),
+            ),
+          ),
+        )
+        .orderBy('so.created_at')
+        .limit(LIMIT)
+        .execute();
+      for (const o of orders)
+        out.push({
+          id: `oa:${o.id}`,
+          kind: 'oa_not_sent',
+          level: 'warn',
+          title: `${o.number} · ${o.name}`,
+          detail: `Order acknowledgement not sent yet${o.customer_po_number ? ` (PO ${o.customer_po_number})` : ''}`,
+          path: `/sales-orders/${o.id}`,
+          amount: null,
+          days: n(o.days),
+          at: o.created_at,
+        });
+    }
+
     if (can('inventory.stock.read')) {
       const low = await this.db
         .selectFrom('reorder_rules as r')

@@ -304,4 +304,31 @@ describe('deal-to-cash controls (e2e)', () => {
     const refused = await acc.post(`/finance/invoices/${extra.body.id}/post`).expect(409);
     expect(refused.body.message).toMatch(/against a contract of AED 18,867/);
   });
+
+  it('shows the live order, invoices and money on the deal and the project (G3, G12, G13, G22)', async () => {
+    const sales = await as(t, SALES);
+    const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+    // Invoices on the deal need finance access: read it as the administrator.
+    const deal = await (
+      await as(t, 'admin@test.local')
+    )
+      .get(`/tenders/${q.body.tender_id}`)
+      .expect(200);
+    expect(deal.body.status).toBe('won');
+    expect(deal.body.probability).toBe(100);
+    // One bidder, one bid: no phantom "not chosen" line.
+    expect(deal.body.bids).toHaveLength(1);
+    const o2c = deal.body.order_to_cash;
+    expect(o2c.orders).toHaveLength(1);
+    expect(o2c.orders[0].live).toMatchObject({ type: 'sales_order', id: soId });
+    expect(o2c.ordered).toBeCloseTo(18867.92, 2);
+    expect(o2c.invoices.filter((i: { live: unknown }) => i.live)).toHaveLength(3);
+    expect(o2c.invoiced_net).toBeCloseTo(18867.92, 2);
+    expect(o2c.stage).toBe('invoiced');
+
+    const pm = await as(t, PM);
+    const p = await pm.get(`/projects/${projectId}`).expect(200);
+    expect(Number(p.body.documents.money.invoiced)).toBeCloseTo(18867.92 * 1.05, 1);
+    expect(p.body.documents.money.received).toBe('0.00');
+  });
 });

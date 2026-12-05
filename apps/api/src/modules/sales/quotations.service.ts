@@ -489,21 +489,48 @@ export class QuotationsService implements OnModuleInit {
         .select('name')
         .where('id', '=', input.customerId)
         .executeTakeFirstOrThrow();
-      await trx
-        .insertInto('tender_bids')
-        .values({
-          company_id: companyId,
-          tender_id: deal.id,
-          customer_id: input.customerId,
-          integrator_name: customer.name,
-          quote_number: number,
-          opportunity_id: input.opportunityId ?? null,
-          currency: company.base_currency,
-          bid_date: input.quoteDate ?? new Date().toISOString().slice(0, 10),
-          details: JSON.stringify({ source: 'erp' }),
-          created_by: ctx.user!.id,
-        })
-        .execute();
+      // The bidder may already be on the deal without a quote (added when the
+      // deal was opened): the quote fills that bid instead of adding a second
+      // one for the same customer (G12).
+      const open = await trx
+        .selectFrom('tender_bids')
+        .select('id')
+        .where('tender_id', '=', deal.id)
+        .where('customer_id', '=', input.customerId)
+        .where('quote_number', 'is', null)
+        .where('legacy_quote_number', 'is', null)
+        .where('outcome', 'is', null)
+        .orderBy('created_at')
+        .executeTakeFirst();
+      if (open)
+        await trx
+          .updateTable('tender_bids')
+          .set({
+            quote_number: number,
+            integrator_name: customer.name,
+            opportunity_id: input.opportunityId ?? null,
+            currency: company.base_currency,
+            bid_date: input.quoteDate ?? new Date().toISOString().slice(0, 10),
+            details: JSON.stringify({ source: 'erp' }),
+          })
+          .where('id', '=', open.id)
+          .execute();
+      else
+        await trx
+          .insertInto('tender_bids')
+          .values({
+            company_id: companyId,
+            tender_id: deal.id,
+            customer_id: input.customerId,
+            integrator_name: customer.name,
+            quote_number: number,
+            opportunity_id: input.opportunityId ?? null,
+            currency: company.base_currency,
+            bid_date: input.quoteDate ?? new Date().toISOString().slice(0, 10),
+            details: JSON.stringify({ source: 'erp' }),
+            created_by: ctx.user!.id,
+          })
+          .execute();
       await this.writeTree(trx, ctx, row.id, options, new Map());
       await this.recost(trx, row.id);
       await touchDeals(trx, { tenderId: deal.id });

@@ -45,6 +45,7 @@ describe('order to cash (e2e)', () => {
   let poId: string;
   let giId: string;
   let invoiceId: string;
+  let projectId: string;
 
   /** Approve every pending step of a document, whoever it is waiting on. */
   const approveAll = async (documentId: string) => {
@@ -305,6 +306,7 @@ describe('order to cash (e2e)', () => {
   it('opens the project and requisitions what is not in stock', async () => {
     const pm = await as(t, PM);
     const project = await pm.post(`/projects/from-sales-order/${soId}`).send({}).expect(201);
+    projectId = project.body.id;
     // Billing follows the winning quote's payment terms (the default 50/50 here).
     const so = await t.db
       .selectFrom('sales_orders')
@@ -558,6 +560,14 @@ describe('order to cash (e2e)', () => {
     expect((await acc.get(`/finance/invoices/${invoiceId}`)).body.status).toBe('paid');
 
     const sales = await as(t, SALES);
+    // Not complete while its project is not handed over (G17).
+    const early = await sales
+      .patch(`/sales-orders/${soId}`)
+      .send({ status: 'completed' })
+      .expect(409);
+    expect(early.body.message).toMatch(/not handed over/);
+    const pm = await as(t, PM);
+    await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(201);
     const done = await sales
       .patch(`/sales-orders/${soId}`)
       .send({ status: 'completed' })

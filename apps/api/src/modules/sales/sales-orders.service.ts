@@ -7,7 +7,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
+import type { DB } from '../../database/schema';
 import { DATABASE, Database } from '../../database/database';
 import type { RequestContext } from '../../common/auth-context';
 import { likePattern, loose } from '../../common/columns';
@@ -370,6 +371,8 @@ export class SalesOrdersService {
           throw new ConflictException(`A ${before.status} order cannot become ${patch.status}`);
         }
       }
+      if (patch.status === 'completed' && before.status !== 'completed')
+        await this.checkComplete(trx, id);
       const changes = diff(before as unknown as Record<string, unknown>, patch);
       if (!changes.changed) return;
       await trx
@@ -402,6 +405,39 @@ export class SalesOrdersService {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * An order is complete only when everything was delivered (G17): every
+   * stocked line fully issued, and, for an order with a project, the project
+   * handed over (services such as installation are done with the project).
+   */
+  private async checkComplete(trx: Kysely<DB>, id: string) {
+    const open = await trx
+      .selectFrom('sales_order_lines')
+      .select(['line_no', 'description', 'quantity', 'delivered_qty'])
+      .where('sales_order_id', '=', id)
+      .where('product_id', 'is not', null)
+      .where(sql<boolean>`delivered_qty < quantity`)
+      .orderBy('line_no')
+      .execute();
+    if (open.length)
+      throw new ConflictException(
+        `Not delivered yet: ${open
+          .slice(0, 5)
+          .map((l) => `line ${l.line_no} ${Number(l.delivered_qty)}/${Number(l.quantity)}`)
+          .join(', ')}${open.length > 5 ? '…' : ''}`,
+      );
+    const project = await trx
+      .selectFrom('projects')
+      .select(['code', 'stage'])
+      .where('sales_order_id', '=', id)
+      .where('status', '!=', 'cancelled')
+      .executeTakeFirst();
+    if (project && project.stage < 7)
+      throw new ConflictException(
+        `Project ${project.code} is not handed over yet (stage ${project.stage}): installation and other services are still open`,
+      );
   }
 
   /** Order Acknowledgement PDF: the customer's PO confirmed against the accepted option. */

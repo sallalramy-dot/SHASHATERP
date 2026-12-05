@@ -113,6 +113,24 @@ interface LinkedDocs {
     milestone_id: string | null;
     delivery_note: string | null;
   }[];
+  bills?: {
+    id: string;
+    number: string | null;
+    status: string;
+    total: string;
+    amount_paid: string;
+    currency: string;
+    supplier_invoice_no: string | null;
+    party: string;
+  }[];
+  money?: {
+    invoiced: string;
+    received: string;
+    outstanding: string;
+    overdue: string;
+    supplier_bills: string;
+    supplier_paid: string;
+  };
 }
 interface Project extends ProjectRow {
   customer_id: string | null;
@@ -479,6 +497,37 @@ export function ProjectPage({
           <dd>{p.location ?? '–'}</dd>
           <dt>Contract value</dt>
           <dd>{money(p.contract_value, 'AED')} ex VAT</dd>
+          {p.documents.money && (
+            <>
+              <dt>Invoiced</dt>
+              <dd>
+                {money(p.documents.money.invoiced, 'AED')} <span className="muted">incl. VAT</span>
+              </dd>
+              <dt>Received</dt>
+              <dd>{money(p.documents.money.received, 'AED')}</dd>
+              <dt>Outstanding</dt>
+              <dd>
+                {money(p.documents.money.outstanding, 'AED')}
+                {Number(p.documents.money.overdue) > 0 && (
+                  <span className="warning">
+                    {' '}
+                    · {money(p.documents.money.overdue, 'AED')} overdue
+                  </span>
+                )}
+              </dd>
+              {showCosts && (
+                <>
+                  <dt>Supplier bills</dt>
+                  <dd>
+                    {money(p.documents.money.supplier_bills, 'AED')}{' '}
+                    <span className="muted">
+                      · paid {money(p.documents.money.supplier_paid, 'AED')}
+                    </span>
+                  </dd>
+                </>
+              )}
+            </>
+          )}
           {showCosts && (
             <>
               <dt>Budget cost</dt>
@@ -1356,6 +1405,12 @@ function LinkedDocsCard({ d }: { d: LinkedDocs }) {
       to: `/invoices/${i.id}`,
       label: i.number ?? 'Draft',
       detail: `${labelOf(i.status)} · ${money(i.total, i.currency)}${i.milestone_id ? ' · milestone' : ''}${i.delivery_note ? ` · ${i.delivery_note}` : ''}`,
+    })),
+    ...(d.bills ?? []).map((b) => ({
+      group: 'Supplier bill',
+      to: `/bills/${b.id}`,
+      label: b.number ?? 'Draft',
+      detail: `${b.party}${b.supplier_invoice_no ? ` inv. ${b.supplier_invoice_no}` : ''} · ${labelOf(b.status)} · ${money(b.total, b.currency)}`,
     })),
   ];
   return (

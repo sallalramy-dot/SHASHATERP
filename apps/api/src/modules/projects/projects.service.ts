@@ -399,7 +399,87 @@ export class ProjectsService implements OnModuleInit {
         .orderBy('i.created_at')
         .execute(),
     ]);
-    return { quotations, purchase_orders: purchaseOrders, receipts, deliveries, invoices };
+    // Supplier bills booked to the project or its POs, and the money position (G22).
+    const poIds = purchaseOrders.map((po) => po.id);
+    const bills = await db
+      .selectFrom('vendor_bills as b')
+      .innerJoin('suppliers as s', 's.id', 'b.supplier_id')
+      .select([
+        'b.id',
+        'b.number',
+        'b.status',
+        'b.total',
+        'b.amount_paid',
+        'b.currency',
+        'b.total_base',
+        'b.fx_rate',
+        'b.supplier_invoice_no',
+        's.name as party',
+      ])
+      .where('b.status', '!=', 'cancelled')
+      .where((eb) =>
+        eb.or([
+          eb('b.project_id', '=', p.id),
+          ...(poIds.length ? [eb('b.purchase_order_id', 'in', poIds)] : []),
+        ]),
+      )
+      .orderBy('b.created_at')
+      .execute();
+    const live = invoices.filter((i) => ['posted', 'partially_paid', 'paid'].includes(i.status));
+    const signed = (i: { kind: string; total: string }) =>
+      i.kind === 'credit_note' ? new Decimal(i.total).neg() : new Decimal(i.total);
+    const invoiced = live.reduce((n, i) => n.plus(signed(i)), new Decimal(0));
+    const paid = await (live.length
+      ? db
+          .selectFrom('payment_allocations as a')
+          .innerJoin('payments as pay', 'pay.id', 'a.payment_id')
+          .select((eb) => eb.fn.sum<string>('a.amount').as('s'))
+          .where(
+            'a.invoice_id',
+            'in',
+            live.map((i) => i.id),
+          )
+          .where('pay.status', '=', 'posted')
+          .executeTakeFirst()
+      : Promise.resolve({ s: '0' }));
+    const received = new Decimal(paid?.s ?? 0);
+    const overdue = live.length
+      ? await db
+          .selectFrom('customer_invoices')
+          .select((eb) => eb.fn.sum<string>(sql`total - amount_paid`).as('s'))
+          .where(
+            'id',
+            'in',
+            live.map((i) => i.id),
+          )
+          .where('kind', '=', 'invoice')
+          .where('due_date', '<', sql<string>`(now() AT TIME ZONE 'Asia/Dubai')::date`)
+          .where('status', 'in', ['posted', 'partially_paid'])
+          .executeTakeFirst()
+      : null;
+    const billsTotal = bills
+      .filter((b) => b.status !== 'draft')
+      .reduce((n, b) => n.plus(b.total_base ?? 0), new Decimal(0));
+    const money = {
+      invoiced: invoiced.toFixed(2),
+      received: received.toFixed(2),
+      outstanding: Decimal.max(invoiced.minus(received), 0).toFixed(2),
+      overdue: new Decimal(overdue?.s ?? 0).toFixed(2),
+      supplier_bills: billsTotal.toFixed(2),
+      supplier_paid: bills
+        .filter((b) => b.status !== 'draft')
+        .reduce((n, b) => n.plus(new Decimal(b.amount_paid).times(b.fx_rate)), new Decimal(0))
+        .toFixed(2),
+    };
+    return {
+      quotations,
+      purchase_orders: purchaseOrders,
+      receipts,
+      deliveries,
+      invoices,
+      bills,
+      money,
+    };
   }
 
   // -------------------------------------------------------------------------

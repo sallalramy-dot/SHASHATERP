@@ -110,7 +110,12 @@ export async function nextQuoteNumber(
 export async function markDealQuoted(trx: Kysely<DB>, tenderId: string) {
   await trx
     .updateTable('tenders')
-    .set({ sales_stage: 'quoted', probability: STAGE_CHANCE.quoted, updated_at: new Date() })
+    // A chance the salesperson set higher is kept (G13).
+    .set({
+      sales_stage: 'quoted',
+      probability: sql<number>`GREATEST(probability, ${STAGE_CHANCE.quoted})`,
+      updated_at: new Date(),
+    })
     .where('id', '=', tenderId)
     .where('status', '=', 'open')
     .where('sales_stage', 'in', ['new', 'presales'])

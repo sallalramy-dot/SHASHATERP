@@ -92,6 +92,7 @@ interface O2cDoc {
   po_reference: string | null;
   source_path: string;
   received?: number;
+  live?: { type: 'sales_order' | 'customer_invoice'; id: string; number: string } | null;
 }
 
 interface O2c {
@@ -491,7 +492,22 @@ function OrderToCash({
   const doc = (d: O2cDoc) => (
     <tr key={d.id} className={d.cancelled ? 'muted' : ''}>
       <td>
-        <Link to={`/legacy/${d.id}`}>{d.number}</Link>
+        {d.live ? (
+          <Link
+            to={
+              d.live.type === 'sales_order'
+                ? `/sales-orders/${d.live.id}`
+                : `/invoices/${d.live.id}`
+            }
+          >
+            {d.number}
+          </Link>
+        ) : (
+          <Link to={`/legacy/${d.id}`}>{d.number}</Link>
+        )}
+        {d.live?.type === 'sales_order' && d.live.number !== d.number && (
+          <span className="tag">{d.live.number}</span>
+        )}
         {d.cancelled && <span className="tag">Cancelled</span>}
         {d.amount_unread && (
           <span
@@ -595,7 +611,7 @@ function OrderToCash({
                 <td>{[...r.invoice_numbers, r.po_number].filter(Boolean).join(', ')}</td>
                 <td className="num">{money(r.amount, r.currency)}</td>
                 <td>
-                  {canEdit && (
+                  {canEdit && !r.id.includes(':') && (
                     <button className="link" onClick={() => voidIt(r.id)}>
                       ✕
                     </button>
@@ -606,41 +622,43 @@ function OrderToCash({
           </tbody>
         </table>
       )}
-      {canEdit && (o.invoices.length > 0 || o.orders.length > 0) && (
-        <div className="toolbar">
-          <select value={f.invoice} onChange={(e) => setF({ ...f, invoice: e.target.value })}>
-            <option value="">{o.orders.length ? 'Against the PO' : 'Against the inquiry'}</option>
-            {o.invoices
-              .filter((d) => !d.cancelled)
-              .map((d) => (
-                <option key={d.id} value={d.number}>
-                  {d.number}
-                </option>
-              ))}
-          </select>
-          <input
-            className="num"
-            style={{ width: 130 }}
-            placeholder="Amount received"
-            value={f.amount}
-            onChange={(e) => setF({ ...f, amount: e.target.value })}
-          />
-          <input
-            type="date"
-            value={f.date}
-            onChange={(e) => setF({ ...f, date: e.target.value })}
-          />
-          <input
-            className="grow"
-            placeholder="Note (cheque, transfer…)"
-            value={f.note}
-            onChange={(e) => setF({ ...f, note: e.target.value })}
-          />
-          <button disabled={!(Number(f.amount) > 0) || action.busy} onClick={() => void record()}>
-            Record payment
-          </button>
-        </div>
-      )}
+      {canEdit &&
+        !o.invoices.some((d) => d.live) &&
+        (o.invoices.length > 0 || o.orders.length > 0) && (
+          <div className="toolbar">
+            <select value={f.invoice} onChange={(e) => setF({ ...f, invoice: e.target.value })}>
+              <option value="">{o.orders.length ? 'Against the PO' : 'Against the inquiry'}</option>
+              {o.invoices
+                .filter((d) => !d.cancelled)
+                .map((d) => (
+                  <option key={d.id} value={d.number}>
+                    {d.number}
+                  </option>
+                ))}
+            </select>
+            <input
+              className="num"
+              style={{ width: 130 }}
+              placeholder="Amount received"
+              value={f.amount}
+              onChange={(e) => setF({ ...f, amount: e.target.value })}
+            />
+            <input
+              type="date"
+              value={f.date}
+              onChange={(e) => setF({ ...f, date: e.target.value })}
+            />
+            <input
+              className="grow"
+              placeholder="Note (cheque, transfer…)"
+              value={f.note}
+              onChange={(e) => setF({ ...f, note: e.target.value })}
+            />
+            <button disabled={!(Number(f.amount) > 0) || action.busy} onClick={() => void record()}>
+              Record payment
+            </button>
+          </div>
+        )}
       <ErrorText error={action.error} />
     </section>
   );
