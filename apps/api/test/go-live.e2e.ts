@@ -1019,6 +1019,7 @@ describe('go-live of pre-ERP records (e2e)', () => {
       return (await admin.get(`/quotations/${row.id}`).expect(200)).body;
     };
     const priced = await quote('SHA-QT-26-653');
+    // As printed: 30 cabinets at 6,519.9603 make the 195,598.81 on the PDF.
     expect(priced.options[0].net_total).toBe('270598.81');
     expect(priced.options[0].sections.map((s: { title: string }) => s.title)).toEqual([
       'Al Ain Outdoor Video Wall',
@@ -1074,6 +1075,20 @@ describe('go-live of pre-ERP records (e2e)', () => {
     const read2 = await quote('SHA-QT-26-653');
     expect(read2.options[0].net_total).toBe('270598.81');
     expect(read2.lines_review.match(/items read from the archived quote PDF/g)).toHaveLength(1);
+    // Read again at a net given for it (one an earlier reading moved).
+    await t.db
+      .updateTable('quotation_options')
+      .set({ pdf_read: 1 })
+      .where('id', '=', priced.options[0].id)
+      .execute();
+    await admin
+      .post('/migration/live-deals')
+      .send({
+        dryRun: false,
+        quotedNets: [{ quote: 'SHA-QT-26-653', option: priced.options[0].name, net: '270600.00' }],
+      })
+      .expect(201);
+    expect((await quote('SHA-QT-26-653')).options[0].net_total).toBe('270600.00');
     read.mockRestore();
   });
 

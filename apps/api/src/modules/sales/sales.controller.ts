@@ -58,7 +58,7 @@ const line = z.object({
   supplierDiscountPct: percent.optional(),
   shippingPct: num(3, 4).optional(),
   marginPct: percent.optional(),
-  unitPriceOverride: num(14, 2).nullable().optional(),
+  unitPriceOverride: num(14, 4).nullable().optional(),
   lineType: z.enum(['product', 'custom', 'bought_in', 'service']).nullable().optional(),
 });
 const section = z.object({
@@ -372,7 +372,21 @@ export class SalesController {
   @RequirePermissions('migration.load')
   liveDeals(
     @Ctx() ctx: RequestContext,
-    @Body(zbody(z.object({ dryRun: z.boolean() }))) b: { dryRun: boolean },
+    @Body(
+      zbody(
+        z.object({
+          dryRun: z.boolean(),
+          // The net an option read from its PDF before should come out at (quote number + option name).
+          quotedNets: z
+            .array(
+              z.object({ quote: z.string().min(1), option: z.string().min(1), net: num(14, 2) }),
+            )
+            .max(500)
+            .optional(),
+        }),
+      ),
+    )
+    b: { dryRun: boolean; quotedNets?: { quote: string; option: string; net: string }[] },
   ) {
     return this.liveDealsService.run(ctx, b);
   }

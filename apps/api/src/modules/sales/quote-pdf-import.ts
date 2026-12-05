@@ -242,7 +242,7 @@ export function pdfToSections(pdf: PdfQuote, priced: boolean, quoted: Decimal): 
     shippingPct: '0',
     marginPct: '0',
     unitPriceOverride:
-      priced && it.price ? it.price.div(it.quantity).toDecimalPlaces(2).toString() : '0',
+      priced && it.price ? it.price.div(it.quantity).toDecimalPlaces(4).toString() : '0',
     sourceRef: it.no,
   });
   const sections: SectionInput[] = pdf.sections.map((s) => ({
