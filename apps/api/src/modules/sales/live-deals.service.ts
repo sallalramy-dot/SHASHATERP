@@ -400,13 +400,22 @@ export class LiveDealsService {
             : `${name}: items read from the archived quote PDF, listed without prices; the PDF totals ${total.toFixed(2)} but the quote records ${p.target.toFixed(2)}: check which is right`,
         );
       await sql`SAVEPOINT pdf_quote`.execute(trx);
-      const nets = await this.quotations.applyPdfLines(
-        trx,
-        id,
-        p.o.option_id,
-        { discountPct, discountLabel, sections },
-        notes.join('; '),
-      );
+      let nets: { id: string; net: string }[];
+      try {
+        nets = await this.quotations.applyPdfLines(
+          trx,
+          id,
+          p.o.option_id,
+          { discountPct, discountLabel, sections },
+          notes.join('; '),
+        );
+      } catch (e) {
+        // One quote that can't be costed is listed, not the end of the run.
+        await sql`ROLLBACK TO SAVEPOINT pdf_quote`.execute(trx);
+        await sql`RELEASE SAVEPOINT pdf_quote`.execute(trx);
+        skip(`could not be costed: ${(e as Error).message}`);
+        continue;
+      }
       const got = nets.find((n) => n.id === p.o.option_id)?.net ?? '0';
       if (D(got).minus(p.target).abs().gt(1)) {
         await sql`ROLLBACK TO SAVEPOINT pdf_quote`.execute(trx);

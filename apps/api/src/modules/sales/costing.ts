@@ -126,7 +126,7 @@ export function costOption(option: CostingOptionInput, ctx: CostingContext): Cos
   // Pass 1: discounted cost of manual lines, which is the base for
   // percentage-of-COGS lines (e.g. warranty extension).
   const baseCogs = option.lines.reduce((sum, l) => {
-    if (l.costMethod !== 'manual') return sum;
+    if (l.costMethod !== 'manual' || D(l.unitCost).isZero()) return sum;
     const rate = fxRate(ctx, l.costCurrency);
     return sum.plus(
       D(l.unitCost)
@@ -156,7 +156,8 @@ export function costOption(option: CostingOptionInput, ctx: CostingContext): Cos
       rate = new Decimal(1);
       unitCost = baseCogs.times(pct(l.costPercent)).div(qty);
     } else {
-      rate = fxRate(ctx, l.costCurrency);
+      // A line with no cost needs no rate (a price typed in, a go-live stand-in).
+      rate = D(l.unitCost).isZero() ? new Decimal(1) : fxRate(ctx, l.costCurrency);
       unitCost = D(l.unitCost).times(rate);
     }
     const discounted = unitCost.times(D(1).minus(pct(l.supplierDiscountPct)));
