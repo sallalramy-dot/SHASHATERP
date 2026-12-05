@@ -20,6 +20,7 @@ export const APPROVABLE_DOCUMENT_TYPES = [
   'overtime_request',
   'payroll_run',
   'rma',
+  'controlled_document',
 ] as const;
 
 export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[number], string> = {
@@ -38,6 +39,7 @@ export const DOCUMENT_TYPE_LABELS: Record<(typeof APPROVABLE_DOCUMENT_TYPES)[num
   overtime_request: 'Overtime request',
   payroll_run: 'Payroll run',
   rma: 'RMA (replacement or credit)',
+  controlled_document: 'Controlled document (quality)',
 };
 
 export type ApprovalRequestStatus =

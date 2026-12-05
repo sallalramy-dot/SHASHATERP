@@ -654,6 +654,10 @@ export interface SuppliersTable {
   notes: string | null;
   created_by: string | null;
   created_at: Timestamp;
+  quality_status: Generated<SupplierQualityStatus>;
+  quality_score: NumericNullable;
+  quality_evaluated_on: DateNullable;
+  quality_next_review: DateNullable;
   updated_at: Timestamp;
 }
 
@@ -2823,6 +2827,274 @@ export interface TenderBidsTable {
   created_at: Timestamp;
 }
 
+// ---------------------------------------------------------------------------
+// Quality (ISO 9001), migration 0026
+// ---------------------------------------------------------------------------
+
+export interface SupplierCriterion {
+  code: string;
+  label: string;
+  weight: number;
+}
+
+export interface QualitySettingsTable {
+  company_id: string;
+  doc_review_months: Generated<number>;
+  doc_review_warn_days: Generated<number>;
+  doc_type_prefixes: Json<Record<string, string>>;
+  capa_required_severities: ColumnType<string[], string[] | undefined, string[]>;
+  capa_due_days: Generated<number>;
+  capa_effectiveness_days: Generated<number>;
+  auto_ncr_on_rejection: Generated<boolean>;
+  supplier_criteria: Json<SupplierCriterion[]>;
+  supplier_approved_min: NumericDefault;
+  supplier_conditional_min: NumericDefault;
+  supplier_review_months: Generated<number>;
+  po_disapproved_supplier: Generated<'block' | 'warn'>;
+  cert_warn_days: ColumnType<number[], number[] | undefined, number[]>;
+  surveillance_warn_days: Generated<number>;
+  audit_warn_days: Generated<number>;
+  updated_by: string | null;
+  updated_at: Timestamp;
+}
+
+export type QmsDocType =
+  | 'manual'
+  | 'policy'
+  | 'procedure'
+  | 'work_instruction'
+  | 'form'
+  | 'specification'
+  | 'plan'
+  | 'external';
+
+export interface QmsDocumentsTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  title: string;
+  doc_type: QmsDocType;
+  process_area: string | null;
+  iso_clauses: ColumnType<string[], string[] | undefined, string[]>;
+  owner_id: string | null;
+  review_months: number | null;
+  status: Generated<'draft' | 'effective' | 'obsolete'>;
+  current_revision: string | null;
+  effective_from: DateNullable;
+  next_review: DateNullable;
+  obsolete_reason: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type QmsRevisionStatus =
+  'draft' | 'in_review' | 'rejected' | 'effective' | 'superseded' | 'withdrawn';
+
+export interface QmsDocumentRevisionsTable {
+  id: Generated<string>;
+  company_id: string;
+  qms_document_id: string;
+  revision: string;
+  change_summary: string;
+  status: Generated<QmsRevisionStatus>;
+  prepared_by: string | null;
+  approval_round: Generated<number>;
+  approval_request_id: string | null;
+  approved_at: TimestampNullable;
+  effective_from: DateNullable;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type NcrSource =
+  | 'incoming'
+  | 'in_process'
+  | 'final_inspection'
+  | 'site'
+  | 'customer_complaint'
+  | 'supplier'
+  | 'internal_audit'
+  | 'other';
+export type NcrStatus = 'open' | 'investigating' | 'dispositioned' | 'closed' | 'cancelled';
+export type NcrDisposition =
+  'use_as_is' | 'rework' | 'repair' | 'scrap' | 'return_to_supplier' | 'regrade';
+
+export interface NcrsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  title: string;
+  description: string | null;
+  source: NcrSource;
+  severity: Generated<'minor' | 'major' | 'critical'>;
+  detected_on: string;
+  detected_by: string | null;
+  tender_id: string | null;
+  project_id: string | null;
+  product_id: string | null;
+  serial_no: string | null;
+  supplier_id: string | null;
+  purchase_order_id: string | null;
+  goods_receipt_id: string | null;
+  customer_id: string | null;
+  quantity: NumericNullable;
+  containment: string | null;
+  root_cause: string | null;
+  disposition: NcrDisposition | null;
+  disposition_notes: string | null;
+  cost_aed: NumericDefault;
+  capa_required: Generated<boolean>;
+  status: Generated<NcrStatus>;
+  closed_by: string | null;
+  closed_at: TimestampNullable;
+  closure_notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type CapaStatus = 'open' | 'in_progress' | 'verification' | 'closed' | 'cancelled';
+
+export interface CapasTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  kind: Generated<'corrective' | 'preventive'>;
+  title: string;
+  problem: string;
+  ncr_id: string | null;
+  audit_id: string | null;
+  root_cause: string | null;
+  root_cause_method: 'five_whys' | 'fishbone' | 'eight_d' | 'other' | null;
+  owner_id: string;
+  due_date: string;
+  status: Generated<CapaStatus>;
+  effectiveness_due: DateNullable;
+  effectiveness_result: 'effective' | 'not_effective' | null;
+  verification_notes: string | null;
+  verified_by: string | null;
+  verified_at: TimestampNullable;
+  cancel_reason: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface CapaActionsTable {
+  id: Generated<string>;
+  capa_id: string;
+  line_no: number;
+  description: string;
+  owner_id: string | null;
+  due_date: DateNullable;
+  done_at: TimestampNullable;
+  done_by: string | null;
+  notes: string | null;
+}
+
+export type QualityAuditKind =
+  'internal' | 'certification' | 'surveillance' | 'recertification' | 'supplier' | 'customer';
+export type QualityAuditStatus = 'planned' | 'in_progress' | 'completed' | 'closed' | 'cancelled';
+
+export interface QualityAuditsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  kind: QualityAuditKind;
+  standard: Generated<string>;
+  title: string;
+  scope: string | null;
+  process_area: string | null;
+  iso_clauses: ColumnType<string[], string[] | undefined, string[]>;
+  planned_date: string;
+  lead_auditor_id: string | null;
+  external_auditor: string | null;
+  auditee_id: string | null;
+  certificate_id: string | null;
+  supplier_id: string | null;
+  status: Generated<QualityAuditStatus>;
+  conducted_on: DateNullable;
+  summary: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type FindingKind = 'major_nc' | 'minor_nc' | 'observation' | 'opportunity';
+
+export interface AuditFindingsTable {
+  id: Generated<string>;
+  audit_id: string;
+  line_no: number;
+  kind: FindingKind;
+  clause: string | null;
+  description: string;
+  evidence: string | null;
+  capa_id: string | null;
+  status: Generated<'open' | 'closed'>;
+  closed_at: TimestampNullable;
+  created_at: Timestamp;
+}
+
+export type SupplierQualityStatus = 'not_evaluated' | 'approved' | 'conditional' | 'disapproved';
+
+export interface SupplierEvaluationsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  supplier_id: string;
+  kind: Generated<'initial' | 'periodic' | 'triggered'>;
+  period_from: DateNullable;
+  period_to: DateNullable;
+  scores: Json<(SupplierCriterion & { score: number })[]>;
+  metrics: Json<Record<string, unknown>>;
+  total_score: Numeric;
+  result: 'approved' | 'conditional' | 'disapproved';
+  override_reason: string | null;
+  notes: string | null;
+  next_review: DateNullable;
+  evaluated_by: string;
+  evaluated_on: string;
+  created_at: Timestamp;
+}
+
+export type CertificateKind = 'management_system' | 'product' | 'icv' | 'other';
+
+export interface CertificatesTable {
+  id: Generated<string>;
+  company_id: string;
+  code: string;
+  kind: CertificateKind;
+  standard: string;
+  title: string;
+  certificate_no: string | null;
+  issuer: string | null;
+  scope: string | null;
+  product_id: string | null;
+  product_family: string | null;
+  score: NumericNullable;
+  issued_on: DateNullable;
+  expires_on: DateNullable;
+  surveillance_months: number | null;
+  next_surveillance: DateNullable;
+  owner_id: string | null;
+  status: Generated<'active' | 'suspended' | 'withdrawn' | 'superseded'>;
+  status_reason: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface QualityRemindersTable {
+  company_id: string;
+  entity_type: string;
+  entity_id: string;
+  reminder_key: string;
+  sent_at: Timestamp;
+}
+
 export interface DB {
   companies: CompaniesTable;
   sites: SitesTable;
@@ -2970,6 +3242,17 @@ export interface DB {
   onedrive_items: OnedriveItemsTable;
   requirements: RequirementsTable;
   proposal_templates: ProposalTemplatesTable;
+  quality_settings: QualitySettingsTable;
+  qms_documents: QmsDocumentsTable;
+  qms_document_revisions: QmsDocumentRevisionsTable;
+  ncrs: NcrsTable;
+  capas: CapasTable;
+  capa_actions: CapaActionsTable;
+  quality_audits: QualityAuditsTable;
+  audit_findings: AuditFindingsTable;
+  supplier_evaluations: SupplierEvaluationsTable;
+  certificates: CertificatesTable;
+  quality_reminders: QualityRemindersTable;
 }
 
 export type User = Selectable<UsersTable>;

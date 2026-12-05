@@ -4,6 +4,7 @@ import type { Database } from './database';
 import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
 import { HR_SEQUENCES } from '../modules/hr/hr-setup.service';
+import { QUALITY_SEQUENCES } from '../modules/quality/quality-settings';
 import { seedDemoCommercial } from './demo-commercial';
 import { seedDemoEnterprise } from './demo-enterprise';
 import { seedDemoFinance } from './demo-finance';
@@ -527,6 +528,33 @@ export const SYSTEM_ROLES: {
     ],
   },
   {
+    code: 'quality_manager',
+    name: 'Quality Manager',
+    description:
+      'Owns the quality system (ISO 9001): controlled documents, NCR and CAPA, audits, certificates and supplier approval',
+    permissions: [
+      'org.companies.read',
+      'approvals.requests.read',
+      'approvals.requests.submit',
+      'approvals.requests.act',
+      'documents.read',
+      'documents.upload',
+      'crm.customers.read',
+      'crm.opportunities.read',
+      'engineering.products.read',
+      'sales.orders.read',
+      'procurement.suppliers.read',
+      'procurement.orders.read',
+      'inventory.stock.read',
+      'projects.read',
+      'maintenance.read',
+      'service.read',
+      'quality.read',
+      'quality.manage',
+      'quality.suppliers.evaluate',
+    ],
+  },
+  {
     code: 'read_only_auditor',
     name: 'Auditor (read only)',
     description:
@@ -541,7 +569,13 @@ export const SYSTEM_ROLES: {
 ];
 
 /** Every role's holder is also an employee: self-service and fault reporting. */
-const SELF_SERVICE: Permission[] = ['hr.self', 'maintenance.request'];
+const SELF_SERVICE: Permission[] = [
+  'hr.self',
+  'maintenance.request',
+  // ISO 9001: anyone can report a nonconformance and read the documents in force.
+  'quality.ncr.raise',
+  'quality.read',
+];
 
 /**
  * Starter segregation-of-duties rules (group-wide, editable under
@@ -680,6 +714,7 @@ const SEQUENCES: {
   { type: 'count_session', prefix: 'CNT' },
   { type: 'production_order', prefix: 'MO' },
   ...HR_SEQUENCES,
+  ...QUALITY_SEQUENCES,
 ];
 
 export interface SeedOptions {
@@ -808,6 +843,13 @@ export const DEMO_USERS = [
     title: 'Maintenance Technician',
     role: 'maintenance_technician',
     reportsTo: 'maintenance@shashat.local',
+  },
+  {
+    email: 'quality@shashat.local',
+    name: 'Demo Quality Manager',
+    title: 'Quality Manager',
+    role: 'quality_manager',
+    reportsTo: 'ops@shashat.local',
   },
   {
     email: 'service@shashat.local',
@@ -1147,6 +1189,14 @@ export async function seed(db: Database, opts: SeedOptions) {
           { ...role(10, 'Service Manager', 'service_manager', null), due_hours: 48 },
           { ...role(20, 'Operations Director', 'ops_director', '20000.00'), due_hours: 48 },
         ],
+      },
+      // Controlled documents (ISO 9001 7.5): the Quality Manager approves.
+      // A document the Quality Manager wrote needs another approver: add a
+      // second Quality Manager or put the Operations Director on this rule.
+      {
+        type: 'controlled_document',
+        name: 'Controlled document approval (starter)',
+        steps: [{ ...role(10, 'Quality Manager', 'quality_manager', null), due_hours: 72 }],
       },
       {
         type: 'project_budget',

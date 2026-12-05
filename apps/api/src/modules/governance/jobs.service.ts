@@ -16,6 +16,7 @@ import { AuthorizationService } from '../iam/authorization.service';
 import { EmployeesService } from '../hr/employees.service';
 import { MaintenanceService } from '../maintenance/maintenance.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { QualityRegisterService } from '../quality/quality-register.service';
 import { ServiceService } from '../service/service.service';
 import { expireDeals } from '../tenders/tenders.service';
 
@@ -25,6 +26,11 @@ export const JOBS = {
   'hr.document_expiry': { every: 'day', label: 'Employee document and certificate expiry alerts' },
   'maintenance.preventive': { every: 'day', label: 'Preventive maintenance work orders' },
   'maintenance.calibration': { every: 'day', label: 'Lapsed calibration' },
+  'quality.reminders': {
+    every: 'day',
+    label:
+      'Quality: certificate expiry and surveillance audits, document reviews, overdue CAPAs, audits and supplier re-evaluation',
+  },
   'deals.expiry': {
     every: 'day',
     label: 'Deals with no PO a year after their last activity (warn 30 days before, then lost)',
@@ -56,6 +62,7 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
     private readonly employees: EmployeesService,
     private readonly maintenance: MaintenanceService,
     private readonly service: ServiceService,
+    private readonly quality: QualityRegisterService,
   ) {}
 
   onApplicationBootstrap() {
@@ -159,6 +166,8 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         return this.maintenance.flagOverdueCalibration(ctx);
       case 'deals.expiry':
         return this.dealExpiry(ctx);
+      case 'quality.reminders':
+        return this.quality.reminders(ctx);
     }
   }
 
