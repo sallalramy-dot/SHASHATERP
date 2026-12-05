@@ -12,6 +12,8 @@ import { PaymentsService } from './payments.service';
 import { ReportsService } from './reports.service';
 import { FinanceSetupService } from './setup.service';
 import { VatService } from './vat.service';
+import { StatementService } from './statement.service';
+import { ChequesService } from './cheques.service';
 
 @Module({
   imports: [DocumentsModule, ProcurementModule, ProjectsModule],
@@ -26,7 +28,9 @@ import { VatService } from './vat.service';
     AssetsService,
     VatService,
     ReportsService,
+    StatementService,
+    ChequesService,
   ],
-  exports: [InvoicesService, ReportsService],
+  exports: [InvoicesService, ReportsService, StatementService],
 })
 export class FinanceModule {}

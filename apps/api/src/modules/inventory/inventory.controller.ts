@@ -29,6 +29,11 @@ import { StockService } from './stock.service';
 import { WarehousesService } from './warehouses.service';
 
 const uuid = z.string().uuid();
+const putAwayBody = z.object({ toLocationId: z.string().uuid().nullable().optional() });
+const inventorySettingsBody = z.object({
+  inspectCategories: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+  inspectProjectGoods: z.boolean().optional(),
+});
 const code = z
   .string()
   .trim()
@@ -482,6 +487,31 @@ export class InventoryController {
     @Body(zbody(inspectBody)) body: z.infer<typeof inspectBody>,
   ) {
     return this.receipts.inspect(ctx, id, lineId, body);
+  }
+
+  @Post('goods-receipts/:id/put-away')
+  @RequirePermissions('inventory.movements.manage')
+  putAway(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(putAwayBody)) body: z.infer<typeof putAwayBody>,
+  ) {
+    return this.receipts.putAway(ctx, id, body.toLocationId);
+  }
+
+  @Get('inventory/settings')
+  @RequirePermissions('inventory.stock.read')
+  inventorySettings(@Ctx() ctx: RequestContext) {
+    return this.receipts.inspectionRules(this.db, ctx.companyId!);
+  }
+
+  @Put('inventory/settings')
+  @RequirePermissions('inventory.warehouses.manage')
+  updateInventorySettings(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(inventorySettingsBody)) body: z.infer<typeof inventorySettingsBody>,
+  ) {
+    return this.receipts.updateInspectionRules(ctx, body);
   }
 
   @Post('goods-receipts/:id/lines/:lineId/return')

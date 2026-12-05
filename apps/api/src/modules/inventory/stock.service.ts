@@ -660,7 +660,8 @@ export class StockService {
     });
   }
 
-  private async reserveIn(
+  /** Reserve inside the caller's transaction (also used by production). */
+  async reserveIn(
     trx: Kysely<DB>,
     ctx: RequestContext,
     companyId: string,

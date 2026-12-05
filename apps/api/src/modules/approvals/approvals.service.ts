@@ -28,6 +28,8 @@ export interface SubmitInput {
   /** Decimal string with up to 2 decimals, in `currency`. Drives the threshold steps. */
   amount?: string | null;
   currency?: string | null;
+  /** Margin in % (quotations): steps with a margin floor apply below it. */
+  marginPct?: string | null;
   /** Fields whose change must trigger re-approval. */
   materialFields: Record<string, unknown>;
   /**
@@ -195,7 +197,7 @@ export class ApprovalsService {
       .selectAll()
       .where('policy_id', '=', policy.id)
       .execute();
-    const steps = applicableSteps(policySteps, input.amount ?? null);
+    const steps = applicableSteps(policySteps, input.amount ?? null, input.marginPct ?? null);
 
     // Resolve who approves each step, and refuse up front if a step could
     // never be approved (e.g. the initiator is the only holder of the role).
@@ -273,6 +275,7 @@ export class ApprovalsService {
         material_hash: hash,
         material_snapshot: JSON.stringify(input.materialFields),
         amount: input.amount ?? null,
+        margin_pct: input.marginPct ?? null,
         currency: input.currency ?? null,
         title: input.title,
         initiator_id: initiatorId,

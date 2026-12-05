@@ -166,6 +166,7 @@ export interface ApprovalPolicyStepsTable {
   approver_user_id: string | null;
   min_amount: NumericNullable;
   due_hours: number | null;
+  below_margin_pct: NumericNullable;
 }
 
 export interface ApprovalRequestsTable {
@@ -180,6 +181,7 @@ export interface ApprovalRequestsTable {
   material_snapshot: Json<Record<string, unknown>>;
   amount: NumericNullable;
   currency: string | null;
+  margin_pct: NumericNullable;
   title: string;
   status: Generated<'pending' | 'approved' | 'rejected' | 'returned' | 'cancelled' | 'superseded'>;
   initiator_id: string;
@@ -437,6 +439,8 @@ export interface SalesSettingsTable {
   proposal_references: string | null;
   updated_by: string | null;
   updated_at: Timestamp;
+  po_tolerance_pct: Generated<string>;
+  default_credit_limit: NumericNullable;
 }
 
 export type QuotationStatus =
@@ -499,6 +503,7 @@ export interface QuotationsTable {
   lines_review: string | null;
   lines_checked_by: string | null;
   lines_checked_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
 }
 
 export interface QuotationOptionsTable {
@@ -566,6 +571,7 @@ export interface QuotationLinesTable {
   source_ref: number | null;
   /** Made at go-live to carry a quoted price until the quote's items are known. */
   stand_in: Generated<boolean>;
+  line_type: LineType | null;
 }
 
 export interface SalesOrdersTable {
@@ -605,6 +611,9 @@ export interface SalesOrdersTable {
   created_at: Timestamp;
   updated_at: Timestamp;
   acknowledged_at: TimestampNullable;
+  includes_installation: Generated<boolean>;
+  customer_po_amount: NumericNullable;
+  po_difference_reason: string | null;
 }
 
 export interface SalesOrderLinesTable {
@@ -625,6 +634,8 @@ export interface SalesOrderLinesTable {
   invoiced_qty: NumericDefault;
   /** Copied from a quote's go-live stand-in line: the order's items are not known yet. */
   stand_in: Generated<boolean>;
+  line_type: LineType | null;
+  unit_cost_ex_works: NumericNullable;
 }
 
 // ---------------------------------------------------------------------------
@@ -661,6 +672,11 @@ export interface SuppliersTable {
   lead_time_days: number | null;
   rating: number | null;
   bank_details: Json<Record<string, unknown>>;
+  bank_changed_at: TimestampNullable;
+  bank_changed_by: string | null;
+  bank_verified_at: TimestampNullable;
+  bank_verified_by: string | null;
+  bank_verify_note: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: Timestamp;
@@ -755,7 +771,14 @@ export interface SerialGenealogyTable {
 }
 
 export type MoveType =
-  'receipt' | 'inspection' | 'transfer' | 'issue' | 'adjustment' | 'supplier_return';
+  | 'receipt'
+  | 'inspection'
+  | 'transfer'
+  | 'issue'
+  | 'adjustment'
+  | 'supplier_return'
+  | 'production_issue'
+  | 'production_receipt';
 
 export interface StockMovesTable {
   id: Generated<string>;
@@ -1032,6 +1055,7 @@ export interface GoodsReceiptLinesTable {
   inspection_notes: string | null;
   inspected_by: string | null;
   inspected_at: TimestampNullable;
+  put_away_qty: NumericDefault;
 }
 
 export interface StockTransfersTable {
@@ -1198,6 +1222,69 @@ export interface ProductionOrdersTable {
   project_reference: string | null;
   mes_reference: string | null;
   created_at: Timestamp;
+  notes: string | null;
+  created_by: string | null;
+  released_at: TimestampNullable;
+  released_by: string | null;
+  quantity_done: NumericDefault;
+  material_cost: NumericDefault;
+  fat_result: 'passed' | 'failed' | null;
+  fat_at: TimestampNullable;
+  fat_by: string | null;
+  fat_document_id: string | null;
+  fat_notes: string | null;
+  completed_at: TimestampNullable;
+  unit_cost: NumericNullable;
+  updated_at: Generated<Date>;
+}
+
+export interface ProductionOrderComponentsTable {
+  id: Generated<string>;
+  production_order_id: string;
+  product_id: string;
+  quantity_required: Numeric;
+  quantity_issued: NumericDefault;
+}
+
+export interface InventorySettingsTable {
+  company_id: string;
+  inspect_categories: Generated<string[]>;
+  inspect_project_goods: Generated<boolean>;
+  updated_by: string | null;
+  updated_at: Generated<Date>;
+}
+
+export interface InstallationCheckItem {
+  item: string;
+  done: boolean;
+  by?: string | null;
+  at?: string | null;
+  note?: string | null;
+}
+
+export interface ProjectInstallationsTable {
+  project_id: string;
+  checklist: Json<InstallationCheckItem[]>;
+  started_at: Generated<Date>;
+  started_by: string | null;
+  signed_off_at: TimestampNullable;
+  signed_off_by: string | null;
+  customer_signatory: string | null;
+  sign_off_document_id: string | null;
+  updated_at: Generated<Date>;
+}
+
+export interface ProjectSnagsTable {
+  id: Generated<string>;
+  project_id: string;
+  description: string;
+  location: string | null;
+  status: Generated<'open' | 'closed'>;
+  raised_by: string | null;
+  raised_at: Generated<Date>;
+  closed_by: string | null;
+  closed_at: TimestampNullable;
+  closing_note: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,6 +1382,9 @@ export interface ProjectsTable {
   stage_changed_at: TimestampNullable;
   includes_installation: Generated<boolean>;
   dlp_ends_on: DateNullable;
+  closed_at: TimestampNullable;
+  retention_pct: NumericDefault;
+  revenue_released_at: TimestampNullable;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -1335,7 +1425,19 @@ export interface ProjectMilestonesTable {
   proof_document_id: string | null;
   proof_goods_issue_id: string | null;
   achieved_by: string | null;
+  proof_kind: ProofKind | null;
 }
+
+export type LineType = 'product' | 'custom' | 'bought_in' | 'service';
+
+export type ProofKind =
+  | 'contract'
+  | 'drawing'
+  | 'delivery'
+  | 'tc_certificate'
+  | 'handover_certificate'
+  | 'dlp_certificate'
+  | 'any';
 
 export type JournalStatus =
   'draft' | 'pending_approval' | 'approved' | 'rejected' | 'posted' | 'cancelled';
@@ -1435,6 +1537,9 @@ export interface CustomerInvoicesTable {
   milestone_exception: string | null;
   milestone_exception_by: string | null;
   milestone_exception_at: TimestampNullable;
+  revenue_deferred: Generated<boolean>;
+  revenue_released_at: TimestampNullable;
+  revenue_release_journal_id: string | null;
   original_invoice_id: string | null;
   invoice_date: DateCol;
   due_date: DateNullable;
@@ -1460,6 +1565,9 @@ export interface CustomerInvoicesTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  retention_amount: NumericDefault;
+  retention_released_at: TimestampNullable;
+  retention_release_journal_id: string | null;
 }
 
 export interface CustomerInvoiceLinesTable {
@@ -2594,7 +2702,12 @@ export interface WorkbookData {
 }
 
 export type OutboundDocumentType =
-  'quotation' | 'sales_order' | 'goods_issue' | 'customer_invoice' | 'purchase_order';
+  | 'quotation'
+  | 'sales_order'
+  | 'goods_issue'
+  | 'customer_invoice'
+  | 'purchase_order'
+  | 'customer_statement';
 
 export interface OutboundEmailsTable {
   id: Generated<string>;
@@ -3173,6 +3286,12 @@ export interface DB {
   'reporting.pipeline_by_stage': PipelineByStageView;
   'reporting.order_backlog': OrderBacklogView;
   production_orders: ProductionOrdersTable;
+  production_order_components: ProductionOrderComponentsTable;
+  inventory_settings: InventorySettingsTable;
+  project_installations: ProjectInstallationsTable;
+  project_snags: ProjectSnagsTable;
+  variation_orders: VariationOrdersTable;
+  customer_cheques: CustomerChequesTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;
   finance_settings: FinanceSettingsTable;
@@ -3273,3 +3392,44 @@ export type ApprovalRequest = Selectable<ApprovalRequestsTable>;
 export type ApprovalRequestStep = Selectable<ApprovalRequestStepsTable>;
 export type ApprovalPolicyStep = Selectable<ApprovalPolicyStepsTable>;
 export type DocumentRow = Selectable<DocumentsTable>;
+
+export interface VariationOrdersTable {
+  id: Generated<string>;
+  company_id: string;
+  project_id: string;
+  number: string;
+  title: string;
+  description: string | null;
+  price_change: Numeric;
+  cost_change: NumericDefault;
+  customer_reference: string | null;
+  customer_document_id: string | null;
+  status: Generated<'draft' | 'pending_approval' | 'approved' | 'rejected' | 'cancelled'>;
+  approval_request_id: string | null;
+  approval_round: Generated<number>;
+  approved_at: TimestampNullable;
+  milestone_id: string | null;
+  wbs_id: string | null;
+  created_by: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface CustomerChequesTable {
+  id: Generated<string>;
+  company_id: string;
+  customer_id: string;
+  cheque_no: string;
+  bank_name: string;
+  cheque_date: string;
+  amount: Numeric;
+  currency: Generated<string>;
+  invoice_ids: Generated<string[]>;
+  status: Generated<'held' | 'deposited' | 'cleared' | 'bounced' | 'returned'>;
+  payment_id: string | null;
+  notes: string | null;
+  received_by: string | null;
+  received_at: Generated<Date>;
+  status_at: TimestampNullable;
+  status_by: string | null;
+}

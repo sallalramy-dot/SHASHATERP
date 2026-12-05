@@ -61,9 +61,19 @@ export class ExceptionsService {
       const inv = await this.db
         .selectFrom('reporting.receivables_open as r')
         .innerJoin('customers as c', 'c.id', 'r.customer_id')
-        .select(['r.invoice_id', 'r.number', 'r.balance', 'r.days_overdue', 'r.due_date', 'c.name'])
+        .innerJoin('customer_invoices as i', 'i.id', 'r.invoice_id')
+        .select(['r.invoice_id', 'r.number', 'r.days_overdue', 'r.due_date', 'c.name'])
+        // Retention still held is not due, so only the rest can be overdue.
+        .select(
+          sql<string>`r.balance - CASE WHEN i.retention_released_at IS NULL THEN round(i.retention_amount * i.fx_rate, 2) ELSE 0 END`.as(
+            'balance',
+          ),
+        )
         .where('r.company_id', '=', company)
         .where('r.days_overdue', '>', 0)
+        .where(
+          sql<boolean>`i.total - i.amount_paid > CASE WHEN i.retention_released_at IS NULL THEN i.retention_amount ELSE 0 END`,
+        )
         .orderBy('r.days_overdue', 'desc')
         .limit(LIMIT)
         .execute();
@@ -106,6 +116,47 @@ export class ExceptionsService {
           amount: String(b.balance),
           days: n(b.days),
           at: b.due_date,
+        });
+      // Post-dated cheques whose date has come: take them to the bank (G21).
+      const cheques = await this.db
+        .selectFrom('customer_cheques as q')
+        .innerJoin('customers as c', 'c.id', 'q.customer_id')
+        .select([
+          'q.id',
+          'q.cheque_no',
+          'q.amount',
+          'q.cheque_date',
+          'q.status',
+          'c.name',
+          sql<number>`current_date - q.cheque_date`.as('days'),
+        ])
+        .where('q.company_id', '=', company)
+        .where((eb) =>
+          eb.or([
+            eb.and([
+              eb('q.status', '=', 'held'),
+              eb('q.cheque_date', '<=', sql<string>`current_date`),
+            ]),
+            eb('q.status', '=', 'bounced'),
+          ]),
+        )
+        .orderBy('q.cheque_date')
+        .limit(LIMIT)
+        .execute();
+      for (const q of cheques)
+        out.push({
+          id: `cheque:${q.id}`,
+          kind: q.status === 'bounced' ? 'cheque_bounced' : 'cheque_due',
+          level: q.status === 'bounced' ? 'bad' : 'warn',
+          title: `Cheque ${q.cheque_no} · ${q.name}`,
+          detail:
+            q.status === 'bounced'
+              ? 'Bounced: deposit again or agree another payment'
+              : 'Dated today or earlier: deposit it',
+          path: '/cheques',
+          amount: String(q.amount),
+          days: n(q.days),
+          at: q.cheque_date,
         });
     }
 
@@ -181,6 +232,51 @@ export class ExceptionsService {
       }
     }
 
+    // Orders not yet acknowledged to the customer two days after they came in (G17).
+    if (can('sales.orders.read')) {
+      const orders = await this.db
+        .selectFrom('sales_orders as so')
+        .innerJoin('customers as c', 'c.id', 'so.customer_id')
+        .select([
+          'so.id',
+          'so.number',
+          'so.customer_po_number',
+          'c.name',
+          'so.created_at',
+          sql<number>`current_date - so.created_at::date`.as('days'),
+        ])
+        .where('so.company_id', '=', company)
+        .where('so.acknowledged_at', 'is', null)
+        .where('so.status', 'not in', ['cancelled', 'completed'])
+        .where(sql<boolean>`so.created_at < now() - interval '2 days'`)
+        // Orders converted from the archive were acknowledged outside the ERP.
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('migration_promotions as mp')
+                .select('mp.id')
+                .where('mp.target_type', '=', 'sales_order')
+                .whereRef('mp.target_id', '=', 'so.id'),
+            ),
+          ),
+        )
+        .orderBy('so.created_at')
+        .limit(LIMIT)
+        .execute();
+      for (const o of orders)
+        out.push({
+          id: `oa:${o.id}`,
+          kind: 'oa_not_sent',
+          level: 'warn',
+          title: `${o.number} · ${o.name}`,
+          detail: `Order acknowledgement not sent yet${o.customer_po_number ? ` (PO ${o.customer_po_number})` : ''}`,
+          path: `/sales-orders/${o.id}`,
+          amount: null,
+          days: n(o.days),
+          at: o.created_at,
+        });
+    }
+
     if (can('inventory.stock.read')) {
       const low = await this.db
         .selectFrom('reorder_rules as r')
@@ -214,6 +310,40 @@ export class ExceptionsService {
           amount: null,
           days: null,
           at: null,
+        });
+      // G18: goods left in the receiving area more than two days.
+      const waiting = await this.db
+        .selectFrom('stock_balances as b')
+        .innerJoin('locations as l', 'l.id', 'b.location_id')
+        .innerJoin('warehouses as w', 'w.id', 'l.warehouse_id')
+        .innerJoin('products as p', 'p.id', 'b.product_id')
+        .select([
+          'b.id',
+          'p.sku',
+          'p.name',
+          'b.quantity',
+          'w.code as warehouse',
+          'b.updated_at',
+          sql<string>`floor(extract(epoch from now() - b.updated_at) / 86400)`.as('days'),
+        ])
+        .where('b.company_id', '=', company)
+        .where('l.kind', '=', 'receiving')
+        .where('b.quantity', '>', '0')
+        .where('b.updated_at', '<', sql<Date>`now() - interval '2 days'`)
+        .orderBy('b.updated_at')
+        .limit(LIMIT)
+        .execute();
+      for (const b of waiting)
+        out.push({
+          id: `putaway:${b.id}`,
+          kind: 'not_put_away',
+          level: 'warn',
+          title: `${b.sku} · ${b.name}`,
+          detail: `${n(b.quantity)} waiting in receiving at ${b.warehouse}: put away`,
+          path: '/goods-receipts',
+          amount: null,
+          days: n(b.days),
+          at: b.updated_at,
         });
     }
 

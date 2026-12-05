@@ -7,6 +7,8 @@ export interface PolicyStepConfig {
   approver_user_id: string | null;
   /** Step applies only when the document amount is at or above this. */
   min_amount: string | null;
+  /** Step also applies when the document's margin (%) is below this. */
+  below_margin_pct?: string | null;
 }
 
 /**
@@ -20,11 +22,21 @@ export interface PolicyStepConfig {
 export function applicableSteps<T extends PolicyStepConfig>(
   steps: T[],
   amount: string | null,
+  marginPct: string | null = null,
 ): T[] {
   const sorted = [...steps].sort((a, b) => a.sequence - b.sequence);
-  if (amount === null) return sorted;
-  const value = toCents(amount);
-  return sorted.filter((s) => s.min_amount === null || value >= toCents(s.min_amount));
+  if (amount === null && marginPct === null) return sorted;
+  const value = amount === null ? null : toCents(amount);
+  const margin = marginPct === null ? null : Number(marginPct);
+  return sorted.filter((s) => {
+    const below = s.below_margin_pct ?? null;
+    if (s.min_amount === null && below === null) return true;
+    // A step with a threshold applies when the amount reaches it, or when
+    // the margin is under its floor (whichever condition is set).
+    const byAmount = s.min_amount !== null && (value === null || value >= toCents(s.min_amount));
+    const byMargin = below !== null && margin !== null && margin < Number(below);
+    return byAmount || byMargin;
+  });
 }
 
 export function toCents(amount: string): bigint {

@@ -13,6 +13,7 @@ interface PolicyStep {
   approver_user_id: string | null;
   approver_user_name: string | null;
   min_amount: string | null;
+  below_margin_pct?: string | null;
 }
 interface Policy {
   id: string;
@@ -34,6 +35,7 @@ interface DraftStep {
   approverRoleId: string;
   approverUserId: string;
   minAmount: string;
+  belowMarginPct: string;
 }
 
 const money = (v: string) =>
@@ -126,6 +128,7 @@ export function Policies({ canEdit }: { canEdit: boolean }) {
                       <th>Step</th>
                       <th>Approver</th>
                       <th className="num">Applies from (AED)</th>
+                      <th className="num">or margin below</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -134,7 +137,12 @@ export function Policies({ canEdit }: { canEdit: boolean }) {
                         <td>{i + 1}</td>
                         <td>{s.name}</td>
                         <td>{approverLabel(s)}</td>
-                        <td className="num">{s.min_amount ? money(s.min_amount) : 'Always'}</td>
+                        <td className="num">
+                          {s.min_amount ? money(s.min_amount) : s.below_margin_pct ? '–' : 'Always'}
+                        </td>
+                        <td className="num">
+                          {s.below_margin_pct ? `${Number(s.below_margin_pct)} %` : '–'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -189,6 +197,7 @@ function PolicyEditor({
       approverRoleId: s.approver_role_id ?? '',
       approverUserId: s.approver_user_id ?? '',
       minAmount: s.min_amount ? String(Number(s.min_amount)) : '',
+      belowMarginPct: s.below_margin_pct ? String(Number(s.below_margin_pct)) : '',
     })) ?? [
       {
         name: 'Line manager',
@@ -196,6 +205,7 @@ function PolicyEditor({
         approverRoleId: '',
         approverUserId: '',
         minAmount: '',
+        belowMarginPct: '',
       },
     ],
   );
@@ -231,6 +241,8 @@ function PolicyEditor({
             approverRoleId: s.approverKind === 'role' ? s.approverRoleId || null : null,
             approverUserId: s.approverKind === 'user' ? s.approverUserId || null : null,
             minAmount: s.minAmount.trim() === '' ? null : s.minAmount.replace(/,/g, '').trim(),
+            belowMarginPct:
+              s.belowMarginPct.trim() === '' ? null : s.belowMarginPct.replace('%', '').trim(),
           })),
         }),
       });
@@ -259,6 +271,7 @@ function PolicyEditor({
             <th>Step name</th>
             <th>Approved by</th>
             <th>Applies from (AED, blank = always)</th>
+            <th>or margin below (%)</th>
             <th />
           </tr>
         </thead>
@@ -316,6 +329,15 @@ function PolicyEditor({
                   onChange={(e) => update(i, { minAmount: e.target.value })}
                 />
               </td>
+              <td>
+                <input
+                  inputMode="decimal"
+                  value={s.belowMarginPct}
+                  placeholder="–"
+                  title="Also applies when the margin (%) is below this"
+                  onChange={(e) => update(i, { belowMarginPct: e.target.value })}
+                />
+              </td>
               <td className="actions">
                 <button disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">
                   ↑
@@ -348,6 +370,7 @@ function PolicyEditor({
               approverRoleId: '',
               approverUserId: '',
               minAmount: '',
+              belowMarginPct: '',
             },
           ])
         }

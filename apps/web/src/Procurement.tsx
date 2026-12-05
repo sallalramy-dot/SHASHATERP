@@ -60,6 +60,10 @@ interface SupplierRow {
 }
 interface Supplier extends SupplierRow {
   name_ar: string | null;
+  bank_verification_pending?: boolean;
+  bank_changed_at?: string | null;
+  bank_verified_at?: string | null;
+  bank_verify_note?: string | null;
   vat_trn: string | null;
   vat_trn_as_printed?: string | null;
   vat_trn_issue?: string | null;
@@ -687,7 +691,15 @@ function SupplierForm({ supplier, onCancel }: { supplier?: Supplier; onCancel: (
   );
 }
 
-export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) {
+export function SupplierPage({
+  id,
+  canEdit,
+  canVerifyBank,
+}: {
+  id: string;
+  canEdit: boolean;
+  canVerifyBank: boolean;
+}) {
   const { data: s, error, setData } = useApi<Supplier>(`/suppliers/${id}`);
   const [editing, setEditing] = useState(false);
   const products = useProducts(canEdit);
@@ -732,6 +744,33 @@ export function SupplierPage({ id, canEdit }: { id: string; canEdit: boolean }) 
         <span className="grow" />
         {canEdit && !editing && <button onClick={() => setEditing(true)}>Edit</button>}
       </div>
+      {s.bank_verification_pending && (
+        <Card title="Bank details waiting for verification">
+          <p>
+            The bank details were changed{' '}
+            {s.bank_changed_at && new Date(s.bank_changed_at).toLocaleString('en-GB')}. This
+            supplier cannot be paid until someone else in finance confirms them by calling the
+            supplier on a number already on file.
+          </p>
+          {canVerifyBank && (
+            <button
+              disabled={action.busy}
+              onClick={() => {
+                const note = window.prompt(
+                  'Who did you call, on which number, and what did they confirm?',
+                );
+                if (note)
+                  void action.run(async () =>
+                    setData(await post<Supplier>(`/suppliers/${id}/verify-bank`, { note })),
+                  );
+              }}
+            >
+              Verify bank details
+            </button>
+          )}
+          <ErrorText error={action.error} />
+        </Card>
+      )}
       {editing ? (
         <SupplierForm supplier={s} onCancel={() => setEditing(false)} />
       ) : (

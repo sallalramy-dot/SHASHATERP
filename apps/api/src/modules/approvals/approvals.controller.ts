@@ -38,6 +38,15 @@ const policySchema = z.object({
         approverRoleId: z.string().uuid().nullable().optional(),
         approverUserId: z.string().uuid().nullable().optional(),
         minAmount: money.nullable().optional(),
+        belowMarginPct: z
+          .union([z.string(), z.number()])
+          .transform(String)
+          .refine(
+            (v) => /^\d{1,3}(\.\d{1,4})?$/.test(v) && Number(v) <= 100,
+            'A margin between 0 and 100',
+          )
+          .nullable()
+          .optional(),
         dueHours: z.number().int().min(1).max(2160).nullable().optional(),
       }),
     )

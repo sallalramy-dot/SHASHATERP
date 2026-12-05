@@ -7,7 +7,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import Decimal from 'decimal.js';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
+import type { DB } from '../../database/schema';
 import { DATABASE, Database } from '../../database/database';
 import type { RequestContext } from '../../common/auth-context';
 import { likePattern, loose } from '../../common/columns';
@@ -24,6 +25,8 @@ export interface ConvertInput {
   customerPoNumber?: string | null;
   customerPoDate?: string | null;
   requestedDelivery?: string | null;
+  customerPoAmount?: string | null;
+  poDifferenceReason?: string | null;
   notes?: string | null;
 }
 
@@ -147,6 +150,32 @@ export class SalesOrdersService {
     });
   }
 
+  /**
+   * Order review (G4): the customer's PO amount against the accepted option
+   * (before VAT). A difference over the tolerance in settings needs a reason,
+   * which is kept on the order. Returns the reason to store.
+   */
+  private async reviewPoAmount(
+    trx: Kysely<DB>,
+    companyId: string,
+    netTotal: string,
+    currency: string,
+    input: ConvertInput,
+  ): Promise<string | null> {
+    const reason = input.poDifferenceReason?.trim() || null;
+    if (input.customerPoAmount == null) return reason;
+    const settings = await this.settings.get(companyId, trx);
+    const net = new Decimal(netTotal);
+    const diffAmt = new Decimal(input.customerPoAmount).minus(net);
+    const allowed = net.abs().times(settings.po_tolerance_pct).div(100);
+    if (diffAmt.abs().gt(allowed) && !reason)
+      throw new UnprocessableEntityException({
+        message: `The customer's PO is ${currency} ${new Decimal(input.customerPoAmount).toFixed(2)} but the accepted option is ${currency} ${net.toFixed(2)} before VAT (difference ${diffAmt.toFixed(2)}, tolerance ${new Decimal(settings.po_tolerance_pct).toFixed(2)} %). Give the reason for the difference, or revise the quote first.`,
+        code: 'po_mismatch',
+      });
+    return reason;
+  }
+
   async convert(ctx: RequestContext, quotationId: string, input: ConvertInput) {
     const companyId = ctx.companyId!;
     const id = await this.db.transaction().execute(async (trx) => {
@@ -157,6 +186,13 @@ export class SalesOrdersService {
       } = await this.quotations.lockForConversion(trx, companyId, quotationId);
       const option = tree.find((o) => o.id === input.optionId);
       if (!option) throw new BadRequestException('That option is not on this quotation');
+      const poReason = await this.reviewPoAmount(
+        trx,
+        companyId,
+        option.net_total,
+        q.currency,
+        input,
+      );
       const credit = await creditCheck(trx, this.settings, companyId, q.customer_id, {
         amount: option.grand_total,
         currency: q.currency,
@@ -202,6 +238,9 @@ export class SalesOrdersService {
           project_reference: q.project_reference,
           customer_po_number: input.customerPoNumber ?? null,
           customer_po_date: input.customerPoDate ?? null,
+          customer_po_amount: input.customerPoAmount ?? null,
+          po_difference_reason: poReason,
+          includes_installation: q.includes_installation,
           requested_delivery: input.requestedDelivery ?? null,
           currency: q.currency,
           vat_rate: q.vat_rate,
@@ -242,6 +281,8 @@ export class SalesOrdersService {
                 option.price_basis === 'delivered' ? l.unit_cost_delivered : l.unit_cost_ex_works,
               line_cost: l.line_cost,
               stand_in: l.stand_in,
+              line_type: l.line_type,
+              unit_cost_ex_works: l.unit_cost_ex_works,
             })),
           )
           .execute();
@@ -370,6 +411,8 @@ export class SalesOrdersService {
           throw new ConflictException(`A ${before.status} order cannot become ${patch.status}`);
         }
       }
+      if (patch.status === 'completed' && before.status !== 'completed')
+        await this.checkComplete(trx, id);
       const changes = diff(before as unknown as Record<string, unknown>, patch);
       if (!changes.changed) return;
       await trx
@@ -402,6 +445,39 @@ export class SalesOrdersService {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * An order is complete only when everything was delivered (G17): every
+   * stocked line fully issued, and, for an order with a project, the project
+   * handed over (services such as installation are done with the project).
+   */
+  private async checkComplete(trx: Kysely<DB>, id: string) {
+    const open = await trx
+      .selectFrom('sales_order_lines')
+      .select(['line_no', 'description', 'quantity', 'delivered_qty'])
+      .where('sales_order_id', '=', id)
+      .where('product_id', 'is not', null)
+      .where(sql<boolean>`delivered_qty < quantity`)
+      .orderBy('line_no')
+      .execute();
+    if (open.length)
+      throw new ConflictException(
+        `Not delivered yet: ${open
+          .slice(0, 5)
+          .map((l) => `line ${l.line_no} ${Number(l.delivered_qty)}/${Number(l.quantity)}`)
+          .join(', ')}${open.length > 5 ? '…' : ''}`,
+      );
+    const project = await trx
+      .selectFrom('projects')
+      .select(['code', 'stage'])
+      .where('sales_order_id', '=', id)
+      .where('status', '!=', 'cancelled')
+      .executeTakeFirst();
+    if (project && project.stage < 7)
+      throw new ConflictException(
+        `Project ${project.code} is not handed over yet (stage ${project.stage}): installation and other services are still open`,
+      );
   }
 
   /** Order Acknowledgement PDF: the customer's PO confirmed against the accepted option. */

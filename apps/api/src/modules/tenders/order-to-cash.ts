@@ -32,6 +32,8 @@ export interface O2cDoc {
   source_path: string;
   /** Received on this invoice (receipts naming it; one covering several is split pro rata). */
   received?: number;
+  /** A live ERP document (sales order or customer invoice) rather than an archived one. */
+  live?: { type: 'sales_order' | 'customer_invoice'; id: string; number: string } | null;
 }
 
 export interface O2cReceipt {
@@ -115,8 +117,18 @@ export async function orderToCash(
     ]),
   );
   const all = [...new Set([...numbersOf.values()].flat())];
-  const docs =
+  const legacy =
     all.length && (access.orders || access.invoices) ? await legacyDocs(db, companyId, all) : [];
+  // Live ERP orders, invoices and receipts of each deal (G3, 2026-12-05).
+  const liveAll =
+    access.orders || access.invoices
+      ? await liveDocs(
+          db,
+          companyId,
+          inquiries.map((i) => i.id),
+        )
+      : { docs: new Map<string, O2cDoc[]>(), receipts: new Map<string, O2cReceipt[]>() };
+  const docs = legacy;
   // Invoices that quote a PO of the inquiry but were filed without its quote number.
   const poNumbers = docs.filter((d) => d.type === 'customer_po').map((d) => d.number);
   const byPo = poNumbers.length
@@ -142,17 +154,50 @@ export async function orderToCash(
           ])
           .where('company_id', '=', companyId)
           .where('voided', '=', false)
+          // Converted at go-live: counted as the live receipt instead.
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom('migration_promotions as mp')
+                  .select('mp.id')
+                  .where('mp.source_type', '=', 'legacy_receipt')
+                  .whereRef('mp.source_id', '=', 'legacy_receipts.id'),
+              ),
+            ),
+          )
           .execute()
       : [];
   const out = new Map<string, O2c>();
   for (const i of inquiries) {
     const numbers = numbersOf.get(i.id)!;
-    const mine = docs.filter((d) => d.quote && numbers.includes(d.quote));
+    const liveMine = liveAll.docs.get(i.id) ?? [];
+    // An archived PO or invoice that is also live (converted, or the same
+    // number) is counted once, as the live document.
+    const livePo = new Set(
+      liveMine.filter((d) => d.type === 'customer_po').map((d) => poKey(d.number)),
+    );
+    const liveInv = new Set(
+      liveMine.filter((d) => d.type === 'customer_invoice').map((d) => invoiceKey(d.number)),
+    );
+    const mine = [
+      ...docs.filter(
+        (d) =>
+          d.quote &&
+          numbers.includes(d.quote) &&
+          !(d.type === 'customer_po'
+            ? livePo.has(poKey(d.number))
+            : liveInv.has(invoiceKey(d.number))),
+      ),
+      ...liveMine,
+    ];
     const orders = mine.filter((d) => d.type === 'customer_po');
     const poKeys = new Set(orders.map((o) => poKey(o.number)));
     const invoices = [
       ...mine.filter((d) => d.type === 'customer_invoice'),
-      ...byPo.filter((d) => d.po_reference && poKeys.has(poKey(d.po_reference))),
+      ...byPo.filter(
+        (d) =>
+          d.po_reference && poKeys.has(poKey(d.po_reference)) && !liveInv.has(invoiceKey(d.number)),
+      ),
     ];
     const invKeys = new Map(invoices.map((d) => [invoiceKey(d.number), d]));
     // A payment names a PO: the inquiry's own POs, or a PO its invoices quote
@@ -170,9 +215,16 @@ export async function orderToCash(
           : r.invoice_numbers.some((n) => invKeys.has(invoiceKey(n))) ||
             (!!r.po_number && paidPoKeys.has(poKey(r.po_number))),
       )
-      .map((r) => ({ ...r, amount: Number(r.amount) }));
+      .map((r) => ({ ...r, amount: Number(r.amount) }))
+      // Archived payments on an invoice that is live are counted from the ERP.
+      .filter(
+        (r) =>
+          !r.invoice_numbers.length || !r.invoice_numbers.every((n) => liveInv.has(invoiceKey(n))),
+      );
     // Each invoice's share of the receipts naming it.
-    for (const inv of invoices) inv.received = 0;
+    for (const inv of invoices) if (!inv.live) inv.received = 0;
+    const liveReceipts = liveAll.receipts.get(i.id) ?? [];
+    rs.push(...liveReceipts.map((r) => ({ ...r, invoice_numbers: [] as string[] })));
     for (const r of rs) {
       const named = r.invoice_numbers
         .map((n) => invKeys.get(invoiceKey(n)))
@@ -226,6 +278,150 @@ export async function orderToCash(
     });
   }
   return out;
+}
+
+/**
+ * The live documents of each deal: sales orders made from its quotations
+ * (shown by the customer's PO number), the customer invoices of those orders
+ * and of the deal's projects (credit notes as negative amounts), and the
+ * posted receipts allocated to them.
+ */
+async function liveDocs(db: Kysely<DB>, companyId: string, dealIds: string[]) {
+  const docs = new Map<string, O2cDoc[]>();
+  const receipts = new Map<string, O2cReceipt[]>();
+  if (!dealIds.length) return { docs, receipts };
+  const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
+  const orders = await db
+    .selectFrom('sales_orders as so')
+    .innerJoin('quotations as q', 'q.id', 'so.quotation_id')
+    .leftJoin('customers as c', 'c.id', 'so.customer_id')
+    .select([
+      'so.id',
+      'so.number',
+      'so.customer_po_number',
+      sql<string | null>`to_char(so.order_date, 'YYYY-MM-DD')`.as('date'),
+      'q.number as quote',
+      'q.tender_id',
+      'c.name as party',
+      'so.net_total',
+      'so.grand_total',
+      'so.currency',
+      'so.status',
+    ])
+    .where('so.company_id', '=', companyId)
+    .where('q.tender_id', 'in', dealIds)
+    .execute();
+  for (const o of orders)
+    add(docs, o.tender_id!, {
+      id: o.id,
+      type: 'customer_po',
+      number: o.customer_po_number || o.number,
+      date: o.date,
+      quote: QT.exec(o.quote ?? '')?.[0]?.toUpperCase() ?? o.quote,
+      party: o.party,
+      net: Number(o.net_total),
+      total: Number(o.grand_total),
+      amount_unread: false,
+      currency: o.currency,
+      cancelled: o.status === 'cancelled',
+      po_reference: o.customer_po_number,
+      source_path: '',
+      live: { type: 'sales_order', id: o.id, number: o.number },
+    });
+  const dealOfOrder = new Map(orders.map((o) => [o.id, o.tender_id!]));
+  const invoices = await db
+    .selectFrom('customer_invoices as i')
+    .leftJoin('projects as p', 'p.id', 'i.project_id')
+    .leftJoin('customers as c', 'c.id', 'i.customer_id')
+    .select([
+      'i.id',
+      'i.number',
+      'i.kind',
+      'i.status',
+      sql<string | null>`to_char(i.invoice_date, 'YYYY-MM-DD')`.as('date'),
+      'i.sales_order_id',
+      'p.tender_id',
+      'c.name as party',
+      'i.subtotal',
+      'i.total',
+      'i.currency',
+    ])
+    .where('i.company_id', '=', companyId)
+    .where('i.status', 'in', ['posted', 'partially_paid', 'paid'])
+    .where((eb) =>
+      eb.or([
+        eb('p.tender_id', 'in', dealIds),
+        ...(orders.length
+          ? [
+              eb(
+                'i.sales_order_id',
+                'in',
+                orders.map((o) => o.id),
+              ),
+            ]
+          : []),
+      ]),
+    )
+    .execute();
+  const dealOfInvoice = new Map<string, string>();
+  for (const inv of invoices) {
+    const deal = inv.tender_id ?? (inv.sales_order_id ? dealOfOrder.get(inv.sales_order_id) : null);
+    if (!deal || !inv.number) continue;
+    dealOfInvoice.set(inv.id, deal);
+    const sign = inv.kind === 'credit_note' ? -1 : 1;
+    add(docs, deal, {
+      id: inv.id,
+      type: 'customer_invoice',
+      number: inv.number,
+      date: inv.date,
+      quote: null,
+      party: inv.party,
+      net: sign * Number(inv.subtotal),
+      total: sign * Number(inv.total),
+      amount_unread: false,
+      currency: inv.currency,
+      cancelled: false,
+      po_reference: null,
+      source_path: '',
+      received: 0,
+      live: { type: 'customer_invoice', id: inv.id, number: inv.number },
+    });
+  }
+  if (dealOfInvoice.size) {
+    const allocs = await db
+      .selectFrom('payment_allocations as a')
+      .innerJoin('payments as pay', 'pay.id', 'a.payment_id')
+      .select([
+        'a.invoice_id',
+        'a.amount',
+        'pay.id as payment_id',
+        'pay.number',
+        'pay.currency',
+        sql<string | null>`to_char(pay.payment_date, 'YYYY-MM-DD')`.as('date'),
+      ])
+      .where('a.invoice_id', 'in', [...dealOfInvoice.keys()])
+      .where('pay.status', '=', 'posted')
+      .where('pay.direction', '=', 'in')
+      .execute();
+    for (const a of allocs) {
+      const deal = dealOfInvoice.get(a.invoice_id!)!;
+      const doc = docs.get(deal)!.find((d) => d.id === a.invoice_id);
+      if (doc) doc.received = round((doc.received ?? 0) + Number(a.amount));
+      add(receipts, deal, {
+        id: `${a.payment_id}:${a.invoice_id}`,
+        invoice_numbers: doc ? [doc.number] : [],
+        po_number: null,
+        project_ref: null,
+        amount: Number(a.amount),
+        currency: a.currency,
+        received_on: a.date,
+        as_of: null,
+        source_path: null,
+        note: `Receipt ${a.number ?? ''} in the ERP`.trim(),
+      });
+    }
+  }
+  return { docs, receipts };
 }
 
 /**

@@ -655,6 +655,20 @@ export class InvoicesService implements OnModuleInit {
       }
       if (new Decimal(inv.total).lte(0))
         throw new UnprocessableEntityException(`The ${this.label(inv)} total must be above zero`);
+      if (!credit) await this.checkContractCap(trx, inv);
+      // Milestones earned before delivery are billing in advance, not sales
+      // (docs/assumptions.md): their net waits on the liability account until
+      // the project's delivery is proven.
+      let deferRevenue = false;
+      if (!credit) deferRevenue = await this.projects.isAdvanceBilling(trx, inv);
+      else if (inv.original_invoice_id) {
+        const orig = await trx
+          .selectFrom('customer_invoices')
+          .select(['revenue_deferred', 'revenue_released_at'])
+          .where('id', '=', inv.original_invoice_id)
+          .executeTakeFirst();
+        deferRevenue = !!orig?.revenue_deferred && !orig.revenue_released_at;
+      }
       if (credit) {
         const check = await this.approvals.check(
           companyId,
@@ -699,7 +713,7 @@ export class InvoicesService implements OnModuleInit {
         const vat = toBase(l.vat_amount, fx);
         base = base.plus(net).plus(vat);
         glLines.push({
-          account: l.account_id,
+          account: deferRevenue ? { key: 'billing_in_advance' } : l.account_id,
           ...side(net, 'credit'),
           description: l.description,
           projectId: l.project_id ?? inv.project_id,
@@ -721,15 +735,32 @@ export class InvoicesService implements OnModuleInit {
             fxRate: fx,
           });
       }
+      // Retention (docs/assumptions.md): on a milestone invoice of a project
+      // that holds retention, that share of the total is a separate
+      // receivable, not due until it is released after the DLP.
+      const retention = credit ? new Decimal(0) : await this.retentionFor(trx, inv);
+      const retentionBase = toBase(retention.toFixed(2), fx);
+      if (retention.gt(0))
+        glLines.unshift({
+          account: { key: 'retention_receivable' },
+          debit: retentionBase,
+          description: `Retention held: ${number}`,
+          partyType: 'customer',
+          partyId: customer.id,
+          projectId: inv.project_id,
+          currency: inv.currency,
+          amountCurrency: retention.toFixed(2),
+          fxRate: fx,
+        });
       glLines.unshift({
         account: { key: 'receivable' },
-        ...side(base, 'debit'),
+        ...side(base.minus(retentionBase), 'debit'),
         description: `${customer.name}: ${number}`,
         partyType: 'customer',
         partyId: customer.id,
         projectId: inv.project_id,
         currency: inv.currency,
-        amountCurrency: inv.total,
+        amountCurrency: new Decimal(inv.total).minus(retention).toFixed(2),
         fxRate: fx,
       });
       const journal = await this.posting.post(trx, ctx, {
@@ -750,6 +781,8 @@ export class InvoicesService implements OnModuleInit {
           customer_trn: customer.vat_trn,
           total_base: base.toFixed(2),
           journal_id: journal?.id ?? null,
+          revenue_deferred: deferRevenue,
+          retention_amount: retention.toFixed(2),
           posted_at: new Date(),
           posted_by: ctx.user!.id,
           updated_at: new Date(),
@@ -768,6 +801,12 @@ export class InvoicesService implements OnModuleInit {
       // A credit note settles the invoice it credits, as far as it is open.
       if (credit && inv.original_invoice_id) {
         const orig = await this.lock(trx, companyId, inv.original_invoice_id);
+        // Crediting an invoice that holds retention: the held part comes back
+        // to the receivable first, so the credit can settle it.
+        if (new Decimal(orig.retention_amount).gt(0) && !orig.retention_released_at) {
+          await this.releaseHeld(trx, ctx, orig, `Retention reversed by ${number}`);
+          orig.retention_released_at = new Date();
+        }
         const open = new Decimal(orig.total).minus(orig.amount_paid);
         const apply = Decimal.min(open, inv.total);
         if (apply.gt(0)) {
@@ -807,6 +846,68 @@ export class InvoicesService implements OnModuleInit {
     });
     await this.storePdf(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /**
+   * An order is never billed beyond its contract (G1, 2026-12-05): posted
+   * invoices less credit notes, plus this one, must stay within the contract
+   * value (the project's, including approved variations, else the sales
+   * order's net). Going over needs a variation order, not an override.
+   */
+  private async checkContractCap(
+    trx: Kysely<DB>,
+    inv: {
+      id: string;
+      project_id: string | null;
+      sales_order_id: string | null;
+      subtotal: string;
+      currency: string;
+    },
+  ) {
+    const projectId = await this.projects.projectOfInvoice(trx, inv);
+    let contract: Decimal | null = null;
+    let orderId = inv.sales_order_id;
+    if (projectId) {
+      const c = await this.projects.contractValue(trx, projectId);
+      contract = c.value;
+      orderId = orderId ?? c.salesOrderId;
+    } else if (orderId) {
+      const so = await trx
+        .selectFrom('sales_orders')
+        .select(['net_total', 'currency'])
+        .where('id', '=', orderId)
+        .executeTakeFirst();
+      if (so && so.currency === inv.currency) contract = new Decimal(so.net_total);
+    }
+    if (contract === null || contract.lte(0)) return;
+    const rows = await trx
+      .selectFrom('customer_invoices')
+      .select(['kind', 'subtotal'])
+      .where('id', '!=', inv.id)
+      .where('currency', '=', inv.currency)
+      .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+      .where((eb) =>
+        eb.or([
+          ...(projectId ? [eb('project_id', '=', projectId)] : []),
+          ...(orderId ? [eb('sales_order_id', '=', orderId)] : []),
+        ]),
+      )
+      .execute();
+    const billed = rows.reduce(
+      (n, r) => (r.kind === 'credit_note' ? n.minus(r.subtotal) : n.plus(r.subtotal)),
+      new Decimal(0),
+    );
+    const after = billed.plus(inv.subtotal);
+    if (after.gt(contract.plus('0.01'))) {
+      const f = (d: Decimal) =>
+        d
+          .toNumber()
+          .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      throw new ConflictException(
+        `This invoice would bill ${inv.currency} ${f(after)} against a contract of ${inv.currency} ${f(contract)} ` +
+          `(already billed ${inv.currency} ${f(billed)}). Approve a variation order or issue a credit note first.`,
+      );
+    }
   }
 
   async cancel(ctx: RequestContext, id: string) {
@@ -1044,6 +1145,137 @@ export class InvoicesService implements OnModuleInit {
       })
       .where('id', '=', inv.id)
       .execute();
+  }
+
+  /** The retention a milestone invoice holds back, in invoice currency. */
+  private async retentionFor(trx: Kysely<DB>, inv: { milestone_id: string | null; total: string }) {
+    if (!inv.milestone_id) return new Decimal(0);
+    const p = await trx
+      .selectFrom('project_milestones as m')
+      .innerJoin('projects as p', 'p.id', 'm.project_id')
+      .select('p.retention_pct')
+      .where('m.id', '=', inv.milestone_id)
+      .executeTakeFirst();
+    const pct = new Decimal(p?.retention_pct ?? 0);
+    if (pct.lte(0)) return new Decimal(0);
+    return new Decimal(inv.total).times(pct).div(100).toDecimalPlaces(2);
+  }
+
+  /**
+   * Release the retention a project's customer holds, once the defects
+   * liability period has ended or the final acceptance (end of DLP)
+   * certificate is filed: Dr receivable / Cr retention receivable, and the
+   * retention becomes due on each invoice.
+   */
+  async releaseRetention(ctx: RequestContext, projectId: string) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const project = await trx
+        .selectFrom('projects')
+        .select(['id', 'code', 'dlp_ends_on', 'customer_id'])
+        .where('id', '=', projectId)
+        .where('company_id', '=', companyId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!project) throw new NotFoundException('Project not found');
+      const today = new Date().toISOString().slice(0, 10);
+      const ended = !!project.dlp_ends_on && String(project.dlp_ends_on) <= today;
+      if (!ended) {
+        const cert = await trx
+          .selectFrom('documents')
+          .select('id')
+          .where('company_id', '=', companyId)
+          .where('entity_type', '=', 'project')
+          .where('entity_id', '=', projectId)
+          .where('category', '=', 'dlp_certificate')
+          .where('archived_at', 'is', null)
+          .executeTakeFirst();
+        if (!cert)
+          throw new ConflictException(
+            'Retention is released when the DLP has ended or the final acceptance certificate is filed on the project',
+          );
+      }
+      const invoices = await trx
+        .selectFrom('customer_invoices')
+        .selectAll()
+        .where('company_id', '=', companyId)
+        .where('project_id', '=', projectId)
+        .where('kind', '=', 'invoice')
+        .where('status', 'in', ['posted', 'partially_paid', 'paid'])
+        .where('retention_amount', '>', '0')
+        .where('retention_released_at', 'is', null)
+        .forUpdate()
+        .execute();
+      if (!invoices.length) throw new ConflictException('No retention is held on this project');
+      let total = new Decimal(0);
+      for (const inv of invoices)
+        total = total.plus(await this.releaseHeld(trx, ctx, inv, 'Retention released'));
+      return { project_id: projectId, invoices: invoices.length, released_base: total.toFixed(2) };
+    });
+  }
+
+  /** Move one invoice's held retention back to the receivable. */
+  private async releaseHeld(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    inv: {
+      id: string;
+      number: string | null;
+      fx_rate: string;
+      retention_amount: string;
+      customer_id: string;
+      project_id: string | null;
+      currency: string;
+    },
+    why: string,
+  ) {
+    const fx = new Decimal(inv.fx_rate);
+    const amount = toBase(inv.retention_amount, fx);
+    const common = {
+      partyType: 'customer' as const,
+      partyId: inv.customer_id,
+      projectId: inv.project_id,
+      currency: inv.currency,
+      amountCurrency: inv.retention_amount,
+      fxRate: fx,
+    };
+    const journal = await this.posting.post(trx, ctx, {
+      date: new Date().toISOString().slice(0, 10),
+      sourceType: 'customer_invoice',
+      sourceId: inv.id,
+      sourceNumber: inv.number ?? undefined,
+      description: `${why}: ${inv.number}`,
+      lines: [
+        {
+          account: { key: 'receivable' },
+          debit: amount,
+          description: `${why}: ${inv.number}`,
+          ...common,
+        },
+        {
+          account: { key: 'retention_receivable' },
+          credit: amount,
+          description: `${why}: ${inv.number}`,
+          ...common,
+        },
+      ],
+    });
+    await trx
+      .updateTable('customer_invoices')
+      .set({
+        retention_released_at: new Date(),
+        retention_release_journal_id: journal?.id ?? null,
+        updated_at: new Date(),
+      })
+      .where('id', '=', inv.id)
+      .execute();
+    await this.audit.record(trx, ctx, {
+      action: 'invoice.retention_released',
+      entityType: 'customer_invoice',
+      entityId: inv.id,
+      after: { amount: inv.retention_amount, currency: inv.currency, reason: why },
+    });
+    return amount;
   }
 
   async lock(executor: Kysely<DB>, companyId: string, id: string) {
