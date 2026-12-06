@@ -306,12 +306,22 @@ export class GoLiveService {
       if (!so) return null;
       const c = o2c.get(t.id)!;
       // Archived only: the live ones are what earlier runs made.
+      // Only the go-live window: older ones were settled outside the ERP (history).
       const fresh = c.invoices.filter(
-        (d) => !d.live && !d.cancelled && !done('legacy_document', d.id),
+        (d) =>
+          !d.live &&
+          !d.cancelled &&
+          !done('legacy_document', d.id) &&
+          !!d.date &&
+          d.date >= opts.from,
       );
       const liveReceipt = (r: { id: string }) => r.id.includes(':');
       const freshReceipts = c.receipts.filter(
-        (r) => !liveReceipt(r) && !done('legacy_receipt', r.id) && r.amount > 0,
+        (r) =>
+          !liveReceipt(r) &&
+          !done('legacy_receipt', r.id) &&
+          r.amount > 0 &&
+          (r.received_on ?? r.as_of ?? '') >= opts.from,
       );
       if (!fresh.length && !freshReceipts.length) return null;
       const issues: string[] = [];
