@@ -258,6 +258,58 @@ describe('go-live of pre-ERP records (e2e)', () => {
         .expect(201)
     ).body;
     expect(again.totals).toMatchObject({ inquiries: 0, opening_journal: null });
+
+    // The weekly OneDrive delta files a new invoice (with a non-VAT adjustment)
+    // and a payment for the converted project: they join it live.
+    await ins({
+      document_type: 'customer_invoice',
+      number: 'SHA-INV-26-103',
+      project_ref: 'SHA-QT-25-961',
+      customer_id: omega,
+      document_date: '2026-12-01',
+      net_amount: '100000.00',
+      total_amount: '105500.00',
+    });
+    await admin
+      .post('/tenders/receipts')
+      .send({ projectRef: 'SHA-QT-25-961', amount: '155000.00', receivedOn: '2026-12-02' })
+      .expect(201);
+    const later = (
+      await admin
+        .post('/tenders/go-live')
+        .send({ ...body, dryRun: false })
+        .expect(201)
+    ).body;
+    expect(later.totals).toMatchObject({ inquiries: 1, invoices: 1, receipts: 1 });
+    expect(later.rows[0]).toMatchObject({ project: 'SHA-25-961', open_receivable: 5500 });
+    const added = await t.db
+      .selectFrom('customer_invoices')
+      .select(['id', 'status', 'amount_paid', 'vat_amount', 'sales_order_id'])
+      .where('number', '=', 'SHA-INV-26-103')
+      .executeTakeFirstOrThrow();
+    expect(added).toMatchObject({
+      status: 'partially_paid',
+      vat_amount: '5000.00',
+      sales_order_id: so.id,
+    });
+    expect(Number(added.amount_paid)).toBe(100000);
+    const lines = await t.db
+      .selectFrom('customer_invoice_lines')
+      .select(['line_total', 'vat_amount'])
+      .where('invoice_id', '=', added.id)
+      .orderBy('line_no')
+      .execute();
+    expect(lines.map((l) => [l.line_total, l.vat_amount])).toEqual([
+      ['100000.00', '5000.00'],
+      ['500.00', '0.00'],
+    ]);
+    const aging2 = (await admin.get('/finance/reports/aging/ar?asOf=2026-12-03').expect(200)).body;
+    expect(aging2.totals.total).toBe('5500.00');
+    const tb2 = (await admin.get('/finance/reports/trial-balance?asOf=2026-12-03').expect(200))
+      .body;
+    expect(tb2.rows.find((r: { code: string }) => r.code === '1200')).toMatchObject({
+      debit: '5500.00',
+    });
   });
 
   it('brings every other deal live, fills quotes from their workbooks and links supplier POs', async () => {
