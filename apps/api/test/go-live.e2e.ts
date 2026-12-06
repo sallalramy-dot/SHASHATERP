@@ -274,6 +274,11 @@ describe('go-live of pre-ERP records (e2e)', () => {
       .post('/tenders/receipts')
       .send({ projectRef: 'SHA-QT-25-961', amount: '155000.00', receivedOn: '2026-12-02' })
       .expect(201);
+    // A second deal for the same project (a duplicate) is left alone.
+    await admin
+      .post('/tenders')
+      .send({ title: 'Stadium screens (again)', projectRef: 'SHA-QT-25-961' })
+      .expect(201);
     const later = (
       await admin
         .post('/tenders/go-live')
@@ -281,6 +286,9 @@ describe('go-live of pre-ERP records (e2e)', () => {
         .expect(201)
     ).body;
     expect(later.totals).toMatchObject({ inquiries: 1, invoices: 1, receipts: 1 });
+    expect(later.skipped.map((x: { title: string }) => x.title)).toContain(
+      'Stadium screens (again)',
+    );
     expect(later.rows[0]).toMatchObject({ project: 'SHA-25-961', open_receivable: 5500 });
     const added = await t.db
       .selectFrom('customer_invoices')

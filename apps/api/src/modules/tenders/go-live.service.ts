@@ -595,6 +595,15 @@ export class GoLiveService {
       if (!opts.history && !years.some((y) => y >= fromYear) && !dates.some((d) => d >= opts.from))
         continue;
 
+      // Another deal for the same project is already live: its documents are counted there.
+      if ([...c.orders, ...c.invoices].some((d) => d.live || done('legacy_document', d.id))) {
+        skipped.push({
+          tender: t.number,
+          title: t.title,
+          reason: 'its orders and invoices are already live under another deal (duplicate deal?)',
+        });
+        continue;
+      }
       const issues: string[] = [];
       const liveOrders = c.orders.filter((d) => !d.cancelled);
       const liveInvoices = c.invoices.filter((d) => !d.cancelled);
