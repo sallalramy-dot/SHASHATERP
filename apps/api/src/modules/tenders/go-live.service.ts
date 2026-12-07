@@ -285,8 +285,309 @@ export class GoLiveService {
     const createdPayments: { customer: string; amount: Decimal; allocated: Decimal }[] = [];
     const invoiceNumbers: string[] = [];
 
+    /**
+     * A deal converted by an earlier run: invoices and receipts filed in the
+     * archive since then (weekly OneDrive delta) join its live sales order and
+     * project, and what they leave open joins the opening balances.
+     */
+    const catchUp = async (t: (typeof tenders)[number]) => {
+      const target = (type: string) =>
+        promoted.find(
+          (p) => p.source_type === 'tender' && p.source_id === t.id && p.target_type === type,
+        )?.target_id;
+      const soId = target('sales_order');
+      const projectId = target('project');
+      if (!soId || !projectId) return null;
+      const so = await trx
+        .selectFrom('sales_orders')
+        .select(['customer_id', sql<string>`to_char(order_date, 'YYYY-MM-DD')`.as('order_date')])
+        .where('id', '=', soId)
+        .executeTakeFirst();
+      if (!so) return null;
+      const c = o2c.get(t.id)!;
+      // Archived only: the live ones are what earlier runs made.
+      // Only the go-live window: older ones were settled outside the ERP (history).
+      const fresh = c.invoices.filter(
+        (d) =>
+          !d.live &&
+          !d.cancelled &&
+          !done('legacy_document', d.id) &&
+          !!d.date &&
+          d.date >= opts.from,
+      );
+      const liveReceipt = (r: { id: string }) => r.id.includes(':');
+      const freshReceipts = c.receipts.filter(
+        (r) =>
+          !liveReceipt(r) &&
+          !done('legacy_receipt', r.id) &&
+          r.amount > 0 &&
+          (r.received_on ?? r.as_of ?? '') >= opts.from,
+      );
+      if (!fresh.length && !freshReceipts.length) return null;
+      const issues: string[] = [];
+      const row: GoLiveRow = {
+        tender: t.number,
+        ref: t.project_ref,
+        title: t.title,
+        customer: customers.get(so.customer_id) ?? null,
+        outcome: 'won',
+        stage: c.stage,
+        project: null,
+        project_status: null,
+        sales_order: null,
+        quotations: [],
+        ordered: 0,
+        invoiced: 0,
+        received: 0,
+        open_receivable: 0,
+        unapplied: 0,
+        to_invoice: c.to_invoice,
+        invoices: 0,
+        receipts: 0,
+        issues,
+      };
+      const project = await trx
+        .selectFrom('projects')
+        .select(['code', 'status'])
+        .where('id', '=', projectId)
+        .executeTakeFirstOrThrow();
+      row.project = project.code;
+      row.project_status = project.status;
+      const terms = await trx
+        .selectFrom('finance_settings')
+        .select('customer_terms_days')
+        .where('company_id', '=', companyId)
+        .executeTakeFirst();
+      // The project's open invoices, old and new, for the receipts to pay.
+      const open = (
+        await trx
+          .selectFrom('customer_invoices')
+          .select([
+            'id',
+            'number',
+            'customer_id',
+            'total',
+            'amount_paid',
+            sql<string>`to_char(invoice_date, 'YYYY-MM-DD')`.as('date'),
+          ])
+          .where('project_id', '=', projectId)
+          .where('status', 'in', ['posted', 'partially_paid'])
+          .execute()
+      ).map((x) => ({
+        id: x.id,
+        number: x.number ?? '',
+        customer: x.customer_id,
+        date: x.date,
+        total: D(x.total),
+        paid: D(x.amount_paid),
+        rec: null as (typeof createdInvoices)[number] | null,
+      }));
+      for (const d of fresh) {
+        if (d.amount_unread || (d.total ?? d.net) === null) {
+          issues.push(`${d.number}: amount not readable on the scan, not converted`);
+          continue;
+        }
+        const clash = await trx
+          .selectFrom('customer_invoices')
+          .select('id')
+          .where('company_id', '=', companyId)
+          .where('number', '=', d.number)
+          .executeTakeFirst();
+        if (clash) {
+          issues.push(`${d.number} is already an ERP invoice; kept as it is`);
+          continue;
+        }
+        const customer = docCustomer.get(d.id) ?? so.customer_id;
+        const total = m2(d.total ?? D(d.net!).times(1.05));
+        const sub = m2(d.net ?? total.div(1.05));
+        // VAT as printed when it is 5% within a dirham; above that, the rest is a non-VAT line.
+        const vatAmt = total.minus(sub).minus(sub.times(0.05)).abs().lte(1)
+          ? total.minus(sub)
+          : m2(sub.times(0.05));
+        const other = total.minus(sub).minus(vatAmt);
+        const date = d.date ?? so.order_date;
+        const printed = await trx
+          .selectFrom('legacy_documents')
+          .select(sql<string | null>`NULLIF(data->>'customer_trn', '')`.as('trn'))
+          .where('id', '=', d.id)
+          .executeTakeFirst();
+        const inv = await trx
+          .insertInto('customer_invoices')
+          .values({
+            company_id: companyId,
+            number: d.number,
+            status: 'posted',
+            customer_id: customer,
+            sales_order_id: soId,
+            project_id: projectId,
+            invoice_date: date,
+            due_date: addDays(date, terms?.customer_terms_days ?? 30),
+            customer_trn: printed?.trn ?? null,
+            currency: d.currency,
+            customer_reference: d.po_reference,
+            subtotal: sub.plus(other).toFixed(2),
+            vat_amount: vatAmt.toFixed(2),
+            total: total.toFixed(2),
+            total_base: total.toFixed(2),
+            notes:
+              'Issued outside the ERP around go-live and filed in OneDrive; converted from the archive.',
+            posted_at: new Date(`${date}T00:00:00Z`),
+            posted_by: userId,
+            created_by: userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        const lines = [
+          {
+            description: `${t.title}${d.po_reference ? ` (PO ${d.po_reference})` : ''}`,
+            net: sub,
+            vat: vatAmt,
+            tax: vatAmt.isZero() ? zr.id : sr.id,
+          },
+          ...(other.abs().gt(0.009)
+            ? [
+                {
+                  description: 'Adjustment, not subject to VAT (as printed)',
+                  net: other,
+                  vat: D(0),
+                  tax: zr.id,
+                },
+              ]
+            : []),
+        ];
+        for (const [i, l] of lines.entries())
+          await trx
+            .insertInto('customer_invoice_lines')
+            .values({
+              invoice_id: inv.id,
+              line_no: i + 1,
+              description: l.description,
+              quantity: '1',
+              unit_price: l.net.toFixed(2),
+              line_total: l.net.toFixed(2),
+              tax_code_id: l.tax,
+              vat_amount: l.vat.toFixed(2),
+              account_id: revenue,
+              project_id: projectId,
+            })
+            .execute();
+        await promote('legacy_document', d.id, 'customer_invoice', inv.id);
+        invoiceNumbers.push(d.number);
+        const rec = { id: inv.id, customer, total, paid: D(0) };
+        createdInvoices.push(rec);
+        open.push({ id: inv.id, number: d.number, customer, date, total, paid: D(0), rec });
+        row.invoices++;
+        row.invoiced = m2(D(row.invoiced).plus(total)).toNumber();
+      }
+      for (const r of [...freshReceipts].sort((a, b) =>
+        (a.received_on ?? a.as_of ?? '').localeCompare(b.received_on ?? b.as_of ?? ''),
+      )) {
+        if (r.currency !== 'AED') {
+          issues.push(`Payment of ${r.currency} ${r.amount} not converted (not AED)`);
+          continue;
+        }
+        bankId ??= await this.bankAccount(trx, ctx);
+        const keys = new Set(r.invoice_numbers.map(invoiceKey));
+        const named = open.filter((x) => keys.has(invoiceKey(x.number)));
+        const customer = named[0]?.customer ?? so.customer_id;
+        const order = [
+          ...named.filter((x) => x.customer === customer),
+          ...open
+            .filter((x) => x.customer === customer && !named.includes(x))
+            .sort((a, b) => a.date.localeCompare(b.date)),
+        ];
+        let left = m2(r.amount);
+        const allocations: { id: string; amount: Decimal }[] = [];
+        for (const x of order) {
+          if (left.lte(0)) break;
+          const due = x.total.minus(x.paid);
+          if (due.lte(0)) continue;
+          const a = Decimal.min(due, left);
+          allocations.push({ id: x.id, amount: a });
+          x.paid = x.paid.plus(a);
+          if (x.rec) x.rec.paid = x.paid;
+          left = left.minus(a);
+        }
+        const date = r.received_on ?? r.as_of ?? cutover;
+        const amount = m2(r.amount);
+        const allocated = amount.minus(left);
+        // Paying an invoice converted earlier moves money already in the ledger's opening receivable.
+        const toOld = allocations
+          .filter((a) => !createdInvoices.some((i) => i.id === a.id))
+          .reduce((s, a) => s.plus(a.amount), D(0));
+        const pay = await trx
+          .insertInto('payments')
+          .values({
+            company_id: companyId,
+            number: await this.sequences.issuedOn(trx, companyId, 'receipt_voucher', date),
+            direction: 'in',
+            status: 'posted',
+            party_type: 'customer',
+            party_id: customer,
+            bank_account_id: bankId,
+            payment_date: date,
+            currency: 'AED',
+            amount: amount.toFixed(2),
+            amount_base: amount.toFixed(2),
+            allocated: allocated.toFixed(2),
+            method: /cheque|chq/i.test(r.note ?? '') ? 'cheque' : 'bank_transfer',
+            reference:
+              [r.invoice_numbers.join(', '), r.po_number]
+                .filter(Boolean)
+                .join(' · ')
+                .slice(0, 200) || null,
+            notes: [r.note, 'Received outside the ERP; converted from the archive.']
+              .filter(Boolean)
+              .join(' — '),
+            posted_at: new Date(`${date}T00:00:00Z`),
+            posted_by: userId,
+            created_by: userId,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        for (const a of allocations)
+          await trx
+            .insertInto('payment_allocations')
+            .values({
+              company_id: companyId,
+              payment_id: pay.id,
+              invoice_id: a.id,
+              amount: a.amount.toFixed(2),
+              applied: true,
+            })
+            .execute();
+        await promote('legacy_receipt', r.id, 'payment', pay.id);
+        // Only what this run adds to the receivable counts in the journal.
+        createdPayments.push({ customer, amount, allocated: allocated.minus(toOld) });
+        row.receipts++;
+        row.received = m2(D(row.received).plus(amount)).toNumber();
+        if (left.gt(0)) {
+          row.unapplied = m2(D(row.unapplied).plus(left)).toNumber();
+          issues.push(`AED ${left.toFixed(2)} received with no open invoice to apply it to`);
+        }
+      }
+      for (const x of open) {
+        await trx
+          .updateTable('customer_invoices')
+          .set({
+            amount_paid: x.paid.toFixed(2),
+            status: x.paid.gte(x.total) ? 'paid' : x.paid.gt(0) ? 'partially_paid' : 'posted',
+          })
+          .where('id', '=', x.id)
+          .execute();
+        row.open_receivable = m2(D(row.open_receivable).plus(x.total.minus(x.paid))).toNumber();
+      }
+      return row;
+    };
+
     for (const t of tenders) {
-      if (done('tender', t.id)) continue;
+      if (done('tender', t.id)) {
+        if (!opts.history) {
+          const added = await catchUp(t);
+          if (added) rows.push(added);
+        }
+        continue;
+      }
       // A history run leaves deals that already have a quote in the ERP to the ERP.
       if (opts.history && t.has_quote) continue;
       const c = o2c.get(t.id)!;
@@ -304,6 +605,15 @@ export class GoLiveService {
       if (!opts.history && !years.some((y) => y >= fromYear) && !dates.some((d) => d >= opts.from))
         continue;
 
+      // Another deal for the same project is already live: its documents are counted there.
+      if ([...c.orders, ...c.invoices].some((d) => d.live || done('legacy_document', d.id))) {
+        skipped.push({
+          tender: t.number,
+          title: t.title,
+          reason: 'its orders and invoices are already live under another deal (duplicate deal?)',
+        });
+        continue;
+      }
       const issues: string[] = [];
       const liveOrders = c.orders.filter((d) => !d.cancelled);
       const liveInvoices = c.invoices.filter((d) => !d.cancelled);
