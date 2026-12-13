@@ -686,6 +686,8 @@ export interface SalesOrderLinesTable {
   stand_in: Generated<boolean>;
   line_type: LineType | null;
   unit_cost_ex_works: NumericNullable;
+  /** Added by this approved variation order (PRJ-2). */
+  variation_order_id: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -3412,6 +3414,7 @@ export interface DB {
   project_installations: ProjectInstallationsTable;
   project_snags: ProjectSnagsTable;
   variation_orders: VariationOrdersTable;
+  variation_order_lines: VariationOrderLinesTable;
   customer_cheques: CustomerChequesTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;
@@ -3532,9 +3535,28 @@ export interface VariationOrdersTable {
   approved_at: TimestampNullable;
   milestone_id: string | null;
   wbs_id: string | null;
+  /** PRJ-2: how much the approved variation moved the sales order's net total. */
+  order_amount: NumericNullable;
   created_by: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+/** PRJ-2: the items a variation adds or takes away. */
+export interface VariationOrderLinesTable {
+  id: Generated<string>;
+  variation_order_id: string;
+  line_no: number;
+  sales_order_line_id: string | null;
+  product_id: string | null;
+  model: string | null;
+  description: string;
+  uom: string;
+  quantity_change: Numeric;
+  unit_price: Numeric;
+  unit_cost: Numeric;
+  line_type: LineType | null;
+  applied_sales_order_line_id: string | null;
 }
 
 export interface CustomerChequesTable {

@@ -551,6 +551,36 @@ export class SalesOrdersService {
       order.quotation_id,
       order.quotation_option_id,
     );
+    // PRJ-2: approved variations change the order; the acknowledgement still
+    // confirms the customer's original PO and names the variations since.
+    const variations = await this.db
+      .selectFrom('variation_orders as v')
+      .innerJoin('projects as p', 'p.id', 'v.project_id')
+      .select(['v.number', 'v.order_amount'])
+      .where('p.sales_order_id', '=', id)
+      .where('v.status', '=', 'approved')
+      .where('v.order_amount', 'is not', null)
+      .orderBy('v.approved_at')
+      .execute();
+    const changed = variations.reduce((n, v) => n.plus(v.order_amount ?? 0), new Decimal(0));
+    let totals = {};
+    let footer: string | null = null;
+    if (variations.length) {
+      const net = new Decimal(order.net_total).minus(changed);
+      const vat = net.times(order.vat_rate).div(100).toDecimalPlaces(2);
+      totals = {
+        subtotal: new Decimal(order.subtotal).minus(changed).toFixed(2),
+        net_total: net.toFixed(2),
+        vat_amount: vat.toFixed(2),
+        grand_total: net.plus(vat).toFixed(2),
+      };
+      footer = `Approved variations since this order: ${variations
+        .map((v) => {
+          const a = new Decimal(v.order_amount ?? 0);
+          return `${v.number} (${a.gte(0) ? '+' : '−'}${order.currency} ${a.abs().toFixed(2)} ex VAT)`;
+        })
+        .join(', ')}. Each is confirmed by its own variation order.`;
+    }
     const buffer = await renderAcknowledgementPdf({
       company,
       customer: { ...customer, vat_trn: customer.vat_trn ?? order.customer_vat_trn },
@@ -564,9 +594,10 @@ export class SalesOrdersService {
           revision: order.quotation_revision,
         } as never),
         option_name: order.option_name,
+        ...totals,
       },
       sections,
-      footer: null,
+      footer,
     });
     return { buffer, fileName: `${order.number}-OA.pdf` };
   }

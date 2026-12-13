@@ -336,24 +336,29 @@ export class ProjectsService implements OnModuleInit {
       stages: PROJECT_STAGES,
       documents: await this.linkedDocuments(p),
       installation: await this.installationOf(this.db, id),
-      variations: await this.db
-        .selectFrom('variation_orders')
-        .select([
-          'id',
-          'number',
-          'title',
-          'price_change',
-          'cost_change',
-          'status',
-          'customer_reference',
-          'customer_document_id',
-          'approval_request_id',
-          'approved_at',
-        ])
-        .where('project_id', '=', id)
-        .where('status', '!=', 'cancelled')
-        .orderBy('created_at')
-        .execute(),
+      variations: await this.variationsOf(id, showCosts),
+      // PRJ-2: what a variation can change.
+      order_lines: p.sales_order_id
+        ? await this.db
+            .selectFrom('sales_order_lines')
+            .select([
+              'id',
+              'line_no',
+              'section_title',
+              'product_id',
+              'model',
+              'description',
+              'quantity',
+              'uom',
+              'unit_price',
+              'delivered_qty',
+              'invoiced_qty',
+              'variation_order_id',
+            ])
+            .where('sales_order_id', '=', p.sales_order_id)
+            .orderBy('line_no')
+            .execute()
+        : [],
       retention: await this.db
         .selectFrom('customer_invoices')
         .select((eb) => [
@@ -388,6 +393,39 @@ export class ProjectsService implements OnModuleInit {
             .execute()
         : [],
     };
+  }
+
+  /** Live variation orders with their item lines (costs only for those who see costs). */
+  private async variationsOf(projectId: string, showCosts: boolean) {
+    const rows = await this.db
+      .selectFrom('variation_orders')
+      .select([
+        'id',
+        'number',
+        'title',
+        'price_change',
+        'cost_change',
+        'status',
+        'customer_reference',
+        'customer_document_id',
+        'approval_request_id',
+        'approved_at',
+      ])
+      .where('project_id', '=', projectId)
+      .where('status', '!=', 'cancelled')
+      .orderBy('created_at')
+      .execute();
+    const lines = await VariationsService.linesOf(
+      this.db,
+      rows.map((r) => r.id),
+    );
+    return rows.map((r) => ({
+      ...r,
+      cost_change: showCosts ? r.cost_change : null,
+      lines: lines
+        .filter((l) => l.variation_order_id === r.id)
+        .map((l) => (showCosts ? l : { ...l, unit_cost: null })),
+    }));
   }
 
   /**

@@ -21,6 +21,7 @@ import {
   Status,
   useAction,
   useApi,
+  useProducts,
 } from './ui';
 import { LegacyHistory } from './Legacy';
 
@@ -155,6 +156,7 @@ interface Project extends ProjectRow {
   retention_pct: string;
   retention: { held: string; released: string } | null;
   variations: Variation[];
+  order_lines: OrderLine[];
   production: {
     id: string;
     number: string;
@@ -169,12 +171,39 @@ interface Variation {
   number: string;
   title: string;
   price_change: string;
-  cost_change: string;
+  cost_change: string | null;
   status: string;
   customer_reference: string | null;
   customer_document_id: string | null;
   approval_request_id: string | null;
   approved_at: string | null;
+  lines: VariationLine[];
+}
+/** PRJ-2: an item a variation adds or omits. */
+interface VariationLine {
+  id: string;
+  sales_order_line_id: string | null;
+  order_line_no: number | null;
+  product_sku: string | null;
+  model: string | null;
+  description: string;
+  uom: string;
+  quantity_change: string;
+  unit_price: string;
+}
+interface OrderLine {
+  id: string;
+  line_no: number;
+  section_title: string | null;
+  product_id: string | null;
+  model: string | null;
+  description: string;
+  quantity: string;
+  uom: string;
+  unit_price: string;
+  delivered_qty: string;
+  invoiced_qty: string;
+  variation_order_id: string | null;
 }
 interface Installation {
   checklist: { item: string; done: boolean; at?: string | null; note?: string | null }[];
@@ -2168,6 +2197,208 @@ function SubmittalsCard({ project: p, canManage }: { project: Project; canManage
   );
 }
 
+/** One item a draft variation adds or omits (PRJ-2). */
+interface ItemChange {
+  kind: 'omit' | 'more' | 'new';
+  orderLineId: string;
+  productId: string;
+  description: string;
+  quantity: string;
+  unitPrice: string;
+  unitCost: string;
+}
+const itemChangeReady = (l: ItemChange) =>
+  Number(l.quantity) > 0 &&
+  (l.kind === 'new'
+    ? // A described item needs its cost; a product's comes from the item master.
+      (l.productId ? true : !!l.description.trim() && !!l.unitCost) && !!l.unitPrice
+    : !!l.orderLineId);
+const itemChangeBody = (l: ItemChange) =>
+  l.kind === 'new'
+    ? {
+        productId: l.productId || null,
+        description: l.description.trim() || null,
+        quantityChange: l.quantity,
+        unitPrice: l.unitPrice,
+        unitCost: l.unitCost || null,
+      }
+    : {
+        salesOrderLineId: l.orderLineId,
+        quantityChange: l.kind === 'omit' ? `-${l.quantity}` : l.quantity,
+        ...(l.kind === 'more' && l.unitPrice && { unitPrice: l.unitPrice }),
+        ...(l.kind === 'more' && l.unitCost && { unitCost: l.unitCost }),
+      };
+const itemsTotal = (lines: ItemChange[], orderLines: OrderLine[]) =>
+  lines.reduce((sum, l) => {
+    const ol = orderLines.find((o) => o.id === l.orderLineId);
+    const price = Number(
+      l.kind === 'omit' ? (ol?.unit_price ?? 0) : l.unitPrice || ol?.unit_price || 0,
+    );
+    return sum + (l.kind === 'omit' ? -1 : 1) * Number(l.quantity || 0) * price;
+  }, 0);
+
+function ItemChanges({
+  lines,
+  orderLines,
+  products,
+  onChange,
+}: {
+  lines: ItemChange[];
+  orderLines: OrderLine[];
+  products: { id: string; sku: string; name: string }[];
+  onChange: (lines: ItemChange[]) => void;
+}) {
+  const set = (i: number, patch: Partial<ItemChange>) =>
+    onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  return (
+    <div style={{ gridColumn: '1 / -1' }}>
+      <div className="muted small">
+        Items that change: an omission takes from an order line (credited at the order price), an
+        addition becomes a new order line. Leave this empty for a lump sum (extra site days, a
+        design change fee).
+      </div>
+      {lines.length > 0 && (
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Change</th>
+              <th>Item</th>
+              <th className="num">Quantity</th>
+              <th className="num">Price per unit</th>
+              <th className="num">Cost per unit</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => {
+              const ol = orderLines.find((o) => o.id === l.orderLineId);
+              return (
+                <tr key={i}>
+                  <td>
+                    <select
+                      aria-label="Change"
+                      value={l.kind}
+                      onChange={(e) =>
+                        set(i, { kind: e.target.value as ItemChange['kind'], unitPrice: '' })
+                      }
+                    >
+                      <option value="omit">Omit from the order</option>
+                      <option value="more">More of an order line</option>
+                      <option value="new">New item</option>
+                    </select>
+                  </td>
+                  <td>
+                    {l.kind === 'new' ? (
+                      <>
+                        <select
+                          aria-label="Product"
+                          value={l.productId}
+                          onChange={(e) => set(i, { productId: e.target.value })}
+                        >
+                          <option value="">No product (describe it)</option>
+                          {products.map((x) => (
+                            <option key={x.id} value={x.id}>
+                              {x.sku} · {x.name}
+                            </option>
+                          ))}
+                        </select>
+                        {!l.productId && (
+                          <input
+                            aria-label="Description"
+                            placeholder="Description"
+                            value={l.description}
+                            onChange={(e) => set(i, { description: e.target.value })}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <select
+                        aria-label="Order line"
+                        value={l.orderLineId}
+                        onChange={(e) => set(i, { orderLineId: e.target.value })}
+                      >
+                        <option value="">Choose an order line…</option>
+                        {orderLines.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.line_no} · {o.model ?? o.description} · {plain(o.quantity)} {o.uom}
+                            {Number(o.delivered_qty) > 0
+                              ? ` (${plain(o.delivered_qty)} delivered)`
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </td>
+                  <td className="num">
+                    <input
+                      aria-label="Quantity"
+                      inputMode="decimal"
+                      value={l.quantity}
+                      onChange={(e) => set(i, { quantity: e.target.value })}
+                    />
+                  </td>
+                  <td className="num">
+                    {l.kind === 'omit' ? (
+                      money(ol?.unit_price)
+                    ) : (
+                      <input
+                        aria-label="Price per unit"
+                        inputMode="decimal"
+                        placeholder={l.kind === 'more' ? (ol?.unit_price ?? '') : ''}
+                        value={l.unitPrice}
+                        onChange={(e) => set(i, { unitPrice: e.target.value })}
+                      />
+                    )}
+                  </td>
+                  <td className="num">
+                    {l.kind === 'omit' ? (
+                      <span className="muted small">order cost</span>
+                    ) : (
+                      <input
+                        aria-label="Cost per unit"
+                        inputMode="decimal"
+                        placeholder={l.kind === 'new' && l.productId ? 'item master' : ''}
+                        value={l.unitCost}
+                        onChange={(e) => set(i, { unitCost: e.target.value })}
+                      />
+                    )}
+                  </td>
+                  <td>
+                    <button
+                      className="link"
+                      onClick={() => onChange(lines.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <button
+        onClick={() =>
+          onChange([
+            ...lines,
+            {
+              kind: orderLines.length ? 'omit' : 'new',
+              orderLineId: '',
+              productId: '',
+              description: '',
+              quantity: '1',
+              unitPrice: '',
+              unitCost: '',
+            },
+          ])
+        }
+      >
+        Add an item change
+      </button>
+    </div>
+  );
+}
+
 /** Variation orders (G9): numbered changes after the order, approved like a quote. */
 function VariationsCard({
   project: p,
@@ -2185,10 +2416,13 @@ function VariationsCard({
     costChange: string;
     customerReference: string;
     customerDocumentId: string;
+    lines: ItemChange[];
   }>(null);
   const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
     form ? `/documents?entityType=project&entityId=${p.id}` : null,
   );
+  const products = useProducts(!!form);
+  const orderLines = (p.order_lines ?? []).filter((l) => Number(l.quantity) > 0);
   const live = ['active', 'on_hold'].includes(p.status);
   const list = p.variations ?? [];
   if (!list.length && !(canManage && live)) return null;
@@ -2199,8 +2433,9 @@ function VariationsCard({
     <Card title="Variation orders">
       <p className="muted small">
         A change after the order needs the customer&apos;s written instruction and the same approval
-        as a quotation. Once approved it adds to the budget and contract, and an addition gets its
-        own milestone to invoice.
+        as a quotation. Once approved it adds to the budget and contract, an addition gets its own
+        milestone to invoice, and the items it adds or omits change the sales order (so production,
+        delivery and invoicing follow).
       </p>
       {list.length > 0 && (
         <table className="lines">
@@ -2222,6 +2457,20 @@ function VariationsCard({
                   {v.title}
                   {v.customer_reference && (
                     <span className="muted small"> · {v.customer_reference}</span>
+                  )}
+                  {v.lines?.length > 0 && (
+                    <ul className="muted small">
+                      {v.lines.map((l) => (
+                        <li key={l.id}>
+                          {Number(l.quantity_change) > 0 ? '+' : '−'}
+                          {plain(String(Math.abs(Number(l.quantity_change))))} {l.uom} ·{' '}
+                          {l.product_sku ?? l.model ?? l.description}
+                          {l.order_line_no
+                            ? ` (order line ${l.order_line_no})`
+                            : ' (new line)'} @ {money(l.unit_price)}
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </td>
                 <td className="num">{money(v.price_change)}</td>
@@ -2285,6 +2534,7 @@ function VariationsCard({
               costChange: '',
               customerReference: '',
               customerDocumentId: '',
+              lines: [],
             })
           }
         >
@@ -2299,18 +2549,32 @@ function VariationsCard({
               onChange={(e) => setForm({ ...form, title: e.target.value })}
             />
           </Field>
-          <Field label="Price change, AED ex VAT (negative for an omission)">
-            <input
-              value={form.priceChange}
-              onChange={(e) => setForm({ ...form, priceChange: e.target.value })}
-            />
-          </Field>
-          <Field label="Cost change, AED">
-            <input
-              value={form.costChange}
-              onChange={(e) => setForm({ ...form, costChange: e.target.value })}
-            />
-          </Field>
+          {form.lines.length === 0 ? (
+            <>
+              <Field label="Price change, AED ex VAT (negative for an omission)">
+                <input
+                  value={form.priceChange}
+                  onChange={(e) => setForm({ ...form, priceChange: e.target.value })}
+                />
+              </Field>
+              <Field label="Cost change, AED">
+                <input
+                  value={form.costChange}
+                  onChange={(e) => setForm({ ...form, costChange: e.target.value })}
+                />
+              </Field>
+            </>
+          ) : (
+            <Field label="Price change, ex VAT (from the items)">
+              <input readOnly value={money(String(itemsTotal(form.lines, orderLines)))} />
+            </Field>
+          )}
+          <ItemChanges
+            lines={form.lines}
+            orderLines={orderLines}
+            products={products}
+            onChange={(lines) => setForm({ ...form, lines })}
+          />
           <Field label="Customer reference (letter, email, VO no.)">
             <input
               value={form.customerReference}
@@ -2333,13 +2597,22 @@ function VariationsCard({
           <div className="buttons">
             <button
               className="primary"
-              disabled={action.busy || !form.title.trim() || !form.priceChange.trim()}
+              disabled={
+                action.busy ||
+                !form.title.trim() ||
+                (form.lines.length === 0 && !form.priceChange.trim()) ||
+                form.lines.some((l) => !itemChangeReady(l))
+              }
               onClick={() =>
                 action.run(async () => {
                   await post(`/projects/${p.id}/variations`, {
                     title: form.title.trim(),
-                    priceChange: form.priceChange.trim(),
-                    costChange: form.costChange.trim() || '0',
+                    ...(form.lines.length
+                      ? { lines: form.lines.map(itemChangeBody) }
+                      : {
+                          priceChange: form.priceChange.trim(),
+                          costChange: form.costChange.trim() || '0',
+                        }),
                     customerReference: form.customerReference.trim() || null,
                     customerDocumentId: form.customerDocumentId || null,
                   });

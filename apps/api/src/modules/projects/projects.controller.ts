@@ -55,13 +55,28 @@ const variationBody = z.object({
     .optional(),
   customerReference: text(200),
   customerDocumentId: uuid.nullable().optional(),
+  // PRJ-2: the items that change (an omission is a negative quantity).
+  lines: z
+    .array(
+      z.object({
+        salesOrderLineId: uuid.nullable().optional(),
+        productId: uuid.nullable().optional(),
+        model: text(200),
+        description: text(1000),
+        uom: text(20),
+        quantityChange: z
+          .string()
+          .trim()
+          .regex(/^-?\d{1,14}(\.\d{1,4})?$/, 'a quantity, negative for an omission'),
+        unitPrice: num(14, 2).nullable().optional(),
+        unitCost: num(12, 6).nullable().optional(),
+      }),
+    )
+    .max(200)
+    .optional(),
 });
 const variationCreate = variationBody.extend({
   title: z.string().trim().min(1).max(300),
-  priceChange: z
-    .string()
-    .trim()
-    .regex(/^-?\d{1,14}(\.\d{1,2})?$/, 'an amount'),
 });
 
 const projectCreate = projectBody.extend({ name: z.string().trim().min(1).max(300) });
