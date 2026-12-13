@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * Control pack: dated exchange rates used by new documents, and credit
@@ -112,6 +112,7 @@ describe('controls (e2e)', () => {
           ],
         })
         .expect(201);
+      await bidDecided(t, q.body.id);
       const sub = await est.post(`/quotations/${q.body.id}/submit`).send({}).expect(201);
       for (const who of [MGR, OPS, CEO]) {
         const r = await (
@@ -151,8 +152,9 @@ describe('controls (e2e)', () => {
 
     it('blocks the order until finance releases credit, then uses the release once', async () => {
       const sales = await as(t, SALES);
+      const mgr = await as(t, MGR);
       const fin = await as(t, FIN);
-      const blocked = await sales
+      const blocked = await mgr
         .post(`/quotations/${quotationId}/convert`)
         .send({ optionId, review: REVIEW_OK })
         .expect(422);
@@ -169,7 +171,7 @@ describe('controls (e2e)', () => {
         .post(`/customers/${customerId}/credit-releases`)
         .send({ maxAmount: '100', reason: 'Too small' })
         .expect(201);
-      await sales
+      await mgr
         .post(`/quotations/${quotationId}/convert`)
         .send({ optionId, review: REVIEW_OK })
         .expect(422);
@@ -179,7 +181,7 @@ describe('controls (e2e)', () => {
         .post(`/customers/${customerId}/credit-releases`)
         .send({ maxAmount: '10000', reason: 'CEO agreed 50% advance', validDays: 3 })
         .expect(201);
-      const so = await sales
+      const so = await mgr
         .post(`/quotations/${quotationId}/convert`)
         .send({ optionId, review: REVIEW_OK })
         .expect(201);
@@ -208,9 +210,9 @@ describe('controls (e2e)', () => {
         })
         .execute();
       const quote = await approvedQuote(c.body.id);
-      const sales = await as(t, SALES);
+      const mgr = await as(t, MGR);
       const convert = () =>
-        sales
+        mgr
           .post(`/quotations/${quote.quotationId}/convert`)
           .send({ optionId: quote.optionId, review: REVIEW_OK });
       const blocked = await convert().expect(422);

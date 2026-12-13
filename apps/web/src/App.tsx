@@ -565,12 +565,7 @@ export function App() {
         );
       case 'opportunities':
         return id ? (
-          <OpportunityPage
-            id={id}
-            canEdit={can('crm.opportunities.manage')}
-            canQuote={can('sales.quotations.read')}
-            canCreateQuote={can('sales.quotations.manage')}
-          />
+          <OpportunityPage id={id} canQuote={can('sales.quotations.read')} />
         ) : (
           <Pipeline canEdit={can('crm.opportunities.manage')} />
         );
@@ -589,7 +584,7 @@ export function App() {
           <QuotationPage
             id={id}
             canManage={can('sales.quotations.manage')}
-            canConvert={can('sales.orders.manage')}
+            canConvert={can('sales.orders.manage') && can('sales.orders.review')}
           />
         ) : (
           <QuotationList canCreate={can('sales.quotations.manage')} />

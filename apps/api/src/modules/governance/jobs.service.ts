@@ -19,6 +19,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { QualityRegisterService } from '../quality/quality-register.service';
 import { ServiceService } from '../service/service.service';
 import { expireDeals } from '../tenders/tenders.service';
+import { dueQuoteFollowUps } from '../sales/quote-follow-up';
 
 export const JOBS = {
   'approvals.reminders': { every: 'run', label: 'Approval reminders and escalation' },
@@ -34,6 +35,10 @@ export const JOBS = {
   'deals.expiry': {
     every: 'day',
     label: 'Deals with no PO a year after their last activity (warn 30 days before, then lost)',
+  },
+  'quotes.follow_up': {
+    every: 'day',
+    label: 'Quote follow-up reminders 7 and 14 days after a quote is sent',
   },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -168,7 +173,34 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         return this.dealExpiry(ctx);
       case 'quality.reminders':
         return this.quality.reminders(ctx);
+      case 'quotes.follow_up':
+        return this.quoteFollowUps(ctx);
     }
+  }
+
+  /** Remind salespeople to follow up a sent quote at day 7 and day 14 (CRM-2). */
+  private async quoteFollowUps(ctx: RequestContext) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const { due, skipped } = await dueQuoteFollowUps(trx, companyId);
+      for (const q of due) {
+        const number = q.revision ? `${q.number} Rev ${q.revision}` : q.number;
+        await this.notifications.notify(trx, {
+          userIds: q.userIds,
+          companyId,
+          type: 'quotation.follow_up',
+          title: `Follow up ${number}: sent ${q.day} days ago`,
+          body: `"${q.project_name}" went to the customer on ${q.sent_on} and no follow-up is logged on its deal. Call the customer and log it on the deal, or send a revision.`,
+          link: `/quotations/${q.id}`,
+          email: true,
+        });
+      }
+      return {
+        day7: due.filter((q) => q.day === 7).length,
+        day14: due.filter((q) => q.day === 14).length,
+        skipped,
+      };
+    });
   }
 
   /** Expire stale deals and warn their owners 30 days ahead (docs/standards.md, section 8). */

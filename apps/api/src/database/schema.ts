@@ -488,6 +488,9 @@ export interface QuotationsTable {
   approval_request_id: string | null;
   sent_at: TimestampNullable;
   sent_document_id: string | null;
+  /** Follow-up reminders 7 and 14 days after sending (migration 0036). */
+  follow_up_7_at: TimestampNullable;
+  follow_up_14_at: TimestampNullable;
   accepted_option_id: string | null;
   declined_reason: string | null;
   created_by: string | null;
@@ -2770,7 +2773,9 @@ export interface RecordCommentsTable {
 export interface RequirementsTable {
   id: Generated<string>;
   company_id: string;
-  opportunity_id: string;
+  /** Opportunities are history (migration 0036); new records belong to a deal. */
+  opportunity_id: string | null;
+  tender_id: string | null;
   data: Json<Record<string, unknown>>;
   status: Generated<'draft' | 'confirmed'>;
   source: Generated<'person' | 'assistant'>;
@@ -2880,11 +2885,16 @@ export interface TendersTable {
   expiry_extended_to: DateNullable;
   expiry_extension_reason: string | null;
   expiry_warned_at: TimestampNullable;
+  /** Gate G1 (migration 0036): the Sales Manager's bid/no-bid, with the reason. */
+  bid_decision: 'bid' | 'no_bid' | null;
+  bid_decision_reason: string | null;
+  bid_decided_by: string | null;
+  bid_decided_at: TimestampNullable;
 }
 
 export type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
 export type LostReasonCode =
-  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'other';
+  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'no_bid' | 'other';
 
 export interface LegacyReceiptsTable {
   id: Generated<string>;

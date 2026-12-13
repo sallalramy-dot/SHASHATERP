@@ -37,8 +37,9 @@ export const PERMISSIONS = {
   // CRM
   'crm.customers.read': 'View customers, contacts and activities',
   'crm.customers.manage': 'Create and edit customers, contacts and activities',
-  'crm.opportunities.read': 'View the sales pipeline',
-  'crm.opportunities.manage': 'Create opportunities and move them through the pipeline',
+  'crm.opportunities.read': 'View the sales pipeline: deals, and opportunities kept as history',
+  'crm.opportunities.manage': 'Create and edit deals and move them through the pipeline',
+  'crm.deals.decide_bid': 'Decide bid or no-bid on a new deal (gate G1, Sales Manager)',
 
   // Engineering
   'engineering.products.read': 'View products (SKUs)',
@@ -53,7 +54,9 @@ export const PERMISSIONS = {
   'sales.quotations.costing': 'See and edit costs and margins on quotations',
   'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
   'sales.orders.read': 'View sales orders',
-  'sales.orders.manage': 'Convert quotations to sales orders and update orders',
+  'sales.orders.manage': 'Update sales orders (with order review: convert quotations to orders)',
+  'sales.orders.review':
+    'Review a customer PO against the quote and create the sales order (gate G3, Sales Manager)',
   'sales.credit.override':
     'Release a sales order that fails the credit check (credit limit or credit hold), with a reason',
   'sales.credit.release_overdue':

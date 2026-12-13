@@ -528,7 +528,7 @@ export class SalesController {
   }
 
   @Post('quotations/:id/convert')
-  @RequirePermissions('sales.orders.manage')
+  @RequirePermissions('sales.orders.manage', 'sales.orders.review')
   convert(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,

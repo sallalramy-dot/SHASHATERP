@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * Deal-to-cash controls found in the 2026-12-05 walkthrough (docs/assumptions.md):
@@ -158,6 +158,7 @@ describe('deal-to-cash controls (e2e)', () => {
       })
       .expect(201);
     quotationId = q.body.id;
+    await bidDecided(t, quotationId);
     await (await as(t, EST)).post(`/quotations/${quotationId}/submit`).send({}).expect(201);
     const who = await approveAll(quotationId);
     expect(who).toEqual([MGR, OPS]);
@@ -168,8 +169,9 @@ describe('deal-to-cash controls (e2e)', () => {
   it('bills the advance as billing in advance, not sales (G2)', async () => {
     const sales = await as(t, SALES);
     const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+    const mgr = await as(t, MGR);
     const convert = (extra: Record<string, unknown>) =>
-      sales.post(`/quotations/${quotationId}/convert`).send({
+      mgr.post(`/quotations/${quotationId}/convert`).send({
         optionId: q.body.options[0].id,
         customerPoNumber: 'CR-PO-1',
         customerPoDate: today,
@@ -422,10 +424,13 @@ describe('deal-to-cash controls (e2e)', () => {
     expect(lines.map((l: { line_type: string }) => l.line_type)).toEqual(['bought_in', 'service']);
     // Services carry no freight unless costed so.
     expect(Number(lines[1].shipping_pct)).toBe(0);
+    await bidDecided(t, q.body.id);
     await est.post(`/quotations/${q.body.id}/submit`).send({}).expect(201);
     await approveAll(q.body.id);
     const sales = await as(t, SALES);
-    const so = await sales
+    const so = await (
+      await as(t, MGR)
+    )
       .post(`/quotations/${q.body.id}/convert`)
       .send({
         optionId: q.body.options[0].id,

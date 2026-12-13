@@ -12,7 +12,7 @@ describe('pre-sales foundations (e2e)', () => {
   const EST = 'estimator@test.local';
   const HR = 'hr@test.local';
   let customerId: string;
-  let opportunityId: string;
+  let dealId: string;
 
   beforeAll(async () => {
     t = await setup();
@@ -26,18 +26,14 @@ describe('pre-sales foundations (e2e)', () => {
         .send({ name: 'Proposal Mall LLC', billingAddress: { city: 'Abu Dhabi' } })
         .expect(201)
     ).body.id;
-    opportunityId = (
-      await sales
-        .post('/opportunities')
-        .send({ customerId, title: 'Atrium LED wall', estimatedValue: '400000' })
-        .expect(201)
-    ).body.id;
+    dealId = (await sales.post('/tenders').send({ title: 'Atrium LED wall' }).expect(201)).body.id;
   });
   afterAll(() => teardown(t));
 
   it('keeps versioned requirements that a person confirms', async () => {
     const sales = await as(t, SALES);
-    const url = `/opportunities/${opportunityId}/requirements`;
+    // The requirements belong to the deal (CRM-3: opportunities are history).
+    const url = `/tenders/${dealId}/requirements`;
     expect((await sales.get(url).expect(200)).body).toEqual(
       expect.objectContaining({ id: null, version: 0, data: {} }),
     );
@@ -106,7 +102,7 @@ describe('pre-sales foundations (e2e)', () => {
       .post('/quotations')
       .send({
         customerId,
-        opportunityId,
+        tenderId: dealId,
         projectName: 'Atrium LED wall',
         options: [
           {

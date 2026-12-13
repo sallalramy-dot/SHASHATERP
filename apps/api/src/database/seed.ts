@@ -55,6 +55,8 @@ export const SYSTEM_ROLES: {
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'production.orders.read',
 
       'sales.credit.override',
@@ -99,6 +101,8 @@ export const SYSTEM_ROLES: {
     name: 'Operations Director',
     description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'production.orders.read',
       'production.orders.manage',
       'production.fat.manage',
@@ -152,6 +156,8 @@ export const SYSTEM_ROLES: {
     name: 'Manager',
     description: 'Line manager; first approval level',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',

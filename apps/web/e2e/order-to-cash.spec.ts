@@ -3,8 +3,8 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 /**
  * The customer documents on screen: email an approved quotation from its
  * page, then acknowledge the order. The data is prepared through the API as
- * the demo users (sales engineer, estimator, approvers); the clicks are the
- * sales engineer's.
+ * the demo users (sales engineer, estimator, Sales Manager, approvers); the
+ * clicks are the sales engineer's.
  */
 
 async function login(request: APIRequestContext, email: string) {
@@ -70,6 +70,12 @@ test('email a quotation and acknowledge the order from their pages', async ({ pa
       },
     ],
   });
+  // Bid/no-bid (gate G1): the Sales Manager decides before the quote goes for approval.
+  const manager = await login(request, 'manager@shashat.local');
+  await manager.post(`/tenders/${q.deal.id}/bid-decision`, {
+    decision: 'bid',
+    reason: 'Repeat customer, budget confirmed',
+  });
   await est.post(`/quotations/${q.id}/submit`);
   for (let round = 0; round < 4; round++)
     for (const who of ['manager@shashat.local', 'ops@shashat.local', 'ceo@shashat.local']) {
@@ -91,9 +97,10 @@ test('email a quotation and acknowledge the order from their pages', async ({ pa
   await expect(page.getByText(`Email sent to rana.${stamp}@lobby.example`)).toBeVisible();
   await expect(page.locator('.status').first()).toHaveText('Sent');
 
-  // The customer's PO arrives: convert, then acknowledge it from the order page.
+  // The customer's PO arrives: the Sales Manager reviews it and converts (G3),
+  // then the order is acknowledged from its page.
   const full = await sales.get(`/quotations/${q.id}`);
-  const so = await sales.post(`/quotations/${q.id}/convert`, {
+  const so = await manager.post(`/quotations/${q.id}/convert`, {
     optionId: full.options[0].id,
     customerPoNumber: `PO-${stamp}`,
     // Order review (G3): the PO matches the quote on every point.

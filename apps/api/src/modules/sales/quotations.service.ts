@@ -694,6 +694,7 @@ export class QuotationsService implements OnModuleInit {
         throw new UnprocessableEntityException('Every option needs at least one line');
       if (tree.some((o) => new Decimal(o.net_total).lte(0)))
         throw new UnprocessableEntityException('Every option needs a total above zero');
+      await this.assertBidDecided(trx, q.tender_id);
       const customer = await trx
         .selectFrom('customers')
         .select('name')
@@ -2009,6 +2010,21 @@ export class QuotationsService implements OnModuleInit {
       .orderBy('s.sequence')
       .execute();
     return { ...request, steps };
+  }
+
+  /** Gate G1 before G2: a quote goes for approval only once its deal has a "bid" decision. */
+  private async assertBidDecided(trx: Kysely<DB>, tenderId: string | null) {
+    if (!tenderId) return;
+    const deal = await trx
+      .selectFrom('tenders')
+      .select(['deal_no', 'bid_decision'])
+      .where('id', '=', tenderId)
+      .executeTakeFirst();
+    if (deal && deal.bid_decision !== 'bid')
+      throw new UnprocessableEntityException({
+        code: 'bid_decision_needed',
+        message: `Deal ${deal.deal_no} has no bid decision yet (gate G1). The Sales Manager decides bid or no-bid on the deal page before a quote goes for approval.`,
+      });
   }
 
   /**

@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { EMAIL_SENDER, type EmailMessage } from '../src/modules/notifications/email-sender';
-import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * The golden path: one job from inquiry to cash through the real services,
@@ -217,6 +217,7 @@ describe('order to cash (e2e)', () => {
       })
       .expect(409);
 
+    await bidDecided(t, quotationId);
     await sales.post(`/quotations/${quotationId}/submit`).send({}).expect(201);
     await approveAll(quotationId);
     expect((await sales.get(`/quotations/${quotationId}`)).body.status).toBe('approved');
@@ -265,7 +266,9 @@ describe('order to cash (e2e)', () => {
   it('turns the customer PO into a sales order and acknowledges it', async () => {
     const sales = await as(t, SALES);
     const q = await sales.get(`/quotations/${quotationId}`).expect(200);
-    const so = await sales
+    const so = await (
+      await as(t, MGR)
+    )
       .post(`/quotations/${quotationId}/convert`)
       .send({
         optionId: q.body.options[0].id,

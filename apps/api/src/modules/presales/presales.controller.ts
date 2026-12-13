@@ -61,7 +61,7 @@ const requirementsData = z.object({
     )
     .max(100)
     .default([]),
-  /** Ids of files on the opportunity the requirements were taken from (RFQ, drawings). */
+  /** Ids of files on the deal the requirements were taken from (RFQ, drawings). */
   source_documents: z.array(z.string().uuid()).max(50).default([]),
 });
 const saveRequirements = z.object({ version: z.number().int().min(0), data: requirementsData });
@@ -108,7 +108,7 @@ const preview = z.object({
 });
 
 /**
- * Pre-sales foundations: requirements per opportunity, proposal templates
+ * Pre-sales foundations: requirements per deal, proposal templates
  * and a costing preview. They are the building blocks a person uses today
  * and an assistant could use later, through the same permissions.
  */
@@ -121,30 +121,40 @@ export class PresalesController {
     @Inject(DATABASE) private readonly db: Database,
   ) {}
 
+  /** Requirements recorded on an opportunity before deals took over (read-only history). */
   @Get('opportunities/:id/requirements')
   @RequirePermissions('crm.opportunities.read')
-  getRequirements(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.requirements.get(ctx, id);
+  getOpportunityRequirements(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.requirements.get(ctx, { kind: 'opportunity', id });
   }
 
   @Put('opportunities/:id/requirements')
   @RequirePermissions('crm.opportunities.manage')
+  saveOpportunityRequirements(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.requirements.save(ctx, { kind: 'opportunity', id }, { version: 0, data: {} });
+  }
+
+  @Get('tenders/:id/requirements')
+  getRequirements(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.requirements.get(ctx, { kind: 'deal', id });
+  }
+
+  @Put('tenders/:id/requirements')
   saveRequirements(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body(zbody(saveRequirements)) b: z.infer<typeof saveRequirements>,
   ) {
-    return this.requirements.save(ctx, id, b);
+    return this.requirements.save(ctx, { kind: 'deal', id }, b);
   }
 
-  @Post('opportunities/:id/requirements/confirm')
-  @RequirePermissions('crm.opportunities.manage')
+  @Post('tenders/:id/requirements/confirm')
   confirmRequirements(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body(zbody(confirmRequirements)) b: z.infer<typeof confirmRequirements>,
   ) {
-    return this.requirements.confirm(ctx, id, b.version);
+    return this.requirements.confirm(ctx, { kind: 'deal', id }, b.version);
   }
 
   @Get('proposal-templates')
