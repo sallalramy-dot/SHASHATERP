@@ -211,6 +211,9 @@ const orderUpdate = z.object({
 });
 const reason = z.object({ reason: z.string().trim().max(2000).nullable().optional() });
 
+/** acknowledgeCertificates: go ahead despite an expired product certificate (QUO-3). */
+const submitBody = z.object({ acknowledgeCertificates: z.boolean().optional() });
+
 @Controller()
 export class SalesController {
   constructor(
@@ -300,8 +303,12 @@ export class SalesController {
 
   @Post('quotations/:id/submit')
   @RequirePermissions('sales.quotations.manage', 'approvals.requests.submit')
-  submit(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.submit(ctx, id);
+  submit(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(submitBody)) b: z.infer<typeof submitBody>,
+  ) {
+    return this.quotations.submit(ctx, id, b);
   }
 
   @Post('quotations/:id/withdraw')

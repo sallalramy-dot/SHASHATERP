@@ -5,7 +5,7 @@ import { EmailButton } from './EmailDocument';
 import { api, currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { parsePasted } from './excel';
-import { ask, toast } from './feedback';
+import { ask, confirmAction, toast } from './feedback';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
@@ -178,6 +178,14 @@ interface Quotation {
     }[];
   } | null;
   warnings: string[];
+  /** Expired, suspended or soon-expiring product certificates on the lines (QUO-3). */
+  certificate_warnings?: {
+    product_id: string;
+    certificate_code: string;
+    kind: 'expired' | 'suspended' | 'expires_before_validity';
+    blocking: boolean;
+    message: string;
+  }[];
   /** Lines taken from a workbook tab that differs from the quote: what to check. */
   lines_review?: string | null;
   lines_checked_at?: string | null;
@@ -857,6 +865,25 @@ export function QuotationPage({
         }),
       );
     });
+  /** Submit for approval; an expired product certificate needs acknowledging first (QUO-3). */
+  const submit = async () => {
+    const blocking = (q.certificate_warnings ?? []).filter((w) => w.blocking);
+    if (!blocking.length) return act('submit');
+    const ok = await confirmAction(t('Submit with a certificate problem?'), {
+      body: (
+        <>
+          <ul>
+            {blocking.map((w) => (
+              <li key={w.message}>{w.message}</li>
+            ))}
+          </ul>
+          <p>{t('The approvers will see this warning on the quotation.')}</p>
+        </>
+      ),
+      confirm: t('Submit anyway'),
+    });
+    if (ok) await act('submit', { acknowledgeCertificates: true });
+  };
   const pdf = (variant: 'customer' | 'internal', optionId?: string) =>
     action.run(() =>
       openPdf(`/quotations/${id}/pdf?variant=${variant}${optionId ? `&optionId=${optionId}` : ''}`),
@@ -911,7 +938,7 @@ export function QuotationPage({
           </button>
         )}
         {canManage && q.status === 'draft' && (
-          <button className="primary" onClick={() => act('submit')} disabled={action.busy}>
+          <button className="primary" onClick={submit} disabled={action.busy}>
             Submit for approval
           </button>
         )}
@@ -985,6 +1012,19 @@ export function QuotationPage({
           {w}
         </p>
       ))}
+      {(q.certificate_warnings ?? []).length > 0 && (
+        <div className="warning">
+          <p>
+            <strong>{t('Product certificates')}</strong>{' '}
+            <a href="#/certificates">{t('Open certificates')}</a>
+          </p>
+          <ul>
+            {q.certificate_warnings!.map((w) => (
+              <li key={w.message}>{w.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {toCheck && (
         <div className="warning">
           <p>

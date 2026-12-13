@@ -45,6 +45,7 @@ import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { costOption, CostingError } from './costing';
 import { costingToQuote, tabNets, type SheetData } from './costing-import';
 import { PdfData, renderQuotationPdf } from './quotation-pdf';
+import { certificateWarnings, type CertificateWarning } from './certificate-check';
 
 export type Quotation = Selectable<QuotationsTable>;
 type OptionRow = Selectable<QuotationOptionsTable>;
@@ -411,10 +412,11 @@ export class QuotationsService implements OnModuleInit {
         }
       }
     }
+    const validUntil = addDays(q.quote_date, q.validity_days);
     return this.redact(
       {
         ...q,
-        valid_until: addDays(q.quote_date, q.validity_days),
+        valid_until: validUntil,
         customer,
         contact: contact ?? null,
         salesperson: salesperson ?? null,
@@ -424,6 +426,7 @@ export class QuotationsService implements OnModuleInit {
         deal: deal ?? null,
         approval,
         warnings,
+        certificate_warnings: await certificateWarnings(this.db, q.company_id, q.id, validUntil),
         can_see_costs: canCost,
       },
       canCost,
@@ -681,7 +684,7 @@ export class QuotationsService implements OnModuleInit {
   // Workflow
   // -------------------------------------------------------------------------
 
-  async submit(ctx: RequestContext, id: string) {
+  async submit(ctx: RequestContext, id: string, opts: { acknowledgeCertificates?: boolean } = {}) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const q = await this.load(trx, companyId, id, true);
@@ -692,6 +695,7 @@ export class QuotationsService implements OnModuleInit {
       if (tree.some((o) => new Decimal(o.net_total).lte(0)))
         throw new UnprocessableEntityException('Every option needs a total above zero');
       await this.assertBidDecided(trx, q.tender_id);
+      const certificates = await this.assertCertificates(trx, q, !!opts.acknowledgeCertificates);
       const customer = await trx
         .selectFrom('customers')
         .select('name')
@@ -711,7 +715,9 @@ export class QuotationsService implements OnModuleInit {
           documentId: id,
           documentNumber: q.revision ? `${q.number} Rev ${q.revision}` : q.number,
           revision: round,
-          title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}`,
+          title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}${
+            certificates.length ? ' · certificate warning' : ''
+          }`,
           amount: q.approval_amount,
           currency: q.currency,
           marginPct,
@@ -733,7 +739,14 @@ export class QuotationsService implements OnModuleInit {
         action: 'quotation.submitted',
         entityType: 'quotation',
         entityId: id,
-        after: { round, request_id: request.id, amount: q.approval_amount },
+        after: {
+          round,
+          request_id: request.id,
+          amount: q.approval_amount,
+          ...(certificates.length && {
+            certificate_warnings_acknowledged: certificates.map((c) => c.message),
+          }),
+        },
       });
     });
     return this.get(ctx, id);
@@ -2010,6 +2023,28 @@ export class QuotationsService implements OnModuleInit {
   }
 
   /** Gate G1 before G2: a quote goes for approval only once its deal has a "bid" decision. */
+  /**
+   * A quote with an expired, suspended or withdrawn product certificate goes
+   * for approval only when the submitter acknowledges it (QUO-3); the
+   * approvers see the warning on the quote and in the request title.
+   */
+  private async assertCertificates(
+    trx: Kysely<DB>,
+    q: Quotation,
+    acknowledged: boolean,
+  ): Promise<CertificateWarning[]> {
+    const blocking = (
+      await certificateWarnings(trx, q.company_id, q.id, addDays(q.quote_date, q.validity_days))
+    ).filter((w) => w.blocking);
+    if (blocking.length && !acknowledged)
+      throw new UnprocessableEntityException({
+        code: 'certificate_expired',
+        message: `Certificate problem: ${blocking.map((w) => w.message).join('; ')}. Renew it under Quality › Certificates, or submit again acknowledging the warning.`,
+        warnings: blocking,
+      });
+    return blocking;
+  }
+
   private async assertBidDecided(trx: Kysely<DB>, tenderId: string | null) {
     if (!tenderId) return;
     const deal = await trx
