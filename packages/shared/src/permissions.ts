@@ -97,6 +97,8 @@ export const PERMISSIONS = {
   'projects.manage':
     'Create and edit projects, budgets and milestones; submit budgets for approval',
   'projects.costs.read': 'See project budgets, actual and committed costs and margins',
+  'projects.submittals.manage':
+    'Keep the submittal register: drawings and documents sent to the customer and their replies',
 
   // Finance
   'finance.read': 'View invoices, bills, payments, journals and the chart of accounts',

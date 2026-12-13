@@ -602,6 +602,10 @@ describe('order to cash (e2e)', () => {
     expect(gated.body.message).toMatch(/budget/);
     await pm.post(`/projects/${projectId}/submit`).send({}).expect(201);
     await approveAll(projectId);
+    await pm
+      .put(`/projects/${projectId}/drawing-approval`)
+      .send({ required: false, note: 'Supply of standard items, no shop drawings' })
+      .expect(200);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
     const noSignOff = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
     expect(noSignOff.body.message).toMatch(/signed off/);

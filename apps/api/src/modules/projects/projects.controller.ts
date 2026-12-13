@@ -14,6 +14,7 @@ import { Ctx, RequestContext, RequirePermissions } from '../../common/auth-conte
 import { zbody } from '../../common/zod-validation.pipe';
 import { day, num, text } from '../procurement/procurement.controller';
 import { ProjectsService } from './projects.service';
+import { SubmittalsService } from './submittals.service';
 import { VariationsService } from './variations.service';
 
 const uuid = z.string().uuid();
@@ -64,6 +65,39 @@ const variationCreate = variationBody.extend({
 });
 
 const projectCreate = projectBody.extend({ name: z.string().trim().min(1).max(300) });
+
+const submittalKind = z.enum([
+  'shop_drawing',
+  'technical',
+  'sample',
+  'method_statement',
+  'as_built',
+  'other',
+]);
+const submittalBody = z.object({
+  kind: submittalKind.optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  productId: uuid.nullable().optional(),
+  notes: text(2000),
+  documentId: uuid.nullable().optional(),
+});
+const submittalCreate = submittalBody.extend({
+  kind: submittalKind,
+  title: z.string().trim().min(1).max(300),
+});
+const submittalSubmit = z.object({
+  submittedOn: day,
+  dueOn: day,
+  documentId: uuid.nullable().optional(),
+});
+const submittalAnswer = z.object({
+  status: z.enum(['approved', 'approved_as_noted', 'revise_resubmit', 'rejected']),
+  respondedOn: day,
+  responseBy: text(200),
+  note: text(4000),
+  documentId: uuid.nullable().optional(),
+});
+const drawingRule = z.object({ required: z.boolean(), note: text(1000) });
 
 const wbsBody = z.object({
   nodes: z
@@ -132,6 +166,7 @@ export class ProjectsController {
   constructor(
     private readonly projects: ProjectsService,
     private readonly variations: VariationsService,
+    private readonly submittals: SubmittalsService,
   ) {}
 
   @Get()
@@ -337,6 +372,84 @@ export class ProjectsController {
     body: { customerSignatory: string; documentId: string },
   ) {
     return this.projects.signOffInstallation(ctx, id, body);
+  }
+
+  // ---- Submittal register and drawing approval (PRJ-4, MFG-4) -------------
+
+  @Get(':id/submittals')
+  @RequirePermissions('projects.read')
+  submittalRegister(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.submittals.register(ctx, id);
+  }
+
+  @Post(':id/submittals')
+  @RequirePermissions('projects.submittals.manage')
+  createSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(submittalCreate)) body: z.infer<typeof submittalCreate>,
+  ) {
+    return this.submittals.create(ctx, id, body);
+  }
+
+  @Patch('submittals/:submittalId')
+  @RequirePermissions('projects.submittals.manage')
+  updateSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('submittalId', ParseUUIDPipe) submittalId: string,
+    @Body(zbody(submittalBody)) body: z.infer<typeof submittalBody>,
+  ) {
+    return this.submittals.update(ctx, submittalId, body);
+  }
+
+  @Post('submittals/:submittalId/submit')
+  @RequirePermissions('projects.submittals.manage')
+  submitSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('submittalId', ParseUUIDPipe) submittalId: string,
+    @Body(zbody(submittalSubmit)) body: z.infer<typeof submittalSubmit>,
+  ) {
+    return this.submittals.submit(ctx, submittalId, body);
+  }
+
+  @Post('submittals/:submittalId/answer')
+  @RequirePermissions('projects.submittals.manage')
+  answerSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('submittalId', ParseUUIDPipe) submittalId: string,
+    @Body(zbody(submittalAnswer)) body: z.infer<typeof submittalAnswer>,
+  ) {
+    return this.submittals.respond(ctx, submittalId, body);
+  }
+
+  @Post('submittals/:submittalId/revise')
+  @RequirePermissions('projects.submittals.manage')
+  reviseSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('submittalId', ParseUUIDPipe) submittalId: string,
+  ) {
+    return this.submittals.revise(ctx, submittalId);
+  }
+
+  @Post('submittals/:submittalId/withdraw')
+  @RequirePermissions('projects.submittals.manage')
+  withdrawSubmittal(
+    @Ctx() ctx: RequestContext,
+    @Param('submittalId', ParseUUIDPipe) submittalId: string,
+    @Body(zbody(z.object({ reason: z.string().trim().min(3).max(1000) })))
+    body: { reason: string },
+  ) {
+    return this.submittals.withdraw(ctx, submittalId, body.reason);
+  }
+
+  @Put(':id/drawing-approval')
+  @RequirePermissions('projects.manage')
+  setDrawingApproval(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(drawingRule)) body: z.infer<typeof drawingRule>,
+  ) {
+    return this.submittals.setDrawingsRequired(ctx, id, body);
   }
 
   // ---- Variation orders (G9) ----------------------------------------------

@@ -27,6 +27,7 @@ import { PostingService } from '../finance/posting.service';
 import { SequencesService } from '../organization/sequences.service';
 import { PurchaseOrdersService } from '../procurement/purchase-orders.service';
 import { MILESTONE_TEMPLATES, milestonesFromTerms } from './payment-terms';
+import { assertDrawingsApproved } from './drawing-gate';
 import { DEAL_REF } from '../tenders/deal-activity';
 
 export interface ProjectInput {
@@ -933,6 +934,12 @@ export class ProjectsService implements OnModuleInit {
         throw new UnprocessableEntityException(`Attach the proof: ${PROOF_LABELS[kind]}`);
       if (kind === 'delivery' && !input.proofGoodsIssueId)
         throw new UnprocessableEntityException(`"${m.name}" is proven by ${PROOF_LABELS.delivery}`);
+      if (input.proofGoodsIssueId && kind !== 'delivery' && kind !== 'any')
+        throw new UnprocessableEntityException(
+          `"${m.name}" is proven by ${PROOF_LABELS[kind]}, not a delivery note`,
+        );
+      // PRJ-4: drawings count as approved once the submittal register says so.
+      if (kind === 'drawing') await assertDrawingsApproved(trx, id, `"${m.name}"`);
       if (input.proofDocumentId) {
         if (kind === 'delivery')
           throw new UnprocessableEntityException(
@@ -1169,6 +1176,8 @@ export class ProjectsService implements OnModuleInit {
     const passing = (s: number) => p.stage < s && to >= s;
     if (passing(3) && p.approved_budget_cost === null)
       throw new ConflictException('Approve the project budget before procurement starts (stage 3)');
+    // Stage 2 is done when the customer approves the shop drawings (PRJ-4).
+    if (passing(3)) await assertDrawingsApproved(trx, p.id, 'Procurement (stage 3)');
     if (passing(5) && p.sales_order_id) {
       const open = await trx
         .selectFrom('production_orders')

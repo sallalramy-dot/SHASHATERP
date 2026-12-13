@@ -125,6 +125,11 @@ Numbers stay short and only identify (deal + sequence). Everything else
 | 8 Warranty / DLP           | DLP period ends               | retention release |
 | 9 Closed                   | all invoiced and paid         |                   |
 
+- Stage 2 is done when the customer approves the shop drawings on the
+  project's submittal register (codes A approved or B approved as noted);
+  production orders for the project wait for the same approval, unless the
+  project manager records that the project needs none (built 2026-12-13,
+  PRJ-4 and MFG-4).
 - An invoice is raised only from a milestone marked done, with its proof
   attached. Amount = milestone % of the contract. An exception needs a
   manager's approval.

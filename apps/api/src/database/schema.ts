@@ -1450,6 +1450,50 @@ export interface ProjectsTable {
   closed_at: TimestampNullable;
   retention_pct: NumericDefault;
   revenue_released_at: TimestampNullable;
+  /** PRJ-4/MFG-4: the customer approves shop drawings before stage 3 and production. */
+  drawings_required: Generated<boolean>;
+  drawings_note: string | null;
+  drawings_set_by: string | null;
+  drawings_set_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type SubmittalKind =
+  'shop_drawing' | 'technical' | 'sample' | 'method_statement' | 'as_built' | 'other';
+
+export type SubmittalStatus =
+  | 'draft'
+  | 'submitted'
+  | 'approved'
+  | 'approved_as_noted'
+  | 'revise_resubmit'
+  | 'rejected'
+  | 'withdrawn';
+
+/** PRJ-4: what is sent to the customer for approval, one row per revision. */
+export interface ProjectSubmittalsTable {
+  id: Generated<string>;
+  company_id: string;
+  project_id: string;
+  number: string;
+  revision: Generated<number>;
+  kind: SubmittalKind;
+  title: string;
+  product_id: string | null;
+  status: Generated<SubmittalStatus>;
+  submitted_on: DateNullable;
+  due_on: DateNullable;
+  submitted_by: string | null;
+  document_id: string | null;
+  responded_on: DateNullable;
+  response_by: string | null;
+  response_note: string | null;
+  response_document_id: string | null;
+  recorded_by: string | null;
+  overdue_notified_at: TimestampNullable;
+  notes: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -3377,6 +3421,7 @@ export interface DB {
   projects: ProjectsTable;
   project_wbs: ProjectWbsTable;
   project_milestones: ProjectMilestonesTable;
+  project_submittals: ProjectSubmittalsTable;
   journals: JournalsTable;
   journal_lines: JournalLinesTable;
   gl_entries: GlEntriesTable;

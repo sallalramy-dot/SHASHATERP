@@ -507,6 +507,21 @@ describe('projects and finance (e2e)', () => {
       expect(inv.body.subtotal).toBe('300.00');
 
       // Stages: forward freely, back only with a reason; closing needs everything billed.
+      // Past stage 2 only once the customer approved the shop drawings, or
+      // the project manager records that none are needed (PRJ-4).
+      const noDrawings = await pm
+        .post(`/projects/${projectId}/stage`)
+        .send({ stage: 5 })
+        .expect(409);
+      expect(noDrawings.body.code).toBe('drawings_not_approved');
+      await pm
+        .put(`/projects/${projectId}/drawing-approval`)
+        .send({ required: false, note: 'short' })
+        .expect(422);
+      await pm
+        .put(`/projects/${projectId}/drawing-approval`)
+        .send({ required: false, note: 'Standard cabinets from stock, no shop drawings' })
+        .expect(200);
       const s5 = await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
       expect(s5.body.stage).toBe(5);
       await pm.post(`/projects/${projectId}/stage`).send({ stage: 3 }).expect(422);

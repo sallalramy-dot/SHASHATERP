@@ -58,6 +58,15 @@ interface ProductionOrder extends ProductionRow {
   completed_at: string | null;
   components: Component[];
   serials: { id: string; serial_no: string }[];
+  /** MFG-4: the project's shop drawings for this product. */
+  drawings: {
+    project_id: string;
+    project_code: string;
+    ok: boolean;
+    waived: boolean;
+    note: string | null;
+    reason: string | null;
+  } | null;
 }
 interface Doc {
   id: string;
@@ -243,7 +252,12 @@ export function ProductionPage({
         <Status value={o.status} />
         <span className="grow" />
         {canManage && o.status === 'planned' && (
-          <button className="primary" disabled={action.busy} onClick={() => act('release')}>
+          <button
+            className="primary"
+            disabled={action.busy || (!!o.drawings && !o.drawings.ok)}
+            title={o.drawings && !o.drawings.ok ? (o.drawings.reason ?? undefined) : undefined}
+            onClick={() => act('release')}
+          >
             Release to the floor
           </button>
         )}
@@ -280,6 +294,13 @@ export function ProductionPage({
         ))}
       </ol>
       <ErrorText error={action.error} />
+      {o.status === 'planned' && o.drawings && !o.drawings.ok && (
+        <p className="warning">
+          {o.drawings.reason}. The order is released once the customer approves the shop drawings on
+          the{' '}
+          <Link to={`/projects/${o.drawings.project_id}`}>project&apos;s submittal register</Link>.
+        </p>
+      )}
       <Card>
         <dl className="facts">
           <dt>Product</dt>
@@ -299,6 +320,21 @@ export function ProductionPage({
             )}
             {o.project_reference && <small>Project {o.project_reference}</small>}
           </dd>
+          {o.drawings && (
+            <>
+              <dt>Customer drawings</dt>
+              <dd>
+                {o.drawings.waived
+                  ? `Not needed: ${o.drawings.note ?? ''}`
+                  : o.drawings.ok
+                    ? 'Approved'
+                    : 'Waiting for approval'}{' '}
+                <small>
+                  <Link to={`/projects/${o.drawings.project_id}`}>{o.drawings.project_code}</Link>
+                </small>
+              </dd>
+            </>
+          )}
           <dt>Due</dt>
           <dd>{date(o.due_date)}</dd>
           <dt>Warehouse</dt>

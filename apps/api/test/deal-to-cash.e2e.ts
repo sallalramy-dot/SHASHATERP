@@ -270,6 +270,10 @@ describe('deal-to-cash controls (e2e)', () => {
       .field('receivedOn', today)
       .expect(201);
     const pm = await as(t, PM);
+    await pm
+      .put(`/projects/${projectId}/drawing-approval`)
+      .send({ required: false, note: 'Standard cabinets, no shop drawings needed' })
+      .expect(200);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
     const [advance, delivery] = (await pm.get(`/projects/${projectId}`)).body.milestones;
     // Delivery is proven by the signed note, not by a file.
