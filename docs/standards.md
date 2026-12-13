@@ -106,10 +106,12 @@ Numbers stay short and only identify (deal + sequence). Everything else
   by earlier years. Supplier POs keep their
   printed number and become closed purchase orders on their project.
 - Each quote carries the real lines of its costing workbook and is edited in
-  the ERP. The workbook stays one click away (Open sheet, Excel online,
-  desktop app). An ERP save is written into the workbook when the person is
-  signed in with Microsoft; a save in Excel updates a draft, or makes a new
-  draft revision of a sent quote. Accepted quotes are not changed from Excel.
+  the ERP, which is the master record (QUO-1, agreed 3 Dec 2026). Every save
+  writes the ERP's costing copy into the deal's OneDrive folder. A save in
+  Excel waits on the quote until someone compares it and imports it (a draft
+  takes it, an approved quote goes back to draft, a sent quote gets a new
+  draft revision) or keeps the ERP's figures. Accepted quotes are not changed
+  from Excel. SHASHAT's old workbooks stay as they are, as the archive.
 
 ### Project stages and billing milestones
 

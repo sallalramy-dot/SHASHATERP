@@ -9,12 +9,14 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { sql } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { APP_CONFIG, type AppConfig } from '../../config/config';
 import { DATABASE, Database } from '../../database/database';
+import type { DB } from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
-import { readCostingLayout, readCostingWorkbook } from '../migration/costing-workbook';
+import { readCostingWorkbook } from '../migration/costing-workbook';
+import { DEAL_REF } from '../tenders/deal-activity';
 import { DriveItem, GraphClient, GraphError } from './graph.client';
 
 const SELECT =
@@ -63,6 +65,7 @@ type Source = {
   subscription_id: string | null;
   subscription_expires: Date | null;
   client_state: string;
+  deals_folder: string;
 };
 
 /**
@@ -79,6 +82,41 @@ export type CostingHandler = (
   sheet: { id: string; data: unknown; source_path: string | null },
 ) => Promise<string | null>;
 
+/** Files the ERP writes to OneDrive (QUO-1, DOC-1). */
+export type WriteKind = 'deal_folder' | 'costing_sheet' | 'quote_pdf';
+export interface WriteRow {
+  id: string;
+  company_id: string;
+  kind: WriteKind;
+  tender_id: string | null;
+  quotation_id: string | null;
+  attempts: number;
+  requested_by: string | null;
+}
+/** Writes one file; returns where it went. */
+export type WriteHandler = (
+  row: WriteRow,
+) => Promise<{ path: string | null; web_url: string | null }>;
+/** A workbook saved in OneDrive. A handler that returns true has dealt with it. */
+export interface SavedWorkbook {
+  companyId: string;
+  itemId: string;
+  path: string;
+  ctag: string | null;
+  modifiedAt: Date | null;
+}
+export type WorkbookHandler = (w: SavedWorkbook) => Promise<boolean>;
+/** A file or folder as OneDrive holds it after the ERP wrote it. */
+export interface DriveFile {
+  item_id: string;
+  name: string;
+  path: string;
+  web_url: string | null;
+  ctag: string | null;
+  etag: string | null;
+}
+const WRITE_ORDER = sql<number>`CASE kind WHEN 'deal_folder' THEN 0 WHEN 'costing_sheet' THEN 1 ELSE 2 END`;
+
 @Injectable()
 export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger('OneDrive');
@@ -89,6 +127,8 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
   private events: SyncEvent[] = [];
   private seq = 0;
   private readonly costingHandlers: CostingHandler[] = [];
+  private readonly writeHandlers = new Map<WriteKind, WriteHandler>();
+  private readonly workbookHandlers: WorkbookHandler[] = [];
 
   constructor(
     @Inject(DATABASE) private readonly db: Database,
@@ -118,9 +158,13 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
     return this.graph;
   }
 
+  /** Background sync (the poll and starting writes at once): off in tests unless set. */
+  private get liveSync() {
+    return this.config.ONEDRIVE_SYNC_ENABLED ?? this.config.NODE_ENV !== 'test';
+  }
+
   onApplicationBootstrap() {
-    const on = this.config.ONEDRIVE_SYNC_ENABLED ?? this.config.NODE_ENV !== 'test';
-    if (!this.graph || !on) return;
+    if (!this.graph || !this.liveSync) return;
     const tick = () => void this.pollAll().catch((e) => this.log.warn(String(e)));
     this.timer = setInterval(tick, this.config.ONEDRIVE_POLL_SECONDS * 1000);
     this.timer.unref();
@@ -149,6 +193,7 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
         'last_error',
         'subscription_expires',
         'created_at',
+        'deals_folder',
       ])
       .where('company_id', '=', ctx.companyId!)
       .executeTakeFirst();
@@ -282,6 +327,8 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
     try {
       if (!s.delta_link || s.status === 'indexing') await this.index(s);
       else await this.delta(s);
+      // Writes run in the same turn as the delta, so they never race it.
+      await this.processWrites(s);
       await this.ensureSubscription(s);
       await this.db
         .updateTable('onedrive_sources')
@@ -545,6 +592,36 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       .where('item_id', '=', itemId)
       .executeTakeFirst();
     if (!item || item.is_folder || item.synced_ctag === item.ctag) return;
+    // The ERP's own costing copies (and anything else a handler owns) first.
+    for (const h of this.workbookHandlers) {
+      let handled: boolean;
+      try {
+        handled = await h({
+          companyId: s.company_id,
+          itemId,
+          path: item.path,
+          ctag: item.ctag,
+          modifiedAt: item.modified_at,
+        });
+      } catch (e) {
+        this.emit({
+          company_id: s.company_id,
+          kind: 'costing',
+          path: item.path,
+          message: `Could not read the workbook: ${(e as Error).message}`,
+        });
+        return; // tried again at its next save
+      }
+      if (handled) {
+        await this.db
+          .updateTable('onedrive_items')
+          .set({ synced_ctag: item.ctag })
+          .where('source_id', '=', s.id)
+          .where('item_id', '=', itemId)
+          .execute();
+        return;
+      }
+    }
     const latest = (q: ReturnType<typeof this.latestCosting>) => q.executeTakeFirst();
     let doc = await latest(this.latestCosting(s.company_id).where('source_path', '=', item.path));
     const key = quoteKey(item.path);
@@ -818,6 +895,393 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   // -------------------------------------------------------------------------
+  // Writing to OneDrive (QUO-1, DOC-1): the deal's folder, the ERP's costing
+  // copy of each quote and the PDF the customer received. Writes wait in
+  // onedrive_writes and run in the source's sync turn, so a save in the ERP
+  // never waits for Microsoft and a failure is retried with a growing pause.
+  // The app registration needs the Files.ReadWrite.All application
+  // permission for these writes (reading needs only Files.Read.All).
+  // -------------------------------------------------------------------------
+
+  /** Writes a kind of file (the sales module registers the costing sheet and the PDF). */
+  onWrite(kind: Exclude<WriteKind, 'deal_folder'>, h: WriteHandler) {
+    this.writeHandlers.set(kind, h);
+  }
+
+  /** Called first for every saved workbook; a handler that returns true has dealt with it. */
+  onWorkbookSaved(h: WorkbookHandler) {
+    this.workbookHandlers.push(h);
+  }
+
+  /**
+   * Ask for a file to be written, in the caller's transaction (a save that
+   * rolls back asks for nothing). Nothing is asked for when the company has
+   * no OneDrive folder connected. Returns whether a write is waiting.
+   */
+  async requestWrite(
+    trx: Kysely<DB>,
+    w: {
+      companyId: string;
+      kind: WriteKind;
+      tenderId?: string | null;
+      quotationId?: string | null;
+      requestedBy?: string | null;
+    },
+  ) {
+    const source = await trx
+      .selectFrom('onedrive_sources')
+      .select('id')
+      .where('company_id', '=', w.companyId)
+      .executeTakeFirst();
+    if (!source) return false;
+    const insert = trx.insertInto('onedrive_writes').values({
+      company_id: w.companyId,
+      kind: w.kind,
+      tender_id: w.tenderId ?? null,
+      quotation_id: w.kind === 'deal_folder' ? null : (w.quotationId ?? null),
+      requested_by: w.requestedBy ?? null,
+    });
+    // Asked again while one waits: it runs once, now, with the latest figures.
+    const again = {
+      next_attempt_at: new Date(),
+      requests: sql<number>`onedrive_writes.requests + 1`,
+    };
+    await (
+      w.kind === 'deal_folder'
+        ? insert.onConflict((oc) =>
+            oc
+              .column('tender_id')
+              .where('status', '=', 'pending')
+              .where('kind', '=', 'deal_folder')
+              .doUpdateSet(again),
+          )
+        : insert.onConflict((oc) =>
+            oc
+              .columns(['quotation_id', 'kind'])
+              .where('status', '=', 'pending')
+              .where('quotation_id', 'is not', null)
+              .doUpdateSet(again),
+          )
+    ).execute();
+    return true;
+  }
+
+  /** Start waiting writes now, in the background (after the asking transaction committed). */
+  kick(companyId: string) {
+    if (!this.graph || !this.liveSync) return;
+    void this.source(companyId)
+      .then((s) => s && this.schedule(s.id))
+      .catch(() => undefined);
+  }
+
+  /** Run the company's sync turn now (delta and waiting writes) and wait for it. */
+  async flush(companyId: string) {
+    const s = await this.source(companyId);
+    if (s && this.graph) await this.run(s.id);
+  }
+
+  /** Make a company's waiting writes due now (a person pressed "Write now"). */
+  async retryWrites(trx: Kysely<DB>, companyId: string, quotationId: string) {
+    await trx
+      .updateTable('onedrive_writes')
+      .set({ next_attempt_at: new Date() })
+      .where('company_id', '=', companyId)
+      .where('quotation_id', '=', quotationId)
+      .where('status', '=', 'pending')
+      .execute();
+  }
+
+  private async processWrites(s: Source) {
+    const due = await this.db
+      .selectFrom('onedrive_writes')
+      .selectAll()
+      .where('company_id', '=', s.company_id)
+      .where('status', '=', 'pending')
+      .where('next_attempt_at', '<=', new Date())
+      .orderBy(WRITE_ORDER)
+      .orderBy('created_at')
+      .limit(50)
+      .execute();
+    for (const w of due) {
+      try {
+        const out =
+          w.kind === 'deal_folder'
+            ? await this.dealFolder(w.company_id, w.tender_id!)
+            : await this.writer(w.kind)(w);
+        const done = await this.db
+          .updateTable('onedrive_writes')
+          .set({
+            status: 'done',
+            done_at: new Date(),
+            attempts: w.attempts + 1,
+            last_error: null,
+            path: out.path,
+            web_url: out.web_url,
+          })
+          .where('id', '=', w.id)
+          .where('requests', '=', w.requests)
+          .executeTakeFirst();
+        // Asked again while it ran: it stays waiting and runs once more.
+        if (!Number(done.numUpdatedRows)) this.again.add(s.id);
+      } catch (e) {
+        const attempts = w.attempts + 1;
+        const wait = Math.min(30 * 2 ** (attempts - 1), 3600);
+        await this.db
+          .updateTable('onedrive_writes')
+          .set({
+            attempts,
+            last_error: writeError(e).slice(0, 1000),
+            next_attempt_at: new Date(Date.now() + wait * 1000),
+          })
+          .where('id', '=', w.id)
+          .execute();
+        this.log.warn(`OneDrive ${w.kind} write failed: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  private writer(kind: WriteKind) {
+    const h = this.writeHandlers.get(kind);
+    if (!h) throw new Error(`Nothing writes ${kind} files`);
+    return h;
+  }
+
+  private async sourceOrFail(companyId: string) {
+    const s = (await this.source(companyId)) as Source | undefined;
+    if (!s) throw new NotFoundException('No OneDrive folder is connected');
+    return s;
+  }
+
+  /**
+   * The deal's folder in OneDrive: the one recorded on the deal (wherever it
+   * was moved or renamed), else an existing folder named after the deal in
+   * the deals folder (deals from before the ERP), else a new one named like
+   * SHASHAT's folders: "SHA-QT-26-735 <deal title>".
+   */
+  async dealFolder(companyId: string, tenderId: string): Promise<DriveFile> {
+    const s = await this.sourceOrFail(companyId);
+    const deal = await this.db
+      .selectFrom('tenders as t')
+      .select(['t.id', 't.deal_no', 't.title', 't.folder_item_id', DEAL_REF.as('ref')])
+      .where('t.id', '=', tenderId)
+      .where('t.company_id', '=', companyId)
+      .executeTakeFirst();
+    if (!deal) throw new NotFoundException('Deal not found');
+    const record = async (f: DriveFile) => {
+      await this.db
+        .updateTable('tenders')
+        .set({ folder_item_id: f.item_id, folder_path: f.path })
+        .where('id', '=', deal.id)
+        .execute();
+      return f;
+    };
+    if (deal.folder_item_id) {
+      const known = await this.itemRow(s.id, deal.folder_item_id);
+      if (known?.is_folder) return record(fileOf(known));
+      const live = await this.graphItem(s, deal.folder_item_id);
+      if (live?.folder) {
+        const parent = live.parentReference?.id ?? s.root_item_id;
+        const parentPath = (await this.itemRow(s.id, parent))?.path ?? '';
+        return record(
+          await this.upsertItem(s, live, parent, joinPath(parentPath, live.name ?? deal.deal_no)),
+        );
+      }
+    }
+    const parentPath = s.deals_folder.replace(/^\/+|\/+$/g, '');
+    const found = await this.findDealFolder(s, parentPath, deal.deal_no);
+    if (found) return record(found);
+    const parent = await this.ensureFolder(s, parentPath);
+    const year = /^SHA-(\d\d)-/.exec(deal.ref)?.[1] ?? String(new Date().getFullYear()).slice(2);
+    const name = driveName(`SHA-QT-${year}-${deal.deal_no} ${deal.title}`, 120);
+    const item = await this.createFolder(s, parent.id, name);
+    return record(await this.upsertItem(s, item, parent.id, joinPath(parent.path, item.name!)));
+  }
+
+  /** A folder directly in the deals folder whose name starts with the deal's quote number. */
+  private async findDealFolder(s: Source, parentPath: string, dealNo: string) {
+    if (!/^\d+$/.test(dealNo)) return null;
+    const prefix = parentPath ? `${likeEscape(parentPath)}/` : '';
+    const rows = await this.db
+      .selectFrom('onedrive_items')
+      .selectAll()
+      .where('source_id', '=', s.id)
+      .where('is_folder', '=', true)
+      .where('path', 'like', `${prefix}%`)
+      .where('path', 'not like', `${prefix}%/%`)
+      .orderBy('path')
+      .execute();
+    const named = new RegExp(`^SHA-QT-\\d\\d-0*${Number(dealNo)}(?!\\d)`, 'i');
+    const row = rows.find((r) => named.test(r.path.split('/').pop()!));
+    return row ? fileOf(row) : null;
+  }
+
+  /** The folder at a path in the connected folder, made where missing. */
+  private async ensureFolder(s: Source, relPath: string) {
+    let parent = { id: s.root_item_id, path: '' };
+    for (const seg of relPath.split('/').filter(Boolean)) {
+      const path = joinPath(parent.path, seg);
+      const known = await this.db
+        .selectFrom('onedrive_items')
+        .select('item_id')
+        .where('source_id', '=', s.id)
+        .where('path', '=', path)
+        .where('is_folder', '=', true)
+        .executeTakeFirst();
+      if (known) {
+        parent = { id: known.item_id, path };
+        continue;
+      }
+      const item =
+        (await this.childByName(s, parent.id, seg)) ?? (await this.createFolder(s, parent.id, seg));
+      await this.upsertItem(s, item, parent.id, path);
+      parent = { id: item.id, path };
+    }
+    return parent;
+  }
+
+  private async childByName(s: Source, parentId: string, name: string) {
+    try {
+      return await this.client().json<DriveItem>(
+        `/drives/${encodeURIComponent(s.drive_id)}/items/${encodeURIComponent(parentId)}:/${encodeURIComponent(name)}`,
+      );
+    } catch (e) {
+      if (e instanceof GraphError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  private async createFolder(s: Source, parentId: string, name: string) {
+    try {
+      return await this.client().json<DriveItem>(
+        `/drives/${encodeURIComponent(s.drive_id)}/items/${encodeURIComponent(parentId)}/children`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            folder: {},
+            '@microsoft.graph.conflictBehavior': 'fail',
+          }),
+        },
+      );
+    } catch (e) {
+      // Someone made it meanwhile: use theirs.
+      if (e instanceof GraphError && e.status === 409) {
+        const existing = await this.childByName(s, parentId, name);
+        if (existing) return existing;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Write a file into a folder by name, or over an existing file by its id
+   * (which keeps the file where a person moved or renamed it). With
+   * `ifMatch`, OneDrive refuses the write when the file changed since that
+   * version (HTTP 412), so a save in Excel is never overwritten unseen.
+   */
+  async uploadFile(
+    companyId: string,
+    target: { folderId: string; folderPath: string; name: string } | { itemId: string },
+    content: Buffer,
+    opts: { contentType: string; ifMatch?: string | null },
+  ): Promise<DriveFile> {
+    const s = await this.sourceOrFail(companyId);
+    const drive = encodeURIComponent(s.drive_id);
+    const url =
+      'itemId' in target
+        ? `/drives/${drive}/items/${encodeURIComponent(target.itemId)}/content`
+        : `/drives/${drive}/items/${encodeURIComponent(target.folderId)}:/${encodeURIComponent(target.name)}:/content`;
+    const res = await this.client().request(url, {
+      method: 'PUT',
+      body: new Uint8Array(content),
+      headers: {
+        'content-type': opts.contentType,
+        ...(opts.ifMatch ? { 'if-match': opts.ifMatch } : {}),
+      },
+    });
+    const item = (await res.json()) as DriveItem;
+    const parentId =
+      item.parentReference?.id ?? ('folderId' in target ? target.folderId : s.root_item_id);
+    const folderPath =
+      'folderId' in target && parentId === target.folderId
+        ? target.folderPath
+        : ((await this.itemRow(s.id, parentId))?.path ?? '');
+    return this.upsertItem(s, item, parentId, joinPath(folderPath, item.name ?? ''), true);
+  }
+
+  /** A file as OneDrive holds it now (its content tag tells whether it changed), or null. */
+  async fileInfo(companyId: string, itemId: string) {
+    const s = await this.sourceOrFail(companyId);
+    return this.graphItem(s, itemId);
+  }
+
+  /** A file's content, by its id. */
+  async downloadItem(companyId: string, itemId: string) {
+    const s = await this.sourceOrFail(companyId);
+    return this.client().download(s.drive_id, itemId);
+  }
+
+  /** Tell open pages about something that happened to a file. */
+  announce(e: Omit<SyncEvent, 'seq' | 'at'>) {
+    this.emit(e);
+  }
+
+  private async graphItem(s: Source, itemId: string) {
+    try {
+      return await this.client().json<DriveItem>(
+        `/drives/${encodeURIComponent(s.drive_id)}/items/${encodeURIComponent(itemId)}`,
+      );
+    } catch (e) {
+      if (e instanceof GraphError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  private itemRow(sourceId: string, itemId: string) {
+    return this.db
+      .selectFrom('onedrive_items')
+      .selectAll()
+      .where('source_id', '=', sourceId)
+      .where('item_id', '=', itemId)
+      .executeTakeFirst();
+  }
+
+  /** Keep the mirror up to date with an item the ERP wrote (its own write is not a change). */
+  private async upsertItem(
+    s: Source,
+    item: DriveItem,
+    parentId: string,
+    path: string,
+    written = false,
+  ): Promise<DriveFile> {
+    const row = toRow(item, parentId, path);
+    await this.db
+      .insertInto('onedrive_items')
+      .values({ ...row, source_id: s.id, synced_ctag: written ? row.ctag : null })
+      .onConflict((oc) =>
+        oc.columns(['source_id', 'item_id']).doUpdateSet({
+          parent_id: row.parent_id,
+          is_folder: row.is_folder,
+          path: row.path,
+          size: row.size,
+          modified_at: row.modified_at,
+          ctag: row.ctag,
+          web_url: row.web_url,
+          ...(written ? { synced_ctag: row.ctag } : {}),
+        }),
+      )
+      .execute();
+    return {
+      item_id: item.id,
+      name: item.name ?? path.split('/').pop()!,
+      path,
+      web_url: item.webUrl ?? null,
+      ctag: item.cTag ?? null,
+      etag: item.eTag ?? null,
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // What the rest of the ERP reads
   // -------------------------------------------------------------------------
 
@@ -901,6 +1365,13 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       .executeTakeFirst();
     if (!row)
       throw new NotFoundException(`The file is not in the connected OneDrive folder: ${path}`);
+    // The ERP's own costing copy of a quote: read-only here (QUO-1).
+    const copy = await this.db
+      .selectFrom('quote_sheets')
+      .select(['quotation_id', 'number'])
+      .where('company_id', '=', companyId)
+      .where('item_id', '=', row.item_id)
+      .executeTakeFirst();
     return {
       path,
       name: path.split('/').pop()!,
@@ -910,6 +1381,7 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
       ctag: row.ctag,
       modified_at: row.modified_at,
       size: Number(row.size ?? 0),
+      erp_copy: copy ?? null,
       microsoft: this.config.ONEDRIVE_CLIENT_ID
         ? { tenant_id: this.config.ONEDRIVE_TENANT_ID!, client_id: this.config.ONEDRIVE_CLIENT_ID }
         : null,
@@ -917,13 +1389,6 @@ export class OneDriveService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   /** One file's content from OneDrive. */
-  /** Where a costing workbook's lines sit now, so the ERP can write an edit into them. */
-  async costingLayout(companyId: string, path: string) {
-    const f = await this.item(companyId, path);
-    const buf = await this.client().download(f.drive_id, f.item_id);
-    return { path, ctag: f.ctag, tabs: await readCostingLayout(buf) };
-  }
-
   async open(companyId: string, path: string) {
     const row = await this.db
       .selectFrom('onedrive_items as i')
@@ -976,3 +1441,50 @@ function toRow(it: DriveItem, parentId: string, path: string) {
 }
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const joinPath = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+const fileOf = (r: {
+  item_id: string;
+  path: string;
+  web_url: string | null;
+  ctag: string | null;
+}) => ({
+  item_id: r.item_id,
+  name: r.path.split('/').pop()!,
+  path: r.path,
+  web_url: r.web_url,
+  ctag: r.ctag,
+  etag: null,
+});
+
+/**
+ * A name OneDrive accepts: none of " * : < > ? / \ |, no leading or trailing
+ * spaces or dots, at most `max` characters.
+ */
+export function driveName(name: string, max = 200) {
+  const clean = [...name]
+    .map((ch) => (ch.charCodeAt(0) < 32 || '"*:<>?/\\|'.includes(ch) ? ' ' : ch))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+    .replace(/[\s.]+$/, '')
+    .replace(/^[\s.]+/, '');
+  return clean || 'Untitled';
+}
+
+/** What a failed write tells the people waiting for it. */
+function writeError(e: unknown) {
+  const msg = (e as Error).message ?? String(e);
+  if (e instanceof GraphError) {
+    if (e.status === 403 || e.status === 401)
+      return `Microsoft refused the write (${msg}). The ERP's app registration needs the Files.ReadWrite.All application permission, with admin consent, to write to OneDrive.`;
+    if (e.status === 423) return 'The file is locked (open in Excel); the ERP tries again shortly.';
+    if (e.status === 412)
+      return 'The file changed in OneDrive while the ERP wrote it; the ERP reads the change and tries again.';
+    if (e.status === 507) return 'The OneDrive is full.';
+  }
+  if (e instanceof BadRequestException) return msg;
+  return msg;
+}

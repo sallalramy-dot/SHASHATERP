@@ -323,13 +323,6 @@ export class SalesController {
     return this.quotations.send(ctx, id);
   }
 
-  /** What the ERP last read from the quote's costing workbook (to write an ERP edit back). */
-  @Get('quotations/:id/workbook')
-  @RequirePermissions('sales.quotations.costing')
-  workbook(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.workbookBase(ctx, id);
-  }
-
   /** Link a held workbook: take one tab's lines, or link it without lines. */
   @Post('quotations/:id/workbook-link')
   @RequirePermissions('sales.quotations.manage', 'sales.quotations.costing')
@@ -374,13 +367,6 @@ export class SalesController {
   @RequirePermissions('sales.quotations.manage')
   linesChecked(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.linesChecked(ctx, id);
-  }
-
-  /** The ERP's edit was written into the workbook: its next save is that same edit. */
-  @Post('quotations/:id/workbook-written')
-  @RequirePermissions('sales.quotations.manage')
-  workbookWritten(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.workbookWritten(ctx, id);
   }
 
   /**

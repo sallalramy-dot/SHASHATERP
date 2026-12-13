@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
@@ -13,6 +14,7 @@ import { likePattern, normalizedName } from '../../common/columns';
 import { DATABASE, Database } from '../../database/database';
 import type { DB, DealStage, LostReasonCode } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
+import { OneDriveService } from '../onedrive/onedrive.service';
 import { SequencesService } from '../organization/sequences.service';
 import { DEAL_REF, touchDeals } from './deal-activity';
 import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
@@ -210,6 +212,7 @@ export class TendersService {
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
     private readonly sequences: SequencesService,
+    @Optional() private readonly onedrive?: OneDriveService,
   ) {}
 
   private assert(ctx: RequestContext, perms: string[]) {
@@ -377,6 +380,12 @@ export class TendersService {
       .execute();
     const bids = await this.bids(this.db, t.id);
     const v = inquiryValue(bids);
+    // The deal's OneDrive folder (DOC-1), to open it from the deal.
+    const folderUrl =
+      t.folder_path && this.onedrive
+        ? ((await this.onedrive.webUrls(ctx.companyId!, [t.folder_path])).get(t.folder_path) ??
+          null)
+        : null;
     const o2c = (
       await this.o2cFor(
         ctx,
@@ -386,6 +395,7 @@ export class TendersService {
     ).get(t.id)!;
     return {
       ...t,
+      folder_web_url: folderUrl,
       bids,
       quotations,
       order_to_cash: o2c,
@@ -473,6 +483,15 @@ export class TendersService {
         entityId: t.id,
         after: { ...t, bids: (input.bids ?? []).length },
       });
+      // A new inquiry gets its folder in OneDrive (DOC-1); one recorded with
+      // its bids (an imported tender) already has one from before the ERP.
+      if (!input.bids?.length)
+        await this.onedrive?.requestWrite(trx, {
+          companyId: ctx.companyId!,
+          kind: 'deal_folder',
+          tenderId: t.id,
+          requestedBy: ctx.user!.id,
+        });
       // A bid with a customer PO or invoice on file is the winner.
       const bids = await this.bids(trx, t.id);
       const evidenced = bids.filter(
@@ -517,6 +536,7 @@ export class TendersService {
           .execute();
       return t.id;
     });
+    this.onedrive?.kick(ctx.companyId!);
     return this.get(ctx, id);
   }
 

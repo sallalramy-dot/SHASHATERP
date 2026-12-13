@@ -182,6 +182,16 @@ export class DocumentsService {
     return { doc, stream };
   }
 
+  /** A stored file's bytes, for the system (a copy sent to OneDrive); no download is logged. */
+  async content(companyId: string, id: string) {
+    const doc = await this.get(companyId, id);
+    const stream = await this.storage.get(doc.storage_key);
+    const chunks: Buffer[] = [];
+    for await (const c of stream)
+      chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c as Uint8Array));
+    return { doc, buffer: Buffer.concat(chunks) };
+  }
+
   /** Soft delete: the file is kept for the retention period, hidden from lists. */
   async archive(ctx: RequestContext, id: string) {
     const doc = await this.get(ctx.companyId!, id);

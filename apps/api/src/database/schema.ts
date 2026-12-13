@@ -2972,6 +2972,9 @@ export interface TendersTable {
   bid_decision_reason: string | null;
   bid_decided_by: string | null;
   bid_decided_at: TimestampNullable;
+  /** The deal's OneDrive folder, once the ERP found or made it (migration 0040). */
+  folder_item_id: string | null;
+  folder_path: string | null;
 }
 
 export type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
@@ -3013,6 +3016,63 @@ export interface OnedriveSourcesTable {
   client_state: Generated<string>;
   created_by: string | null;
   created_at: Timestamp;
+  /** Where deal folders live, relative to the connected folder (migration 0040). */
+  deals_folder: Generated<string>;
+}
+
+/** A file the ERP writes to OneDrive in the background (migration 0040, QUO-1/DOC-1). */
+export interface OnedriveWritesTable {
+  id: Generated<string>;
+  company_id: string;
+  kind: 'deal_folder' | 'costing_sheet' | 'quote_pdf';
+  tender_id: string | null;
+  quotation_id: string | null;
+  status: Generated<'pending' | 'done'>;
+  attempts: Generated<number>;
+  requests: Generated<number>;
+  next_attempt_at: Timestamp;
+  last_error: string | null;
+  path: string | null;
+  web_url: string | null;
+  requested_by: string | null;
+  created_at: Timestamp;
+  done_at: TimestampNullable;
+}
+
+/** The ERP's copy of a quote's costing sheet in the deal's OneDrive folder. */
+export interface QuoteSheetsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  quotation_id: string;
+  revision: number;
+  item_id: string;
+  path: string;
+  web_url: string | null;
+  /** The file's content tag as the ERP last saw it (its own write or an Excel save it read). */
+  ctag: string | null;
+  /** The content tag of the ERP's own last write. */
+  written_ctag: string | null;
+  content_hash: string;
+  written_at: Timestamp;
+}
+
+/** A costing sheet saved in Excel, waiting for a person to import or dismiss it. */
+export interface QuoteSheetEditsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  source: 'erp_copy' | 'workbook';
+  legacy_document_id: string | null;
+  data: JsonNullable<Record<string, unknown>>;
+  path: string | null;
+  saved_at: TimestampNullable;
+  found_at: Timestamp;
+  status: Generated<'pending' | 'imported' | 'dismissed' | 'superseded'>;
+  quotation_id: string | null;
+  decided_by: string | null;
+  decided_at: TimestampNullable;
+  note: string | null;
 }
 
 export interface OnedriveItemsTable {
@@ -3494,6 +3554,9 @@ export interface DB {
   migration_promotions: MigrationPromotionsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
+  onedrive_writes: OnedriveWritesTable;
+  quote_sheets: QuoteSheetsTable;
+  quote_sheet_edits: QuoteSheetEditsTable;
   requirements: RequirementsTable;
   proposal_templates: ProposalTemplatesTable;
   quality_settings: QualitySettingsTable;

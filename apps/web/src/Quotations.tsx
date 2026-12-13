@@ -11,7 +11,7 @@ import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
 import { ProposalButton, RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
-import { useQuoteWorkbook, WorkbookLinks, writeQuoteToWorkbook } from './QuoteWorkbook';
+import { SheetLinks, SheetPanel, useQuoteSheet } from './QuoteWorkbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -571,7 +571,7 @@ export function QuotationPage({
   const [tab, setTab] = useState(0);
   const [converting, setConverting] = useState(false);
   const action = useAction();
-  const wb = useQuoteWorkbook(q?.workbook_path);
+  const sheet = useQuoteSheet(id, q?.number ?? '');
   // Spreadsheet keys on the line tables: Enter/arrows, Ctrl+D, and pasting
   // blocks from Excel (rows past the end become new lines).
   const linesRef = useRef<HTMLDivElement>(null);
@@ -836,8 +836,8 @@ export function QuotationPage({
         saved = await put(true);
       }
       setData(saved);
-      // The same edit into the costing workbook, so the quote stays one in both places.
-      if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);
+      // The ERP's costing copy in OneDrive follows by itself (QUO-1).
+      void sheet.reload();
       return saved;
     });
   /** Corrections to what lines say on a sent or accepted quote (prices stay). */
@@ -864,6 +864,7 @@ export function QuotationPage({
           body: JSON.stringify(body),
         }),
       );
+      void sheet.reload();
     });
   /** Submit for approval; an expired product certificate needs acknowledging first (QUO-3). */
   const submit = async () => {
@@ -921,7 +922,7 @@ export function QuotationPage({
           {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
         </h2>
         <Status value={q.status} />
-        <WorkbookLinks wb={wb} canCost={canCost} />
+        <SheetLinks sheet={sheet} canCost={canCost} />
         <span className="grow" />
         {canDetail && detailEdits.length > 0 && (
           <button className="primary" onClick={saveDetails} disabled={action.busy}>
@@ -1007,6 +1008,13 @@ export function QuotationPage({
       </div>
       <QuoteSummary q={q} />
       <ErrorText error={action.error} />
+      <SheetPanel
+        sheet={sheet}
+        quoteId={q.id}
+        canCost={canCost}
+        canManage={canManage}
+        onQuote={(n) => (n.id === q.id ? void reload() : go(`/quotations/${n.id}`))}
+      />
       {q.warnings.map((w) => (
         <p key={w} className="warning">
           {w}

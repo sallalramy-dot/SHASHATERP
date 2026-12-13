@@ -203,6 +203,9 @@ interface Tender extends Omit<TenderRow, 'bids' | 'integrators' | 'winner' | 'fi
   notes: string | null;
   close_reason: string | null;
   master_sheet_path: string | null;
+  /** The deal's folder in OneDrive (DOC-1). */
+  folder_path: string | null;
+  folder_web_url: string | null;
   winner_bid_id: string | null;
   bids: Bid[];
   order_to_cash: O2c;
@@ -910,6 +913,19 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
             )}
           </span>
         </dd>
+        {t.folder_path && (
+          <>
+            <dt>Deal folder</dt>
+            <dd>
+              {t.folder_web_url && (
+                <a href={t.folder_web_url} target="_blank" rel="noopener noreferrer">
+                  Open in OneDrive
+                </a>
+              )}{' '}
+              <span className="muted">{t.folder_path}</span>
+            </dd>
+          </>
+        )}
         {t.master_sheet_path && (
           <>
             <dt>Master sheet</dt>

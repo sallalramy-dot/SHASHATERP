@@ -3588,3 +3588,14 @@ a.back:hover {
 .sheet-frame .fortune-sheettab-button {
   display: none;
 }
+/* A sheet saved in Excel, compared with its quote (QUO-1). */
+.sheet-diff {
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+}
+.sheet-diff td {
+  vertical-align: top;
+}
