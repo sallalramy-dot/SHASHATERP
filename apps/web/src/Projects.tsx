@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { RecordTimeline } from './Timeline';
-import { api } from './api';
+import { api, can } from './api';
+import { ask } from './feedback';
 import { RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
 import {
@@ -20,6 +21,7 @@ import {
   Status,
   useAction,
   useApi,
+  useProducts,
 } from './ui';
 import { LegacyHistory } from './Legacy';
 
@@ -154,6 +156,7 @@ interface Project extends ProjectRow {
   retention_pct: string;
   retention: { held: string; released: string } | null;
   variations: Variation[];
+  order_lines: OrderLine[];
   production: {
     id: string;
     number: string;
@@ -168,12 +171,39 @@ interface Variation {
   number: string;
   title: string;
   price_change: string;
-  cost_change: string;
+  cost_change: string | null;
   status: string;
   customer_reference: string | null;
   customer_document_id: string | null;
   approval_request_id: string | null;
   approved_at: string | null;
+  lines: VariationLine[];
+}
+/** PRJ-2: an item a variation adds or omits. */
+interface VariationLine {
+  id: string;
+  sales_order_line_id: string | null;
+  order_line_no: number | null;
+  product_sku: string | null;
+  model: string | null;
+  description: string;
+  uom: string;
+  quantity_change: string;
+  unit_price: string;
+}
+interface OrderLine {
+  id: string;
+  line_no: number;
+  section_title: string | null;
+  product_id: string | null;
+  model: string | null;
+  description: string;
+  quantity: string;
+  uom: string;
+  unit_price: string;
+  delivered_qty: string;
+  invoiced_qty: string;
+  variation_order_id: string | null;
 }
 interface Installation {
   checklist: { item: string; done: boolean; at?: string | null; note?: string | null }[];
@@ -592,6 +622,7 @@ export function ProjectPage({
         approval={p.approval}
         note="The budget becomes the project's cost baseline once approved."
       />
+      <SubmittalsCard project={p} canManage={canManage} />
       {p.production?.length > 0 && (
         <Card title="Production">
           <table className="lines">
@@ -1691,6 +1722,683 @@ function InstallationCard({
   );
 }
 
+interface Submittal {
+  id: string;
+  number: string;
+  revision: number;
+  kind: string;
+  title: string;
+  product_id: string | null;
+  product_sku: string | null;
+  product_name: string | null;
+  status: string;
+  submitted_on: string | null;
+  due_on: string | null;
+  document_name: string | null;
+  responded_on: string | null;
+  response_by: string | null;
+  response_note: string | null;
+  response_document_name: string | null;
+  submitted_by_name: string | null;
+  recorded_by_name: string | null;
+  latest: boolean;
+  overdue: boolean;
+}
+interface SubmittalRegister {
+  drawings_required: boolean;
+  drawings_note: string | null;
+  drawings_set_at: string | null;
+  drawings_set_by_name: string | null;
+  gate: { ok: boolean; waived: boolean; reason: string | null };
+  products: { id: string; sku: string; name: string }[];
+  items: Submittal[];
+}
+
+const SUBMITTAL_KINDS: Record<string, string> = {
+  shop_drawing: 'Shop drawing',
+  technical: 'Technical / material',
+  sample: 'Sample',
+  method_statement: 'Method statement',
+  as_built: 'As-built drawing',
+  other: 'Other',
+};
+/** The customer's answer codes. */
+const SUBMITTAL_STATUS: Record<string, { label: string; tone: string }> = {
+  draft: { label: 'Draft', tone: 'draft' },
+  submitted: { label: 'With the customer', tone: 'sent' },
+  approved: { label: 'A · Approved', tone: 'approved' },
+  approved_as_noted: { label: 'B · Approved as noted', tone: 'approved' },
+  revise_resubmit: { label: 'C · Revise and resubmit', tone: 'on_hold' },
+  rejected: { label: 'D · Rejected', tone: 'rejected' },
+  withdrawn: { label: 'Withdrawn', tone: 'cancelled' },
+};
+const ANSWERS = ['approved', 'approved_as_noted', 'revise_resubmit', 'rejected'];
+const todayIso = () => new Date().toLocaleDateString('en-CA');
+
+/**
+ * Submittal register (PRJ-4): drawings and documents sent to the customer
+ * for approval, by number and revision, with the customer's answer on file.
+ * Approved shop drawings open stage 3 and production (MFG-4).
+ */
+function SubmittalsCard({ project: p, canManage }: { project: Project; canManage: boolean }) {
+  const canEdit = can('projects.submittals.manage');
+  const reg = useApi<SubmittalRegister>(`/projects/${p.id}/submittals`);
+  const action = useAction();
+  const [showAll, setShowAll] = useState(false);
+  const [create, setCreate] = useState<null | { kind: string; title: string; productId: string }>(
+    null,
+  );
+  const [send, setSend] = useState<null | {
+    id: string;
+    documentId: string;
+    submittedOn: string;
+    dueOn: string;
+  }>(null);
+  const [answer, setAnswer] = useState<null | {
+    id: string;
+    status: string;
+    respondedOn: string;
+    responseBy: string;
+    note: string;
+    documentId: string;
+  }>(null);
+  const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
+    send || answer ? `/documents?entityType=project&entityId=${p.id}` : null,
+  );
+  const r = reg.data;
+  if (!r)
+    return reg.error ? (
+      <Card title="Submittal register">
+        <ErrorText error={reg.error} />
+      </Card>
+    ) : null;
+  const live = !['closed', 'cancelled'].includes(p.status);
+  const edit = canEdit && live;
+  const call = (path: string, body: object = {}, method = 'POST') =>
+    action.run(async () => {
+      reg.setData(await api<SubmittalRegister>(path, { method, body: JSON.stringify(body) }));
+      return true;
+    });
+  const rows = showAll ? r.items : r.items.filter((i) => i.latest);
+  const older = r.items.length - r.items.filter((i) => i.latest).length;
+  const fileOptions = (
+    <>
+      <option value="">Choose a file on the project…</option>
+      {(docs.data ?? []).map((d) => (
+        <option key={d.id} value={d.id}>
+          {d.file_name}
+          {d.category ? ` (${d.category})` : ''}
+        </option>
+      ))}
+    </>
+  );
+  const waive = async () => {
+    const note = await ask('No customer drawing approval needed', {
+      label: 'Why (standard product, supply only…)',
+      required: true,
+      multiline: true,
+      confirm: 'Record',
+    });
+    if (note) await call(`/projects/${p.id}/drawing-approval`, { required: false, note }, 'PUT');
+  };
+  return (
+    <Card
+      title="Submittal register"
+      actions={
+        older > 0 && (
+          <button className="link" onClick={() => setShowAll(!showAll)}>
+            {showAll ? 'Latest revisions only' : `Show all revisions (${older} older)`}
+          </button>
+        )
+      }
+    >
+      {r.gate.waived ? (
+        <p className="muted small">
+          No customer drawing approval needed: {r.drawings_note}
+          {r.drawings_set_by_name && ` (recorded by ${r.drawings_set_by_name}`}
+          {r.drawings_set_at &&
+            `${r.drawings_set_by_name ? ', ' : ' ('}${date(r.drawings_set_at)})`}
+          {canManage && live && (
+            <>
+              {' '}
+              <button
+                className="link"
+                disabled={action.busy}
+                onClick={() =>
+                  void call(`/projects/${p.id}/drawing-approval`, { required: true }, 'PUT')
+                }
+              >
+                The customer approves drawings after all
+              </button>
+            </>
+          )}
+        </p>
+      ) : r.gate.ok ? (
+        <p className="small">
+          Shop drawings approved by the customer: procurement (stage 3) and production can go ahead.
+        </p>
+      ) : (
+        <p className="warning small">
+          {r.gate.reason}. Procurement (stage 3) and production wait for the customer&apos;s
+          approval (code A or B).
+          {canManage && live && (
+            <>
+              {' '}
+              <button className="link" disabled={action.busy} onClick={() => void waive()}>
+                No drawing approval needed…
+              </button>
+            </>
+          )}
+        </p>
+      )}
+      {rows.length > 0 && (
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Number</th>
+              <th>What</th>
+              <th>Sent</th>
+              <th>Reply due</th>
+              <th>Customer&apos;s answer</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => {
+              const st = SUBMITTAL_STATUS[s.status] ?? { label: s.status, tone: s.status };
+              return (
+                <tr key={s.id} className={s.latest ? undefined : 'muted'}>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    {s.number}
+                    <div className="muted small">Rev {s.revision}</div>
+                  </td>
+                  <td>
+                    {s.title}
+                    <div className="muted small">
+                      {SUBMITTAL_KINDS[s.kind] ?? s.kind}
+                      {s.product_sku ? ` · ${s.product_sku}` : ''}
+                    </div>
+                  </td>
+                  <td>
+                    {s.submitted_on ? date(s.submitted_on) : '–'}
+                    {s.document_name && <div className="muted small">{s.document_name}</div>}
+                  </td>
+                  <td>
+                    {s.due_on ? date(s.due_on) : '–'}
+                    {s.overdue && (
+                      <div>
+                        <span className="status status-overdue">Overdue</span>
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    <span className={`status status-${st.tone}`}>{st.label}</span>
+                    {s.responded_on && (
+                      <div className="muted small">
+                        {date(s.responded_on)}
+                        {s.response_by && ` · ${s.response_by}`}
+                        {s.response_document_name && ` · ${s.response_document_name}`}
+                      </div>
+                    )}
+                    {s.response_note && <div className="small pre">{s.response_note}</div>}
+                  </td>
+                  <td>
+                    {edit && s.latest && s.status === 'draft' && (
+                      <button
+                        className="link"
+                        disabled={action.busy}
+                        onClick={() => {
+                          setAnswer(null);
+                          setSend({ id: s.id, documentId: '', submittedOn: todayIso(), dueOn: '' });
+                        }}
+                      >
+                        Send…
+                      </button>
+                    )}
+                    {edit && s.status === 'submitted' && (
+                      <button
+                        className="link"
+                        disabled={action.busy}
+                        onClick={() => {
+                          setSend(null);
+                          setAnswer({
+                            id: s.id,
+                            status: 'approved',
+                            respondedOn: todayIso(),
+                            responseBy: '',
+                            note: '',
+                            documentId: '',
+                          });
+                        }}
+                      >
+                        Record answer…
+                      </button>
+                    )}
+                    {edit &&
+                      s.latest &&
+                      ['approved_as_noted', 'revise_resubmit', 'rejected'].includes(s.status) && (
+                        <button
+                          className="link"
+                          disabled={action.busy}
+                          onClick={() => void call(`/projects/submittals/${s.id}/revise`)}
+                        >
+                          New revision
+                        </button>
+                      )}
+                    {edit && ['draft', 'submitted'].includes(s.status) && (
+                      <button
+                        className="link"
+                        disabled={action.busy}
+                        onClick={async () => {
+                          const reason = await ask(`Withdraw ${s.number} rev ${s.revision}`, {
+                            label: 'Why is it no longer needed?',
+                            required: true,
+                            confirm: 'Withdraw',
+                          });
+                          if (reason)
+                            await call(`/projects/submittals/${s.id}/withdraw`, { reason });
+                        }}
+                      >
+                        Withdraw…
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {!rows.length && (
+        <p className="muted small">
+          Nothing sent to the customer yet. Record each shop drawing, technical submittal, sample or
+          method statement here, file the document under Files, and record the customer&apos;s
+          answer when it comes back.
+        </p>
+      )}
+      {send && (
+        <div className="grid">
+          <Field label="File sent (filed on the project)">
+            <select
+              value={send.documentId}
+              onChange={(e) => setSend({ ...send, documentId: e.target.value })}
+            >
+              {fileOptions}
+            </select>
+          </Field>
+          <Field label="Date sent">
+            <input
+              type="date"
+              value={send.submittedOn}
+              onChange={(e) => setSend({ ...send, submittedOn: e.target.value })}
+            />
+          </Field>
+          <Field label="Reply due (default 14 days)">
+            <input
+              type="date"
+              value={send.dueOn}
+              onChange={(e) => setSend({ ...send, dueOn: e.target.value })}
+            />
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !send.documentId}
+              onClick={async () => {
+                const ok = await call(`/projects/submittals/${send.id}/submit`, {
+                  documentId: send.documentId,
+                  submittedOn: send.submittedOn || null,
+                  dueOn: send.dueOn || null,
+                });
+                if (ok) setSend(null);
+              }}
+            >
+              Record as sent
+            </button>
+            <button onClick={() => void docs.reload()}>Refresh files</button>
+            <button onClick={() => setSend(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {answer && (
+        <div className="grid">
+          <Field label="Customer's answer">
+            <select
+              value={answer.status}
+              onChange={(e) => setAnswer({ ...answer, status: e.target.value })}
+            >
+              {ANSWERS.map((a) => (
+                <option key={a} value={a}>
+                  {SUBMITTAL_STATUS[a].label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Date of the reply">
+            <input
+              type="date"
+              value={answer.respondedOn}
+              onChange={(e) => setAnswer({ ...answer, respondedOn: e.target.value })}
+            />
+          </Field>
+          <Field label="Answered by (customer or consultant)">
+            <input
+              value={answer.responseBy}
+              onChange={(e) => setAnswer({ ...answer, responseBy: e.target.value })}
+            />
+          </Field>
+          <Field
+            label={
+              answer.status === 'approved' || answer.status === 'approved_as_noted'
+                ? "The customer's reply (stamped drawing, letter or email)"
+                : "The customer's reply, if on paper"
+            }
+          >
+            <select
+              value={answer.documentId}
+              onChange={(e) => setAnswer({ ...answer, documentId: e.target.value })}
+            >
+              {fileOptions}
+            </select>
+          </Field>
+          <Field label="Their comments" wide>
+            <textarea
+              rows={2}
+              value={answer.note}
+              onChange={(e) => setAnswer({ ...answer, note: e.target.value })}
+            />
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={
+                action.busy ||
+                (['approved', 'approved_as_noted'].includes(answer.status) && !answer.documentId) ||
+                (answer.status !== 'approved' && !answer.note.trim())
+              }
+              onClick={async () => {
+                const ok = await call(`/projects/submittals/${answer.id}/answer`, {
+                  status: answer.status,
+                  respondedOn: answer.respondedOn || null,
+                  responseBy: answer.responseBy.trim() || null,
+                  note: answer.note.trim() || null,
+                  documentId: answer.documentId || null,
+                });
+                if (ok) setAnswer(null);
+              }}
+            >
+              Record answer
+            </button>
+            <button onClick={() => void docs.reload()}>Refresh files</button>
+            <button onClick={() => setAnswer(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      {edit && !create && !send && !answer && (
+        <button onClick={() => setCreate({ kind: 'shop_drawing', title: '', productId: '' })}>
+          New submittal
+        </button>
+      )}
+      {create && (
+        <div className="grid">
+          <Field label="Type">
+            <select
+              value={create.kind}
+              onChange={(e) => setCreate({ ...create, kind: e.target.value })}
+            >
+              {Object.entries(SUBMITTAL_KINDS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Title">
+            <input
+              value={create.title}
+              placeholder="e.g. Shop drawings, main LED screen"
+              onChange={(e) => setCreate({ ...create, title: e.target.value })}
+            />
+          </Field>
+          <Field label="For product">
+            <select
+              value={create.productId}
+              onChange={(e) => setCreate({ ...create, productId: e.target.value })}
+            >
+              <option value="">The whole project</option>
+              {r.products.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.sku} · {x.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !create.title.trim()}
+              onClick={async () => {
+                const ok = await call(`/projects/${p.id}/submittals`, {
+                  kind: create.kind,
+                  title: create.title.trim(),
+                  productId: create.productId || null,
+                });
+                if (ok) setCreate(null);
+              }}
+            >
+              Add to the register
+            </button>
+            <button onClick={() => setCreate(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </Card>
+  );
+}
+
+/** One item a draft variation adds or omits (PRJ-2). */
+interface ItemChange {
+  kind: 'omit' | 'more' | 'new';
+  orderLineId: string;
+  productId: string;
+  description: string;
+  quantity: string;
+  unitPrice: string;
+  unitCost: string;
+}
+const itemChangeReady = (l: ItemChange) =>
+  Number(l.quantity) > 0 &&
+  (l.kind === 'new'
+    ? // A described item needs its cost; a product's comes from the item master.
+      (l.productId ? true : !!l.description.trim() && !!l.unitCost) && !!l.unitPrice
+    : !!l.orderLineId);
+const itemChangeBody = (l: ItemChange) =>
+  l.kind === 'new'
+    ? {
+        productId: l.productId || null,
+        description: l.description.trim() || null,
+        quantityChange: l.quantity,
+        unitPrice: l.unitPrice,
+        unitCost: l.unitCost || null,
+      }
+    : {
+        salesOrderLineId: l.orderLineId,
+        quantityChange: l.kind === 'omit' ? `-${l.quantity}` : l.quantity,
+        ...(l.kind === 'more' && l.unitPrice && { unitPrice: l.unitPrice }),
+        ...(l.kind === 'more' && l.unitCost && { unitCost: l.unitCost }),
+      };
+const itemsTotal = (lines: ItemChange[], orderLines: OrderLine[]) =>
+  lines.reduce((sum, l) => {
+    const ol = orderLines.find((o) => o.id === l.orderLineId);
+    const price = Number(
+      l.kind === 'omit' ? (ol?.unit_price ?? 0) : l.unitPrice || ol?.unit_price || 0,
+    );
+    return sum + (l.kind === 'omit' ? -1 : 1) * Number(l.quantity || 0) * price;
+  }, 0);
+
+function ItemChanges({
+  lines,
+  orderLines,
+  products,
+  onChange,
+}: {
+  lines: ItemChange[];
+  orderLines: OrderLine[];
+  products: { id: string; sku: string; name: string }[];
+  onChange: (lines: ItemChange[]) => void;
+}) {
+  const set = (i: number, patch: Partial<ItemChange>) =>
+    onChange(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  return (
+    <div style={{ gridColumn: '1 / -1' }}>
+      <div className="muted small">
+        Items that change: an omission takes from an order line (credited at the order price), an
+        addition becomes a new order line. Leave this empty for a lump sum (extra site days, a
+        design change fee).
+      </div>
+      {lines.length > 0 && (
+        <table className="lines">
+          <thead>
+            <tr>
+              <th>Change</th>
+              <th>Item</th>
+              <th className="num">Quantity</th>
+              <th className="num">Price per unit</th>
+              <th className="num">Cost per unit</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, i) => {
+              const ol = orderLines.find((o) => o.id === l.orderLineId);
+              return (
+                <tr key={i}>
+                  <td>
+                    <select
+                      aria-label="Change"
+                      value={l.kind}
+                      onChange={(e) =>
+                        set(i, { kind: e.target.value as ItemChange['kind'], unitPrice: '' })
+                      }
+                    >
+                      <option value="omit">Omit from the order</option>
+                      <option value="more">More of an order line</option>
+                      <option value="new">New item</option>
+                    </select>
+                  </td>
+                  <td>
+                    {l.kind === 'new' ? (
+                      <>
+                        <select
+                          aria-label="Product"
+                          value={l.productId}
+                          onChange={(e) => set(i, { productId: e.target.value })}
+                        >
+                          <option value="">No product (describe it)</option>
+                          {products.map((x) => (
+                            <option key={x.id} value={x.id}>
+                              {x.sku} · {x.name}
+                            </option>
+                          ))}
+                        </select>
+                        {!l.productId && (
+                          <input
+                            aria-label="Description"
+                            placeholder="Description"
+                            value={l.description}
+                            onChange={(e) => set(i, { description: e.target.value })}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <select
+                        aria-label="Order line"
+                        value={l.orderLineId}
+                        onChange={(e) => set(i, { orderLineId: e.target.value })}
+                      >
+                        <option value="">Choose an order line…</option>
+                        {orderLines.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.line_no} · {o.model ?? o.description} · {plain(o.quantity)} {o.uom}
+                            {Number(o.delivered_qty) > 0
+                              ? ` (${plain(o.delivered_qty)} delivered)`
+                              : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </td>
+                  <td className="num">
+                    <input
+                      aria-label="Quantity"
+                      inputMode="decimal"
+                      value={l.quantity}
+                      onChange={(e) => set(i, { quantity: e.target.value })}
+                    />
+                  </td>
+                  <td className="num">
+                    {l.kind === 'omit' ? (
+                      money(ol?.unit_price)
+                    ) : (
+                      <input
+                        aria-label="Price per unit"
+                        inputMode="decimal"
+                        placeholder={l.kind === 'more' ? (ol?.unit_price ?? '') : ''}
+                        value={l.unitPrice}
+                        onChange={(e) => set(i, { unitPrice: e.target.value })}
+                      />
+                    )}
+                  </td>
+                  <td className="num">
+                    {l.kind === 'omit' ? (
+                      <span className="muted small">order cost</span>
+                    ) : (
+                      <input
+                        aria-label="Cost per unit"
+                        inputMode="decimal"
+                        placeholder={l.kind === 'new' && l.productId ? 'item master' : ''}
+                        value={l.unitCost}
+                        onChange={(e) => set(i, { unitCost: e.target.value })}
+                      />
+                    )}
+                  </td>
+                  <td>
+                    <button
+                      className="link"
+                      onClick={() => onChange(lines.filter((_, j) => j !== i))}
+                    >
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <button
+        onClick={() =>
+          onChange([
+            ...lines,
+            {
+              kind: orderLines.length ? 'omit' : 'new',
+              orderLineId: '',
+              productId: '',
+              description: '',
+              quantity: '1',
+              unitPrice: '',
+              unitCost: '',
+            },
+          ])
+        }
+      >
+        Add an item change
+      </button>
+    </div>
+  );
+}
+
 /** Variation orders (G9): numbered changes after the order, approved like a quote. */
 function VariationsCard({
   project: p,
@@ -1708,10 +2416,13 @@ function VariationsCard({
     costChange: string;
     customerReference: string;
     customerDocumentId: string;
+    lines: ItemChange[];
   }>(null);
   const docs = useApi<{ id: string; file_name: string; category: string | null }[]>(
     form ? `/documents?entityType=project&entityId=${p.id}` : null,
   );
+  const products = useProducts(!!form);
+  const orderLines = (p.order_lines ?? []).filter((l) => Number(l.quantity) > 0);
   const live = ['active', 'on_hold'].includes(p.status);
   const list = p.variations ?? [];
   if (!list.length && !(canManage && live)) return null;
@@ -1722,8 +2433,9 @@ function VariationsCard({
     <Card title="Variation orders">
       <p className="muted small">
         A change after the order needs the customer&apos;s written instruction and the same approval
-        as a quotation. Once approved it adds to the budget and contract, and an addition gets its
-        own milestone to invoice.
+        as a quotation. Once approved it adds to the budget and contract, an addition gets its own
+        milestone to invoice, and the items it adds or omits change the sales order (so production,
+        delivery and invoicing follow).
       </p>
       {list.length > 0 && (
         <table className="lines">
@@ -1745,6 +2457,20 @@ function VariationsCard({
                   {v.title}
                   {v.customer_reference && (
                     <span className="muted small"> · {v.customer_reference}</span>
+                  )}
+                  {v.lines?.length > 0 && (
+                    <ul className="muted small">
+                      {v.lines.map((l) => (
+                        <li key={l.id}>
+                          {Number(l.quantity_change) > 0 ? '+' : '−'}
+                          {plain(String(Math.abs(Number(l.quantity_change))))} {l.uom} ·{' '}
+                          {l.product_sku ?? l.model ?? l.description}
+                          {l.order_line_no
+                            ? ` (order line ${l.order_line_no})`
+                            : ' (new line)'} @ {money(l.unit_price)}
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </td>
                 <td className="num">{money(v.price_change)}</td>
@@ -1808,6 +2534,7 @@ function VariationsCard({
               costChange: '',
               customerReference: '',
               customerDocumentId: '',
+              lines: [],
             })
           }
         >
@@ -1822,18 +2549,32 @@ function VariationsCard({
               onChange={(e) => setForm({ ...form, title: e.target.value })}
             />
           </Field>
-          <Field label="Price change, AED ex VAT (negative for an omission)">
-            <input
-              value={form.priceChange}
-              onChange={(e) => setForm({ ...form, priceChange: e.target.value })}
-            />
-          </Field>
-          <Field label="Cost change, AED">
-            <input
-              value={form.costChange}
-              onChange={(e) => setForm({ ...form, costChange: e.target.value })}
-            />
-          </Field>
+          {form.lines.length === 0 ? (
+            <>
+              <Field label="Price change, AED ex VAT (negative for an omission)">
+                <input
+                  value={form.priceChange}
+                  onChange={(e) => setForm({ ...form, priceChange: e.target.value })}
+                />
+              </Field>
+              <Field label="Cost change, AED">
+                <input
+                  value={form.costChange}
+                  onChange={(e) => setForm({ ...form, costChange: e.target.value })}
+                />
+              </Field>
+            </>
+          ) : (
+            <Field label="Price change, ex VAT (from the items)">
+              <input readOnly value={money(String(itemsTotal(form.lines, orderLines)))} />
+            </Field>
+          )}
+          <ItemChanges
+            lines={form.lines}
+            orderLines={orderLines}
+            products={products}
+            onChange={(lines) => setForm({ ...form, lines })}
+          />
           <Field label="Customer reference (letter, email, VO no.)">
             <input
               value={form.customerReference}
@@ -1856,13 +2597,22 @@ function VariationsCard({
           <div className="buttons">
             <button
               className="primary"
-              disabled={action.busy || !form.title.trim() || !form.priceChange.trim()}
+              disabled={
+                action.busy ||
+                !form.title.trim() ||
+                (form.lines.length === 0 && !form.priceChange.trim()) ||
+                form.lines.some((l) => !itemChangeReady(l))
+              }
               onClick={() =>
                 action.run(async () => {
                   await post(`/projects/${p.id}/variations`, {
                     title: form.title.trim(),
-                    priceChange: form.priceChange.trim(),
-                    costChange: form.costChange.trim() || '0',
+                    ...(form.lines.length
+                      ? { lines: form.lines.map(itemChangeBody) }
+                      : {
+                          priceChange: form.priceChange.trim(),
+                          costChange: form.costChange.trim() || '0',
+                        }),
                     customerReference: form.customerReference.trim() || null,
                     customerDocumentId: form.customerDocumentId || null,
                   });

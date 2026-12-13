@@ -12,12 +12,12 @@ import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
 import type { DB } from '../../database/schema';
-import { rethrowUnique } from '../../common/db-errors';
 import { isUuid, likePattern, loose } from '../../common/columns';
 import type { RequestContext } from '../../common/auth-context';
 import { ApprovalsService } from '../approvals/approvals.service';
 import { AuditService, diff } from '../audit/audit.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
+import { ItemMasterService } from './item-master.service';
 
 type Row = Record<string, unknown>;
 
@@ -32,7 +32,15 @@ export interface BomLineInput {
 export interface RolledCost {
   /** Unit cost in the company currency, or null when a cost is missing. */
   unitCost: string | null;
-  source: 'bom' | 'standard_cost' | 'missing';
+  /**
+   * bom: rolled up from the released BoM; standard_cost: Manufacturing's
+   * standard cost; purchase_price: supplier price after discount (for an own
+   * product: the cost carried over from the costing sheets until a standard
+   * cost is set); missing: no cost found.
+   */
+  source: 'bom' | 'standard_cost' | 'purchase_price' | 'missing';
+  /** The company currency the cost is in. */
+  currency: string;
   /** SKUs with no cost anywhere in the structure. */
   missing: string[];
 }
@@ -40,6 +48,8 @@ export interface RolledCost {
 interface ProductCostRow {
   id: string;
   sku: string;
+  is_manufactured: boolean;
+  purchase_price: string | null;
   standard_cost: string | null;
   cost_currency: string;
   supplier_discount_pct: string;
@@ -63,6 +73,7 @@ export class EngineeringService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly approvals: ApprovalsService,
     private readonly settings: SalesSettingsService,
+    private readonly items: ItemMasterService,
   ) {}
 
   onModuleInit() {
@@ -97,7 +108,7 @@ export class EngineeringService implements OnModuleInit {
   // Products
   // -------------------------------------------------------------------------
 
-  listProducts(companyId: string, f: { search?: string; kind?: string; status?: string }) {
+  async listProducts(companyId: string, f: { search?: string; kind?: string; status?: string }) {
     let q = this.db
       .selectFrom('products as p')
       .selectAll('p')
@@ -114,11 +125,20 @@ export class EngineeringService implements OnModuleInit {
       .limit(1000);
     if (f.search) {
       const like = likePattern(f.search);
-      q = q.where((eb) => eb.or([eb('p.sku', 'ilike', like), eb('p.name', 'ilike', like)]));
+      q = q.where((eb) =>
+        eb.or([
+          eb('p.sku', 'ilike', like),
+          eb('p.name', 'ilike', like),
+          eb('p.item_code', 'ilike', like),
+          eb('p.mpn', 'ilike', like),
+          eb('p.part_number', 'ilike', like),
+        ]),
+      );
     }
     if (f.kind) q = q.where('p.kind', '=', f.kind as never);
     if (f.status) q = q.where('p.status', '=', f.status as never);
-    return q.execute();
+    const [rows, dups] = await Promise.all([q.execute(), this.items.duplicateCounts(companyId)]);
+    return rows.map((r) => ({ ...r, possible_duplicates: dups.get(r.id) ?? 0 }));
   }
 
   async getProduct(companyId: string, id: string) {
@@ -154,17 +174,45 @@ export class EngineeringService implements OnModuleInit {
       .where('b.status', 'in', ['released', 'draft', 'in_review', 'approved'])
       .orderBy('p.sku')
       .execute();
-    const cost = await this.rolledCost(companyId, id);
-    return { ...product, boms, used_in: usedIn, rolled_cost: cost };
+    const [cost, duplicates, extra] = await Promise.all([
+      this.rolledCost(companyId, id),
+      this.items.possibleDuplicates(companyId, product),
+      this.db
+        .selectFrom('products as p')
+        .leftJoin('users as u', 'u.id', 'p.standard_cost_set_by')
+        .leftJoin('products as d', 'd.id', 'p.duplicate_of')
+        .leftJoin('product_families as f', (j) =>
+          j.onRef('f.company_id', '=', 'p.company_id').onRef('f.code', '=', 'p.family'),
+        )
+        .select([
+          'u.display_name as standard_cost_set_by_name',
+          'd.item_code as duplicate_of_item_code',
+          'd.sku as duplicate_of_sku',
+          'f.name as family_name',
+          'f.is_software as family_is_software',
+        ])
+        .where('p.id', '=', id)
+        .executeTakeFirstOrThrow(),
+    ]);
+    return {
+      ...product,
+      ...extra,
+      boms,
+      used_in: usedIn,
+      rolled_cost: cost,
+      duplicate_candidates: duplicates,
+    };
   }
 
-  async createProduct(ctx: RequestContext, values: Row) {
+  async createProduct(ctx: RequestContext, values: Row, partNumber?: string | null) {
+    const companyId = ctx.companyId!;
     return this.db
       .transaction()
       .execute(async (trx) => {
+        const checked = await this.items.prepare(trx, companyId, null, values, partNumber);
         const row = await trx
           .insertInto('products')
-          .values(loose({ ...values, company_id: ctx.companyId!, created_by: ctx.user!.id }))
+          .values(loose({ ...checked, company_id: companyId, created_by: ctx.user!.id }))
           .returningAll()
           .executeTakeFirstOrThrow();
         await this.audit.record(trx, ctx, {
@@ -175,19 +223,18 @@ export class EngineeringService implements OnModuleInit {
         });
         return row;
       })
-      .catch((e) => rethrowUnique(e, `SKU '${values.sku}' already exists`));
+      .catch((e) => this.items.explainConflict(companyId, values, e));
   }
 
-  async updateProduct(ctx: RequestContext, id: string, patch: Row) {
+  async updateProduct(ctx: RequestContext, id: string, patch: Row, partNumber?: string | null) {
+    const companyId = ctx.companyId!;
     const before = await this.db
       .selectFrom('products')
       .selectAll()
       .where('id', '=', id)
-      .where('company_id', '=', ctx.companyId!)
+      .where('company_id', '=', companyId)
       .executeTakeFirst();
     if (!before) throw new NotFoundException('Product not found');
-    const changes = diff(before as unknown as Row, patch);
-    if (!changes.changed) return before;
     if (patch.tracking !== undefined && patch.tracking !== before.tracking) {
       // Lots and serials are recorded on every stock move; switching the
       // tracking mode with stock history would leave the ledger inconsistent.
@@ -205,9 +252,18 @@ export class EngineeringService implements OnModuleInit {
     return this.db
       .transaction()
       .execute(async (trx) => {
+        const locked = await trx
+          .selectFrom('products')
+          .selectAll()
+          .where('id', '=', id)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const checked = await this.items.prepare(trx, companyId, locked, patch, partNumber);
+        const changes = diff(locked as unknown as Row, checked);
+        if (!changes.changed) return locked;
         const row = await trx
           .updateTable('products')
-          .set(loose({ ...patch, updated_at: new Date() }))
+          .set(loose({ ...checked, updated_at: new Date() }))
           .where('id', '=', id)
           .returningAll()
           .executeTakeFirstOrThrow();
@@ -220,7 +276,7 @@ export class EngineeringService implements OnModuleInit {
         });
         return row;
       })
-      .catch((e) => rethrowUnique(e, `SKU '${patch.sku}' already exists`));
+      .catch((e) => this.items.explainConflict(companyId, { ...before, ...patch }, e));
   }
 
   // -------------------------------------------------------------------------
@@ -575,14 +631,16 @@ export class EngineeringService implements OnModuleInit {
     return {
       unitCost: missing.size ? null : cost.toDecimalPlaces(6).toFixed(6),
       source: missing.size ? 'missing' : 'bom',
+      currency: company.base_currency,
       missing: [...missing],
     };
   }
 
   /**
-   * Unit cost of a product in the company currency: the released BoM
-   * rolled up, or the purchase cost (after supplier discount) for bought-in
-   * items. Used to prefill quotation lines.
+   * Unit cost of a product in the company currency, used to prefill
+   * quotation lines: the released BoM rolled up; else, for an own product,
+   * Manufacturing's standard cost; else the purchase price after supplier
+   * discount (see itemCost).
    */
   async rolledCost(companyId: string, productId: string): Promise<RolledCost> {
     const released = await this.releasedBom(this.db, productId);
@@ -595,14 +653,32 @@ export class EngineeringService implements OnModuleInit {
       .executeTakeFirstOrThrow();
     const p = await this.db
       .selectFrom('products')
-      .select(['id', 'sku', 'standard_cost', 'cost_currency', 'supplier_discount_pct'])
+      .select([
+        'id',
+        'sku',
+        'is_manufactured',
+        'purchase_price',
+        'standard_cost',
+        'cost_currency',
+        'supplier_discount_pct',
+      ])
       .where('id', '=', productId)
       .executeTakeFirstOrThrow();
     const missing = new Set<string>();
-    const c = this.purchaseCost(p, rates, company.base_currency, missing);
+    const c = this.itemCost(p, rates, company.base_currency, missing);
     return missing.size
-      ? { unitCost: null, source: 'missing', missing: [...missing] }
-      : { unitCost: c.toDecimalPlaces(6).toFixed(6), source: 'standard_cost', missing: [] };
+      ? {
+          unitCost: null,
+          source: 'missing',
+          currency: company.base_currency,
+          missing: [...missing],
+        }
+      : {
+          unitCost: c.cost.toDecimalPlaces(6).toFixed(6),
+          source: c.source,
+          currency: company.base_currency,
+          missing: [],
+        };
   }
 
   private async costOfBom(
@@ -623,10 +699,12 @@ export class EngineeringService implements OnModuleInit {
       const child = await this.releasedBom(this.db, l.component_product_id);
       const unit = child
         ? await this.costOfBom(child.id, rates, base, missing, depth + 1)
-        : this.purchaseCost(
+        : this.itemCost(
             {
               id: l.component_product_id,
               sku: l.sku,
+              is_manufactured: l.is_manufactured,
+              purchase_price: l.purchase_price,
               standard_cost: l.standard_cost,
               cost_currency: l.cost_currency,
               supplier_discount_pct: l.supplier_discount_pct,
@@ -634,7 +712,7 @@ export class EngineeringService implements OnModuleInit {
             rates,
             base,
             missing,
-          );
+          ).cost;
       const qty = new Decimal(l.quantity).times(
         new Decimal(1).plus(new Decimal(l.scrap_pct).div(100)),
       );
@@ -643,24 +721,37 @@ export class EngineeringService implements OnModuleInit {
     return total.div(bom.base_quantity);
   }
 
-  private purchaseCost(
+  /**
+   * Unit cost of an item without a released BoM, in the company currency
+   * (ENG-4). Own products: Manufacturing's standard cost, else the cost
+   * carried over from the costing sheets (held as purchase price) until a
+   * standard cost is set. Bought-in items: the purchase price after supplier
+   * discount, else a standard cost if one was set.
+   */
+  private itemCost(
     p: ProductCostRow,
     rates: Record<string, string>,
     base: string,
     missing: Set<string>,
-  ): Decimal {
-    if (p.standard_cost === null) {
+  ): { cost: Decimal; source: 'standard_cost' | 'purchase_price' } {
+    const standard = { cost: new Decimal(p.standard_cost ?? 0), source: 'standard_cost' as const };
+    if (p.is_manufactured && p.standard_cost !== null) return standard;
+    if (p.purchase_price === null) {
+      if (p.standard_cost !== null) return standard;
       missing.add(p.sku);
-      return new Decimal(0);
+      return { cost: new Decimal(0), source: 'purchase_price' };
     }
     const rate = p.cost_currency === base ? '1' : rates[p.cost_currency];
     if (!rate) {
       missing.add(`${p.sku} (no ${p.cost_currency} rate)`);
-      return new Decimal(0);
+      return { cost: new Decimal(0), source: 'purchase_price' };
     }
-    return new Decimal(p.standard_cost)
-      .times(new Decimal(1).minus(new Decimal(p.supplier_discount_pct).div(100)))
-      .times(rate);
+    return {
+      cost: new Decimal(p.purchase_price)
+        .times(new Decimal(1).minus(new Decimal(p.supplier_discount_pct).div(100)))
+        .times(rate),
+      source: 'purchase_price',
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -677,6 +768,9 @@ export class EngineeringService implements OnModuleInit {
         'p.name',
         'p.uom',
         'p.kind',
+        'p.item_code',
+        'p.is_manufactured',
+        'p.purchase_price',
         'p.standard_cost',
         'p.cost_currency',
         'p.supplier_discount_pct',

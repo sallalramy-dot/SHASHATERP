@@ -5,6 +5,8 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { sql, type Kysely } from 'kysely';
 import type { RequestContext } from '../../common/auth-context';
@@ -12,6 +14,7 @@ import { likePattern, normalizedName } from '../../common/columns';
 import { DATABASE, Database } from '../../database/database';
 import type { DB, DealStage, LostReasonCode } from '../../database/schema';
 import { AuditService } from '../audit/audit.service';
+import { OneDriveService } from '../onedrive/onedrive.service';
 import { SequencesService } from '../organization/sequences.service';
 import { DEAL_REF, touchDeals } from './deal-activity';
 import { invoiceKey, orderToCash, poKey, type O2cAccess } from './order-to-cash';
@@ -46,6 +49,8 @@ export interface TenderInput {
   masterSheetPath?: string | null;
   salesStage?: DealStage;
   dealType?: 'project' | 'rental';
+  /** Moving a deal out of New is the bid decision (G1): why SHASHAT bids. */
+  bidReason?: string | null;
 }
 
 /** Same integrator: same customer, else the same name ignoring case and punctuation. */
@@ -165,8 +170,13 @@ export const LOST_REASON_LABEL: Record<LostReasonCode, string> = {
   integrator_lost: 'Integrator lost the main contract',
   no_decision: 'No decision / project dropped',
   expired: 'Expired: no PO within a year of the last activity',
+  no_bid: 'No bid (gate G1)',
   other: 'Other',
 };
+
+/** Stages that mean pre-sales work or quoting has started: they need a "bid" decision (G1). */
+const BID_STAGES: DealStage[] = ['presales', 'quoted', 'negotiation'];
+const DECIDE_BID = 'crm.deals.decide_bid';
 
 const READ = ['crm.opportunities.read', 'sales.quotations.read'];
 const MANAGE = ['crm.opportunities.manage', 'sales.quotations.manage'];
@@ -202,6 +212,7 @@ export class TendersService {
     @Inject(DATABASE) private readonly db: Database,
     private readonly audit: AuditService,
     private readonly sequences: SequencesService,
+    @Optional() private readonly onedrive?: OneDriveService,
   ) {}
 
   private assert(ctx: RequestContext, perms: string[]) {
@@ -236,6 +247,7 @@ export class TendersService {
         't.close_reason',
         't.last_activity_at',
         't.expiry_extended_to',
+        't.bid_decision',
         EXPIRES_ON.as('expires_on'),
         DEAL_REF.as('deal_ref'),
         'w.integrator_name as winner',
@@ -337,8 +349,13 @@ export class TendersService {
     this.assert(ctx, READ);
     const t = await this.db
       .selectFrom('tenders as t')
+      .leftJoin('users as bd', 'bd.id', 't.bid_decided_by')
       .selectAll('t')
-      .select([EXPIRES_ON.as('expires_on'), DEAL_REF.as('deal_ref')])
+      .select([
+        EXPIRES_ON.as('expires_on'),
+        DEAL_REF.as('deal_ref'),
+        'bd.display_name as bid_decided_by_name',
+      ])
       .where('t.company_id', '=', ctx.companyId!)
       .where('t.id', '=', id)
       .executeTakeFirst();
@@ -363,6 +380,12 @@ export class TendersService {
       .execute();
     const bids = await this.bids(this.db, t.id);
     const v = inquiryValue(bids);
+    // The deal's OneDrive folder (DOC-1), to open it from the deal.
+    const folderUrl =
+      t.folder_path && this.onedrive
+        ? ((await this.onedrive.webUrls(ctx.companyId!, [t.folder_path])).get(t.folder_path) ??
+          null)
+        : null;
     const o2c = (
       await this.o2cFor(
         ctx,
@@ -372,6 +395,7 @@ export class TendersService {
     ).get(t.id)!;
     return {
       ...t,
+      folder_web_url: folderUrl,
       bids,
       quotations,
       order_to_cash: o2c,
@@ -433,7 +457,9 @@ export class TendersService {
           company_id: ctx.companyId!,
           number,
           deal_no: number,
-          ...(input.salesStage && { sales_stage: input.salesStage }),
+          // A fresh inquiry starts at New and waits for the bid decision (G1);
+          // one recorded with its bids (an imported tender) has been quoted.
+          sales_stage: input.salesStage ?? (input.bids?.length ? 'quoted' : 'new'),
           ...(input.dealType && { deal_type: input.dealType }),
           title: input.title!.trim(),
           end_client: input.endClient ?? null,
@@ -442,7 +468,9 @@ export class TendersService {
           notes: input.notes ?? null,
           needs_review: input.needsReview ?? false,
           review_note: input.reviewNote ?? null,
-          probability: input.probability ?? 30,
+          probability:
+            input.probability ??
+            (input.salesStage || input.bids?.length ? 30 : STAGE_PROBABILITY.new),
           master_sheet_path: input.masterSheetPath ?? null,
           created_by: ctx.user!.id,
         })
@@ -455,6 +483,15 @@ export class TendersService {
         entityId: t.id,
         after: { ...t, bids: (input.bids ?? []).length },
       });
+      // A new inquiry gets its folder in OneDrive (DOC-1); one recorded with
+      // its bids (an imported tender) already has one from before the ERP.
+      if (!input.bids?.length)
+        await this.onedrive?.requestWrite(trx, {
+          companyId: ctx.companyId!,
+          kind: 'deal_folder',
+          tenderId: t.id,
+          requestedBy: ctx.user!.id,
+        });
       // A bid with a customer PO or invoice on file is the winner.
       const bids = await this.bids(trx, t.id);
       const evidenced = bids.filter(
@@ -499,6 +536,7 @@ export class TendersService {
           .execute();
       return t.id;
     });
+    this.onedrive?.kick(ctx.companyId!);
     return this.get(ctx, id);
   }
 
@@ -526,6 +564,21 @@ export class TendersService {
     set.last_activity_at = new Date();
     await this.db.transaction().execute(async (trx) => {
       const before = await this.lock(trx, ctx, id);
+      const decided =
+        !!input.salesStage &&
+        BID_STAGES.includes(input.salesStage) &&
+        before.bid_decision !== 'bid';
+      // Leaving New is the bid decision (G1): the Sales Manager's, with a reason.
+      if (decided)
+        Object.assign(set, this.bidDecision(ctx, 'bid', input.bidReason, before.deal_no));
+      if (decided)
+        await this.audit.record(trx, ctx, {
+          action: 'tender.bid_decided',
+          entityType: 'tender',
+          entityId: id,
+          before: { bid_decision: before.bid_decision, sales_stage: before.sales_stage },
+          after: { bid_decision: 'bid', reason: set.bid_decision_reason },
+        });
       await trx
         .updateTable('tenders')
         .set({ ...set, updated_at: new Date() })
@@ -542,6 +595,92 @@ export class TendersService {
       });
     });
     return this.get(ctx, id);
+  }
+
+  /**
+   * Gate G1: the Sales Manager decides bid or no-bid, with the reason. A bid
+   * moves a new deal to Pre-sales; a no-bid closes it as lost (no_bid). The
+   * decision is the deal's approval record; quotes under the deal go for
+   * approval only after a bid.
+   */
+  async decideBid(ctx: RequestContext, id: string, decision: 'bid' | 'no_bid', reason: string) {
+    await this.db.transaction().execute(async (trx) => {
+      const t = await this.lock(trx, ctx, id);
+      if (t.status !== 'open') throw new ConflictException(`Deal ${t.deal_no} is ${t.status}`);
+      if (t.bid_decision === 'bid' && decision === 'bid')
+        throw new ConflictException(`Deal ${t.deal_no} already has a bid decision`);
+      const set: Record<string, unknown> = this.bidDecision(ctx, decision, reason, t.deal_no);
+      if (decision === 'bid' && t.sales_stage === 'new') {
+        set.sales_stage = 'presales';
+        set.probability = STAGE_PROBABILITY.presales;
+      }
+      const now = new Date();
+      if (decision === 'no_bid') {
+        const why = `Deal lost: ${LOST_REASON_LABEL.no_bid}: ${reason.trim()}`;
+        const bids = await trx
+          .updateTable('tender_bids')
+          .set({ outcome: 'lost', outcome_reason: why })
+          .where('tender_id', '=', id)
+          .where('kind', '!=', 'budgetary')
+          .returning(['opportunity_id'])
+          .execute();
+        const opps = bids.map((b) => b.opportunity_id).filter((x): x is string => !!x);
+        if (opps.length)
+          await trx
+            .updateTable('opportunities')
+            .set({ stage: 'lost', probability: 0, closed_at: now, lost_reason: why })
+            .where('id', 'in', opps)
+            .where('stage', 'not in', ['won', 'lost'])
+            .execute();
+        Object.assign(set, {
+          status: 'lost',
+          probability: 0,
+          lost_reason_code: 'no_bid',
+          close_reason: `${LOST_REASON_LABEL.no_bid}: ${reason.trim()}`,
+          closed_at: now,
+        });
+      }
+      await trx
+        .updateTable('tenders')
+        .set({ ...set, last_activity_at: now, updated_at: now })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'tender.bid_decided',
+        entityType: 'tender',
+        entityId: id,
+        before: { bid_decision: t.bid_decision, sales_stage: t.sales_stage, status: t.status },
+        after: { bid_decision: decision, reason: reason.trim() },
+      });
+    });
+    return this.get(ctx, id);
+  }
+
+  /** The columns of a G1 decision, after checking who decides and that a reason is given. */
+  private bidDecision(
+    ctx: RequestContext,
+    decision: 'bid' | 'no_bid',
+    reason: string | null | undefined,
+    dealNo: string,
+  ) {
+    if (!ctx.permissions?.has(DECIDE_BID))
+      throw new ForbiddenException(
+        `Deal ${dealNo} needs the bid/no-bid decision (gate G1) before pre-sales work or a quote: the Sales Manager decides it, with the reason.`,
+      );
+    if (!reason?.trim() || reason.trim().length < 3)
+      throw new UnprocessableEntityException({
+        code: 'bid_reason',
+        message:
+          decision === 'bid'
+            ? 'Say why SHASHAT bids on this deal (gate G1): customer, fit, value, chance.'
+            : 'Say why SHASHAT does not bid on this deal (gate G1).',
+      });
+    return {
+      bid_decision: decision,
+      bid_decision_reason: reason.trim(),
+      bid_decided_by: ctx.user!.id,
+      bid_decided_at: new Date(),
+    };
   }
 
   async addBid(ctx: RequestContext, id: string, b: BidInput) {
@@ -810,6 +949,15 @@ export class TendersService {
           closed_at: null,
           last_activity_at: new Date(),
           updated_at: new Date(),
+          // A deal reopened after a no-bid needs a new bid decision (G1).
+          ...(t.bid_decision === 'no_bid' && {
+            sales_stage: 'new' as const,
+            probability: STAGE_PROBABILITY.new,
+            bid_decision: null,
+            bid_decision_reason: null,
+            bid_decided_by: null,
+            bid_decided_at: null,
+          }),
         })
         .where('id', '=', id)
         .execute();

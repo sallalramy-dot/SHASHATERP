@@ -76,6 +76,7 @@ function describe(action: string, step: string | null) {
     const map: Record<string, string> = {
       submitted: t('submitted it for approval'),
       auto_approved: t('submitted it; approved automatically within limits'),
+      no_rule_matched: t('no approval rule step matched, so it went to a reviewer'),
       approved: t('approved'),
       rejected: t('rejected'),
       returned: t('returned it for changes'),

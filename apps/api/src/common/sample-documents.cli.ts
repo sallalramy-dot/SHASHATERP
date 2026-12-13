@@ -66,7 +66,15 @@ function option(
         'Fine-pitch indoor LED video wall, 6.00 m × 3.375 m (16:9), front-serviceable cabinets, calibrated as one surface at the factory.',
       price_display: 'lump_sum',
       lines: [
-        line(cab, 'LED cabinet 600 × 337.5 mm, die-cast aluminium, front service', 100, cabPrice),
+        {
+          ...line(
+            cab,
+            'LED cabinet 600 × 337.5 mm, die-cast aluminium, front service',
+            100,
+            cabPrice,
+          ),
+          part_number: 'LAWN-0012-A',
+        },
         line('SPR-MOD', 'Spare LED modules and power supplies (3%)', 1, 14500, true),
         line('CAL-01', 'Factory colour and brightness calibration of the full wall', 1, 9500),
       ],

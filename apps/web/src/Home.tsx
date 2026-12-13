@@ -471,8 +471,8 @@ function Brief({ data, currency }: { data: Summary; currency: string }) {
   const pipeline = k.pipeline?.count
     ? say(
         k.pipeline.count,
-        'Open pipeline: 1 opportunity worth {value}, {weighted} weighted.',
-        'Open pipeline: {n} opportunities worth {value}, {weighted} weighted.',
+        'Open pipeline: 1 deal worth {value}, {weighted} weighted.',
+        'Open pipeline: {n} deals worth {value}, {weighted} weighted.',
         { value: money(k.pipeline.value), weighted: money(k.pipeline.weighted) },
       )
     : null;

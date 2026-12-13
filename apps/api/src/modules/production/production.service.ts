@@ -16,6 +16,11 @@ import { AVAILABLE_KINDS, LedgerService, type MoveInput } from '../inventory/led
 import { StockService } from '../inventory/stock.service';
 import { WarehousesService } from '../inventory/warehouses.service';
 import { SequencesService } from '../organization/sequences.service';
+import {
+  assertDrawingsApproved,
+  drawingGate,
+  projectForProduction,
+} from '../projects/drawing-gate';
 
 export interface ProductionOrderInput {
   productId: string;
@@ -122,7 +127,16 @@ export class ProductionService {
       .where('m.move_type', '=', 'production_receipt')
       .orderBy('s.serial_no')
       .execute();
-    return { ...o, components: withStock, serials };
+    // MFG-4: whether the project's drawings let the order be released.
+    const project = await projectForProduction(this.db, ctx.companyId!, o);
+    const drawings = project
+      ? {
+          project_id: project.id,
+          project_code: project.code,
+          ...(await drawingGate(this.db, project.id, o.product_id)),
+        }
+      : null;
+    return { ...o, components: withStock, serials, drawings };
   }
 
   async create(ctx: RequestContext, input: ProductionOrderInput) {
@@ -296,6 +310,15 @@ export class ProductionService {
     await this.db.transaction().execute(async (trx) => {
       const o = await this.lock(trx, ctx.companyId!, id);
       if (o.status !== 'planned') throw new ConflictException(`The order is ${o.status}`);
+      // MFG-4: nothing is built for a project before the customer approves its drawings.
+      const project = await projectForProduction(trx, ctx.companyId!, o);
+      if (project)
+        await assertDrawingsApproved(
+          trx,
+          project.id,
+          `Releasing ${o.number} to production`,
+          o.product_id,
+        );
       await trx
         .updateTable('production_orders')
         .set({

@@ -11,8 +11,9 @@ export type SalesSettings = Selectable<SalesSettingsTable>;
 /**
  * Costing and quotation defaults per company. The starting values come from
  * SHASHAT's QT-571 costing sheet (USD at 3.685, 20 % shipping & duty
- * estimate, 52 % margin, warranty at 9 % of COGS per year with 15 % margin,
- * 30-day validity, 50/50 payment terms). Administrators change them in the
+ * estimate, warranty at 9 % of COGS per year with 15 % margin, 30-day
+ * validity, 50/50 payment terms), except the margin: 50 % on every line
+ * (Rami, 2026-12-01; the sheet had 52 %). Administrators change them in the
  * app; each quotation copies them when it is created, so changing a default
  * never changes a quotation already issued.
  */
@@ -20,7 +21,7 @@ export const SETTINGS_DEFAULTS = {
   fx_rates: { USD: '3.685' },
   default_cost_currency: 'USD',
   default_shipping_pct: '20.0000',
-  default_margin_pct: '52.0000',
+  default_margin_pct: '50.0000',
   min_margin_pct: '30.0000',
   warranty_cost_pct_per_year: '9.0000',
   warranty_margin_pct: '15.0000',

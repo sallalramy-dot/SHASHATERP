@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
+import { ORDER_REVIEW_ITEMS, type OrderReviewKey } from '@shashat/shared';
 import { RecordTimeline } from './Timeline';
 import { EmailButton } from './EmailDocument';
 import { api, currentUserId } from './api';
 import { DataTable, type Column } from './DataTable';
 import { parsePasted } from './excel';
-import { ask, toast } from './feedback';
+import { ask, confirmAction, toast } from './feedback';
 import { t } from './i18n';
 import { Icon } from './icons';
 import { useSheetKeys } from './sheet';
 import { ProposalButton, RecordFiles } from './Presales';
 import { RecordWorkbooks } from './Workbook';
-import { useQuoteWorkbook, WorkbookLinks, writeQuoteToWorkbook } from './QuoteWorkbook';
+import { SheetLinks, SheetPanel, useQuoteSheet } from './QuoteWorkbook';
 import type { Customer } from './Customers';
 import type { Product } from './Products';
 import {
@@ -43,11 +44,32 @@ import {
 // Types (as returned by the API; cost fields are absent without permission)
 // ---------------------------------------------------------------------------
 
+/**
+ * The catalogue item a pasted model names: its SKU, manufacturer part number
+ * (alone or after the brand) or SHASHAT part number, ignoring case, spaces
+ * and punctuation, when exactly one active item matches.
+ */
+function findProduct(products: Product[] | null | undefined, model: string | null | undefined) {
+  const key = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const k = key(model);
+  if (!k || !products) return undefined;
+  const hits = products.filter(
+    (p) =>
+      p.status === 'active' &&
+      [p.sku, p.mpn, p.brand && p.mpn ? p.brand + p.mpn : null, p.part_number].some(
+        (v) => v && key(v) === k,
+      ),
+  );
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
 interface Line {
   id: string;
   product_id: string | null;
-  /** The catalogue SKU of the linked product. */
+  /** The catalogue SKU, item code and SHASHAT part number of the linked product. */
   product_sku?: string | null;
+  product_item_code?: string | null;
+  product_part_number?: string | null;
   model: string | null;
   description: string;
   client_reference: string | null;
@@ -156,6 +178,14 @@ interface Quotation {
     }[];
   } | null;
   warnings: string[];
+  /** Expired, suspended or soon-expiring product certificates on the lines (QUO-3). */
+  certificate_warnings?: {
+    product_id: string;
+    certificate_code: string;
+    kind: 'expired' | 'suspended' | 'expires_before_validity';
+    blocking: boolean;
+    message: string;
+  }[];
   /** Lines taken from a workbook tab that differs from the quote: what to check. */
   lines_review?: string | null;
   lines_checked_at?: string | null;
@@ -541,7 +571,7 @@ export function QuotationPage({
   const [tab, setTab] = useState(0);
   const [converting, setConverting] = useState(false);
   const action = useAction();
-  const wb = useQuoteWorkbook(q?.workbook_path);
+  const sheet = useQuoteSheet(id, q?.number ?? '');
   // Spreadsheet keys on the line tables: Enter/arrows, Ctrl+D, and pasting
   // blocks from Excel (rows past the end become new lines).
   const linesRef = useRef<HTMLDivElement>(null);
@@ -623,7 +653,7 @@ export function QuotationPage({
                 cost_currency: settings.data?.default_cost_currency ?? 'USD',
                 supplier_discount_pct: '0',
                 shipping_pct: settings.data?.default_shipping_pct ?? '20',
-                margin_pct: settings.data?.default_margin_pct ?? '52',
+                margin_pct: settings.data?.default_margin_pct ?? '50',
               }),
               ...line,
             }) as Line,
@@ -666,9 +696,7 @@ export function QuotationPage({
         else if (f === 'model' || f === 'description') line[f] = v;
         else if (Number.isFinite(Number(n(v)))) line[f] = n(v);
       }
-      const p = products.data?.find(
-        (x) => x.sku.toLowerCase() === (line.model ?? '').toLowerCase(),
-      );
+      const p = findProduct(products.data, line.model);
       return {
         ...line,
         product_id: p?.id ?? null,
@@ -699,7 +727,7 @@ export function QuotationPage({
     const rows = parsePasted(text);
     const lines = rows.map((r) => {
       const [model = '', description = '', qty = '1', uom = '', cost = '', currency = ''] = r;
-      const p = products.data?.find((x) => x.sku.toLowerCase() === model.toLowerCase());
+      const p = findProduct(products.data, model);
       const n = (v: string) => v.replace(/[, ]/g, '');
       return {
         product_id: p?.id ?? null,
@@ -721,23 +749,32 @@ export function QuotationPage({
     if (!p) return;
     let cost: Partial<Line> = {};
     if (canCost) {
-      if (p.kind === 'finished_good' || p.kind === 'assembly') {
-        const rolled = await api<{ unitCost: string | null; source: string }>(
+      // Own products: the released BoM or Manufacturing's standard cost, in
+      // the company currency. Otherwise the purchase price with its discount.
+      if (p.is_manufactured || p.kind === 'assembly') {
+        const rolled = await api<{ unitCost: string | null; source: string; currency: string }>(
           `/products/${p.id}/cost`,
         ).catch(() => null);
-        if (rolled?.source === 'bom' && rolled.unitCost)
-          cost = { unit_cost: rolled.unitCost, cost_currency: q.currency };
+        if ((rolled?.source === 'bom' || rolled?.source === 'standard_cost') && rolled.unitCost)
+          cost = {
+            unit_cost: rolled.unitCost,
+            cost_currency: rolled.currency,
+            supplier_discount_pct: '0',
+          };
       }
       if (!cost.unit_cost)
         cost = {
-          unit_cost: p.standard_cost ?? '0',
+          unit_cost: p.purchase_price ?? '0',
           cost_currency: p.cost_currency,
           supplier_discount_pct: p.supplier_discount_pct,
         };
     }
     addLine(si, {
       product_id: p.id,
-      model: p.sku,
+      // Bought-in items print brand + manufacturer part number (docs/standards.md §4).
+      model: !p.is_manufactured && p.brand && p.mpn ? `${p.brand} ${p.mpn}` : p.sku,
+      product_item_code: p.item_code,
+      product_part_number: p.part_number,
       description: p.description || p.name,
       uom: p.uom,
       ...cost,
@@ -799,8 +836,8 @@ export function QuotationPage({
         saved = await put(true);
       }
       setData(saved);
-      // The same edit into the costing workbook, so the quote stays one in both places.
-      if (saved.workbook_path && canCost) await writeQuoteToWorkbook(wb, id, saved.options);
+      // The ERP's costing copy in OneDrive follows by itself (QUO-1).
+      void sheet.reload();
       return saved;
     });
   /** Corrections to what lines say on a sent or accepted quote (prices stay). */
@@ -827,7 +864,27 @@ export function QuotationPage({
           body: JSON.stringify(body),
         }),
       );
+      void sheet.reload();
     });
+  /** Submit for approval; an expired product certificate needs acknowledging first (QUO-3). */
+  const submit = async () => {
+    const blocking = (q.certificate_warnings ?? []).filter((w) => w.blocking);
+    if (!blocking.length) return act('submit');
+    const ok = await confirmAction(t('Submit with a certificate problem?'), {
+      body: (
+        <>
+          <ul>
+            {blocking.map((w) => (
+              <li key={w.message}>{w.message}</li>
+            ))}
+          </ul>
+          <p>{t('The approvers will see this warning on the quotation.')}</p>
+        </>
+      ),
+      confirm: t('Submit anyway'),
+    });
+    if (ok) await act('submit', { acknowledgeCertificates: true });
+  };
   const pdf = (variant: 'customer' | 'internal', optionId?: string) =>
     action.run(() =>
       openPdf(`/quotations/${id}/pdf?variant=${variant}${optionId ? `&optionId=${optionId}` : ''}`),
@@ -865,7 +922,7 @@ export function QuotationPage({
           {q.revision > 0 && <span className="muted"> Rev {q.revision}</span>}
         </h2>
         <Status value={q.status} />
-        <WorkbookLinks wb={wb} canCost={canCost} />
+        <SheetLinks sheet={sheet} canCost={canCost} />
         <span className="grow" />
         {canDetail && detailEdits.length > 0 && (
           <button className="primary" onClick={saveDetails} disabled={action.busy}>
@@ -882,7 +939,7 @@ export function QuotationPage({
           </button>
         )}
         {canManage && q.status === 'draft' && (
-          <button className="primary" onClick={() => act('submit')} disabled={action.busy}>
+          <button className="primary" onClick={submit} disabled={action.busy}>
             Submit for approval
           </button>
         )}
@@ -951,11 +1008,31 @@ export function QuotationPage({
       </div>
       <QuoteSummary q={q} />
       <ErrorText error={action.error} />
+      <SheetPanel
+        sheet={sheet}
+        quoteId={q.id}
+        canCost={canCost}
+        canManage={canManage}
+        onQuote={(n) => (n.id === q.id ? void reload() : go(`/quotations/${n.id}`))}
+      />
       {q.warnings.map((w) => (
         <p key={w} className="warning">
           {w}
         </p>
       ))}
+      {(q.certificate_warnings ?? []).length > 0 && (
+        <div className="warning">
+          <p>
+            <strong>{t('Product certificates')}</strong>{' '}
+            <a href="#/certificates">{t('Open certificates')}</a>
+          </p>
+          <ul>
+            {q.certificate_warnings!.map((w) => (
+              <li key={w.message}>{w.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {toCheck && (
         <div className="warning">
           <p>
@@ -1269,7 +1346,8 @@ export function QuotationPage({
                           />
                           {l.product_sku && (
                             <div className="muted" title="Linked to this product in the catalogue">
-                              SKU {l.product_sku}
+                              {l.product_item_code ?? `SKU ${l.product_sku}`}
+                              {l.product_part_number && ` · ${l.product_part_number}`}
                             </div>
                           )}
                         </td>
@@ -1537,17 +1615,25 @@ function Convert({
   const [delivery, setDelivery] = useState('');
   const [poAmount, setPoAmount] = useState('');
   const [reason, setReason] = useState('');
+  // Order review checklist (G3): each point of the PO against the quote.
+  const [review, setReview] = useState<
+    Partial<Record<OrderReviewKey, { matches: boolean; note: string }>>
+  >({});
   const action = useAction();
   const chosen = quotation.options.find((o) => o.id === optionId);
   const net = Number(chosen?.net_total ?? 0);
   const difference = poAmount ? Number(poAmount) - net : 0;
   const offBy = poAmount && Math.abs(difference) > 0.005;
+  const reviewed = ORDER_REVIEW_ITEMS.every((i) => {
+    const a = review[i.key];
+    return a && (a.matches || a.note.trim());
+  });
   return (
     <Card title="Convert to sales order">
       <p className="muted">
-        Order review: enter the customer's PO as it is written. A PO that differs from the accepted
-        option needs a reason. Attach the PO file (category "Contract / PO") to the order before the
-        project is kicked off.
+        Order review: enter the customer's PO as it is written and compare it with the quote point
+        by point. A PO that differs from the accepted option needs a reason. Attach the PO file
+        (category "Contract / PO") to the order before the project is kicked off.
       </p>
       <div className="grid">
         <Field label="Option the customer accepted">
@@ -1588,11 +1674,62 @@ function Convert({
           </Field>
         )}
       </div>
+      <table className="lines">
+        <thead>
+          <tr>
+            <th>{t('Customer PO against the quote')}</th>
+            <th>{t('Same as quote')}</th>
+            <th>{t('Different')}</th>
+            <th>{t('What differs')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ORDER_REVIEW_ITEMS.map((i) => {
+            const a = review[i.key];
+            const answer = (matches: boolean) =>
+              setReview({ ...review, [i.key]: { matches, note: a?.note ?? '' } });
+            return (
+              <tr key={i.key}>
+                <td>{t(i.label)}</td>
+                <td>
+                  <input
+                    type="radio"
+                    name={`review-${i.key}`}
+                    aria-label={`${i.label}: ${t('same as quote')}`}
+                    checked={a?.matches === true}
+                    onChange={() => answer(true)}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="radio"
+                    name={`review-${i.key}`}
+                    aria-label={`${i.label}: ${t('different')}`}
+                    checked={a?.matches === false}
+                    onChange={() => answer(false)}
+                  />
+                </td>
+                <td>
+                  {a?.matches === false && (
+                    <input
+                      value={a.note}
+                      aria-label={`${i.label}: ${t('what differs')}`}
+                      onChange={(e) =>
+                        setReview({ ...review, [i.key]: { matches: false, note: e.target.value } })
+                      }
+                    />
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
       <ErrorText error={action.error} />
       <div className="buttons">
         <button
           className="primary"
-          disabled={action.busy || !optionId}
+          disabled={action.busy || !optionId || !reviewed}
           onClick={() =>
             action.run(async () => {
               const so = await api<{ id: string }>(`/quotations/${quotation.id}/convert`, {
@@ -1604,6 +1741,11 @@ function Convert({
                   requestedDelivery: delivery || null,
                   customerPoAmount: poAmount || null,
                   poDifferenceReason: offBy ? reason || null : null,
+                  review: ORDER_REVIEW_ITEMS.map((i) => ({
+                    key: i.key,
+                    matches: review[i.key]!.matches,
+                    note: review[i.key]!.matches ? null : review[i.key]!.note.trim(),
+                  })),
                 }),
               });
               onDone(so.id);

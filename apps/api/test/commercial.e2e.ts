@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, bidDecided, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
 
 /**
  * Phase 2 commercial flow against a real database: CRM, products and BoMs,
@@ -60,37 +60,43 @@ describe('commercial modules (e2e)', () => {
         .expect(400);
     });
 
-    it('keeps the pipeline and refuses "lost" without a reason', async () => {
+    it('keeps opportunities as read-only history (CRM-3)', async () => {
       const sales = await as(t, SALES);
-      const o = await sales
+      // One requirement, one deal: new opportunities and edits are refused.
+      const refused = await sales
         .post('/opportunities')
-        .send({
-          customerId,
-          contactId,
+        .send({ customerId, title: 'Indoor LED video wall' })
+        .expect(410);
+      expect(refused.body.message).toMatch(/open a deal/);
+      // An opportunity from before (made here directly, as the go-live did).
+      const o = await t.db
+        .insertInto('opportunities')
+        .values({
+          company_id: t.companyId,
+          number: 'OPP-26-0001',
+          customer_id: customerId,
+          contact_id: contactId,
           title: 'Indoor LED video wall',
-          projectReference: 'SHA-26-001-GULF-IN',
-          estimatedValue: '120000',
+          project_reference: 'SHA-26-001-GULF-IN',
+          stage: 'lead',
+          probability: 10,
+          estimated_value: '120000',
         })
-        .expect(201);
-      expect(o.body.number).toMatch(/^OPP-\d{2}-0001$/);
-      expect(o.body.stage).toBe('lead');
-      opportunityId = o.body.id;
-
-      const lost = await sales
-        .post('/opportunities')
-        .send({ customerId, title: 'Outdoor screen', estimatedValue: '50000' })
-        .expect(201);
-      await sales.patch(`/opportunities/${lost.body.id}`).send({ stage: 'lost' }).expect(422);
-      const closed = await sales
-        .patch(`/opportunities/${lost.body.id}`)
-        .send({ stage: 'lost', lostReason: 'Budget cut' })
-        .expect(200);
-      expect(closed.body.probability).toBe(0);
-      expect(closed.body.closed_at).toBeTruthy();
-
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      opportunityId = o.id;
+      await sales.patch(`/opportunities/${opportunityId}`).send({ stage: 'lost' }).expect(410);
+      const read = await sales.get(`/opportunities/${opportunityId}`).expect(200);
+      expect(read.body).toMatchObject({ number: 'OPP-26-0001', deal: null });
       const pipeline = await sales.get('/opportunities/pipeline').expect(200);
       const lead = pipeline.body.find((s: { stage: string }) => s.stage === 'lead');
       expect(lead).toMatchObject({ count: 1, value: '120000.00', weighted_value: '12000.00' });
+      // Its requirements stay readable but cannot be changed there.
+      await sales.get(`/opportunities/${opportunityId}/requirements`).expect(200);
+      await sales
+        .put(`/opportunities/${opportunityId}/requirements`)
+        .send({ version: 0, data: {} })
+        .expect(410);
     });
 
     it('keeps CRM away from users without CRM permissions', async () => {
@@ -112,7 +118,14 @@ describe('commercial modules (e2e)', () => {
         (
           await eng
             .post('/products')
-            .send({ sku, name: sku, kind, standardCost: cost ?? null, costCurrency: currency })
+            .send({
+              sku,
+              name: sku,
+              kind,
+              purchasePrice: cost ?? null,
+              costCurrency: currency,
+              ...(kind === 'assembly' ? { family: 'LAWN' } : { brand: 'Acme', mpn: sku }),
+            })
             .expect(201)
         ).body.id as string;
       module = await make('MOD-P1.8', 'component', '40');
@@ -120,7 +133,10 @@ describe('commercial modules (e2e)', () => {
       kit = await make('KIT-P1.8', 'assembly');
       cabinet = await make('CAB-P1.8', 'assembly');
       await make('FRAME', 'component', '92.12', 'AED');
-      await eng.post('/products').send({ sku: 'MOD-P1.8', name: 'dup' }).expect(409);
+      await eng
+        .post('/products')
+        .send({ sku: 'MOD-P1.8', name: 'dup', brand: 'Acme', mpn: 'OTHER' })
+        .expect(409);
       const sales = await as(t, SALES);
       await sales.post('/products').send({ sku: 'X1', name: 'x' }).expect(403);
     });
@@ -400,6 +416,34 @@ describe('commercial modules (e2e)', () => {
       expect(again.body.options[0].highlights).toBe('Pixel pitch: 1.5 mm\nBrightness: 800 nits');
     });
 
+    it("needs the Sales Manager's bid decision on the deal first (G1)", async () => {
+      const sales = await as(t, SALES);
+      const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+      const dealId = q.body.deal.id;
+      const blocked = await sales.post(`/quotations/${quotationId}/submit`).send({}).expect(422);
+      expect(blocked.body.code).toBe('bid_decision_needed');
+      // The salesperson cannot decide it, and the decision needs a reason.
+      await sales
+        .post(`/tenders/${dealId}/bid-decision`)
+        .send({ decision: 'bid', reason: 'Known customer, good fit' })
+        .expect(403);
+      const mgr = await as(t, MGR);
+      await mgr.post(`/tenders/${dealId}/bid-decision`).send({ decision: 'bid' }).expect(400);
+      const decided = await mgr
+        .post(`/tenders/${dealId}/bid-decision`)
+        .send({ decision: 'bid', reason: 'Known customer, good fit' })
+        .expect(201);
+      expect(decided.body).toMatchObject({
+        bid_decision: 'bid',
+        bid_decision_reason: 'Known customer, good fit',
+        bid_decided_by_name: expect.any(String),
+      });
+      await mgr
+        .post(`/tenders/${dealId}/bid-decision`)
+        .send({ decision: 'bid', reason: 'Again' })
+        .expect(409);
+    });
+
     it('routes for approval by amount and becomes approved', async () => {
       const sales = await as(t, SALES);
       const submitted = await sales.post(`/quotations/${quotationId}/submit`).send({}).expect(201);
@@ -541,12 +585,49 @@ describe('commercial modules (e2e)', () => {
 
     it('converts the accepted option to a sales order', async () => {
       const sales = await as(t, SALES);
+      const mgr = await as(t, MGR);
       const q = await sales.get(`/quotations/${quotationId}`).expect(200);
       const optionId = q.body.options[0].id;
-      const so = await sales
+      // The order review (G3) is the Sales Manager's, not the salesperson's.
+      await sales
         .post(`/quotations/${quotationId}/convert`)
-        .send({ optionId, customerPoNumber: 'PO-9Y-0091', customerPoDate: '2026-11-20' })
+        .send({ optionId, review: REVIEW_OK })
+        .expect(403);
+      // Order review (G3, SO-1): every point compared with the quote, and
+      // what differs written down.
+      const unreviewed = await mgr
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId })
+        .expect(422);
+      expect(unreviewed.body.code).toBe('order_review');
+      const review = REVIEW_OK.map((r) =>
+        r.key === 'delivery_date' ? { ...r, matches: false } : r,
+      );
+      const silent = await mgr
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId, review })
+        .expect(422);
+      expect(silent.body.message).toMatch(/differs from the quote for delivery date/);
+      const note = 'PO asks for delivery 2 weeks earlier; production confirmed';
+      const made = await mgr
+        .post(`/quotations/${quotationId}/convert`)
+        .send({
+          optionId,
+          customerPoNumber: 'PO-9Y-0091',
+          customerPoDate: '2026-11-20',
+          review: review.map((r) => (r.key === 'delivery_date' ? { ...r, note } : r)),
+        })
         .expect(201);
+      // As the salesperson sees it: selling prices only.
+      const so = await sales.get(`/sales-orders/${made.body.id}`).expect(200);
+      expect(so.body.review_checklist).toContainEqual({
+        key: 'delivery_date',
+        label: 'Delivery date',
+        matches: false,
+        note,
+      });
+      expect(so.body.review_checklist).toHaveLength(5);
+      expect(so.body.reviewed_by_name).toBeTruthy();
       // The deal ID runs through the quote and the order numbers.
       const dealNo = q.body.deal.deal_no;
       expect(q.body.number).toMatch(new RegExp(`^SHA-QT-\\d{2}-${dealNo}-01$`));
@@ -563,7 +644,10 @@ describe('commercial modules (e2e)', () => {
       expect(so.body.lines[0]).not.toHaveProperty('unit_cost');
       expect(so.body.approval_request_id).toBe(q.body.approval.id);
 
-      await sales.post(`/quotations/${quotationId}/convert`).send({ optionId }).expect(409);
+      await mgr
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId, review: REVIEW_OK })
+        .expect(409);
       const after = await sales.get(`/quotations/${quotationId}`).expect(200);
       expect(after.body.status).toBe('accepted');
       expect(after.body.sales_order.number).toBe(so.body.number);
@@ -592,6 +676,7 @@ describe('commercial modules (e2e)', () => {
         .send({ customerId, projectName: 'Small job', options: [{ ...option1, discountPct: '0' }] })
         .expect(201);
       const id = created.body.id;
+      await bidDecided(t, id);
       // Under AED 100,000? No: 134k, so manager + Ops Director again.
       const sub = await est.post(`/quotations/${id}/submit`).send({}).expect(201);
       await (

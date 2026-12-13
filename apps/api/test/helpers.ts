@@ -10,6 +10,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { createDatabase, Database } from '../src/database/database';
 import { migrate } from '../src/database/migrator';
+import { ORDER_REVIEW_ITEMS } from '@shashat/shared';
 import { seed } from '../src/database/seed';
 
 export const TEST_DATABASE_URL =
@@ -106,3 +107,20 @@ export async function createUser(
   }
   return user.id;
 }
+
+/**
+ * Gate G1 for tests that are not about it: the quote's deal is recorded as a
+ * "bid", as the Sales Manager would on the deal page.
+ */
+export async function bidDecided(t: TestContext, quotationId: string) {
+  await t.db
+    .updateTable('tenders')
+    .set({ bid_decision: 'bid', bid_decision_reason: 'Test: bid', bid_decided_at: new Date() })
+    .where('id', 'in', (eb) =>
+      eb.selectFrom('quotations').select('tender_id').where('id', '=', quotationId),
+    )
+    .execute();
+}
+
+/** Order review (G3) where the customer's PO matches the quote on every point. */
+export const REVIEW_OK = ORDER_REVIEW_ITEMS.map((i) => ({ key: i.key, matches: true }));

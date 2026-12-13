@@ -250,10 +250,10 @@ const AR: Record<string, string> = {
   '{n} service tickets are past their SLA.': '{n} تذاكر خدمة تجاوزت مستوى الخدمة.',
   '1 stock item is below its reorder level.': 'صنف واحد دون حد إعادة الطلب.',
   '{n} stock items are below their reorder level.': '{n} أصناف دون حد إعادة الطلب.',
-  'Open pipeline: 1 opportunity worth {value}, {weighted} weighted.':
-    'الفرص المفتوحة: فرصة واحدة بقيمة {value}، والمرجّح {weighted}.',
-  'Open pipeline: {n} opportunities worth {value}, {weighted} weighted.':
-    'الفرص المفتوحة: {n} فرص بقيمة {value}، والمرجّح {weighted}.',
+  'Open pipeline: 1 deal worth {value}, {weighted} weighted.':
+    'الصفقات المفتوحة: صفقة واحدة بقيمة {value}، والمرجّح {weighted}.',
+  'Open pipeline: {n} deals worth {value}, {weighted} weighted.':
+    'الصفقات المفتوحة: {n} صفقات بقيمة {value}، والمرجّح {weighted}.',
   '1 thing needs attention today.': 'أمر واحد يحتاج إلى متابعتك اليوم.',
   '{n} things need attention today.': '{n} أمور تحتاج إلى متابعتك اليوم.',
   'Nothing needs you right now.': 'لا شيء يحتاج إليك الآن.',

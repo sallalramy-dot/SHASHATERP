@@ -52,7 +52,14 @@ describe('build and deliver (e2e)', () => {
     componentId = (
       await admin
         .post('/products')
-        .send({ sku: 'MOD-P2', name: 'LED module P2', kind: 'component', standardCost: '100' })
+        .send({
+          sku: 'MOD-P2',
+          name: 'LED module P2',
+          kind: 'component',
+          purchasePrice: '100',
+          brand: 'Acme',
+          mpn: 'MOD-P2',
+        })
         .expect(201)
     ).body.id;
     screenId = (
@@ -62,6 +69,9 @@ describe('build and deliver (e2e)', () => {
           sku: 'LAWN-0001-A',
           name: 'LawnLED 2 m²',
           kind: 'finished_good',
+          isManufactured: true,
+          isPurchased: false,
+          family: 'LAWN',
           tracking: 'serial',
         })
         .expect(201)

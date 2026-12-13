@@ -1,11 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { ORDER_REVIEW_ITEMS, type OrderReviewAnswer } from '@shashat/shared';
 import Decimal from 'decimal.js';
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '../../database/schema';
@@ -27,7 +29,35 @@ export interface ConvertInput {
   requestedDelivery?: string | null;
   customerPoAmount?: string | null;
   poDifferenceReason?: string | null;
+  /** Order review checklist (G3, SO-1): one answer per point. */
+  review?: OrderReviewAnswer[];
   notes?: string | null;
+}
+
+/**
+ * The order review checklist (SO-1): every point answered, and what differs
+ * from the quote written down. Returns the record kept on the order.
+ */
+export function orderReview(answers: OrderReviewAnswer[] | undefined) {
+  const byKey = new Map((answers ?? []).map((a) => [a.key, a]));
+  const missing = ORDER_REVIEW_ITEMS.filter((i) => !byKey.has(i.key));
+  if (missing.length)
+    throw new UnprocessableEntityException({
+      message: `Complete the order review: compare the customer's PO with the quote for ${missing.map((i) => i.label.toLowerCase()).join(', ')}.`,
+      code: 'order_review',
+    });
+  const unexplained = ORDER_REVIEW_ITEMS.filter(
+    (i) => !byKey.get(i.key)!.matches && !byKey.get(i.key)!.note?.trim(),
+  );
+  if (unexplained.length)
+    throw new UnprocessableEntityException({
+      message: `Write down how the customer's PO differs from the quote for ${unexplained.map((i) => i.label.toLowerCase()).join(', ')}.`,
+      code: 'order_review',
+    });
+  return ORDER_REVIEW_ITEMS.map((i) => {
+    const a = byKey.get(i.key)!;
+    return { key: i.key, label: i.label, matches: a.matches, note: a.note?.trim() || null };
+  });
 }
 
 const TRANSITIONS: Record<string, string[]> = {
@@ -81,6 +111,7 @@ export class SalesOrdersService {
         'r.released_at',
         'r.used_at',
         'r.revoked_at',
+        'r.covers_overdue',
         'u.display_name as released_by_name',
       ])
       .where('r.company_id', '=', ctx.companyId!)
@@ -91,7 +122,11 @@ export class SalesOrdersService {
     return { ...check, releases };
   }
 
-  /** Finance or the CEO releases credit for one order (maker-checker with sales). */
+  /**
+   * Finance, the Operations Director or the CEO releases credit for one order
+   * (maker-checker with sales). A customer with overdue invoices needs the
+   * Operations Director or the CEO (SO-2).
+   */
   async releaseCredit(
     ctx: RequestContext,
     customerId: string,
@@ -101,11 +136,17 @@ export class SalesOrdersService {
     return this.db.transaction().execute(async (trx) => {
       const c = await trx
         .selectFrom('customers')
-        .select('id')
+        .select(['id', 'name'])
         .where('id', '=', customerId)
         .where('company_id', '=', companyId)
         .executeTakeFirst();
       if (!c) throw new NotFoundException('Customer not found');
+      const position = await creditCheck(trx, this.settings, companyId, customerId, null);
+      const overdue = new Decimal(position.overdue_amount).gt(0);
+      if (overdue && !ctx.permissions?.has('sales.credit.release_overdue'))
+        throw new ForbiddenException(
+          `${c.name} has ${position.base_currency} ${position.overdue_amount} of invoices more than ${position.overdue_days_allowed} days past due. The Operations Director releases orders for customers with overdue invoices.`,
+        );
       const row = await trx
         .insertInto('credit_releases')
         .values({
@@ -115,6 +156,7 @@ export class SalesOrdersService {
           reason: input.reason,
           expires_at: new Date(Date.now() + input.validDays * 864e5),
           released_by: ctx.user!.id,
+          covers_overdue: overdue,
         })
         .returningAll()
         .executeTakeFirstOrThrow();
@@ -127,6 +169,7 @@ export class SalesOrdersService {
           max_amount: row.max_amount,
           reason: row.reason,
           expires_at: row.expires_at,
+          covers_overdue: row.covers_overdue,
         },
       });
       return row;
@@ -193,13 +236,15 @@ export class SalesOrdersService {
         q.currency,
         input,
       );
+      const review = orderReview(input.review);
       const credit = await creditCheck(trx, this.settings, companyId, q.customer_id, {
         amount: option.grand_total,
         currency: q.currency,
       });
       let releaseId: string | null = null;
       if (credit.blocked) {
-        const release = await trx
+        const overdue = new Decimal(credit.overdue_amount).gt(0);
+        let rq = trx
           .selectFrom('credit_releases')
           .select(['id'])
           .where('company_id', '=', companyId)
@@ -208,12 +253,13 @@ export class SalesOrdersService {
           .where('revoked_at', 'is', null)
           .where('expires_at', '>', new Date())
           .where('max_amount', '>=', credit.order_amount)
-          .orderBy('released_at')
-          .forUpdate()
-          .executeTakeFirst();
+          // Whoever released credit does not also create the order.
+          .where('released_by', '!=', ctx.user!.id);
+        if (overdue) rq = rq.where('covers_overdue', '=', true);
+        const release = await rq.orderBy('released_at').forUpdate().executeTakeFirst();
         if (!release)
           throw new UnprocessableEntityException({
-            message: `Credit check: ${credit.reasons.join(' ')} Ask finance to release credit for this customer.`,
+            message: `Credit check: ${credit.reasons.join(' ')} ${overdue ? 'Ask the Operations Director to release the order for this customer.' : 'Ask finance to release credit for this customer.'} A release you made yourself does not count.`,
             code: 'credit_hold',
             credit,
           });
@@ -240,6 +286,9 @@ export class SalesOrdersService {
           customer_po_date: input.customerPoDate ?? null,
           customer_po_amount: input.customerPoAmount ?? null,
           po_difference_reason: poReason,
+          review_checklist: JSON.stringify(review),
+          reviewed_by: ctx.user!.id,
+          reviewed_at: new Date(),
           includes_installation: q.includes_installation,
           requested_delivery: input.requestedDelivery ?? null,
           currency: q.currency,
@@ -311,6 +360,7 @@ export class SalesOrdersService {
           option: option.name,
           grand_total: option.grand_total,
           approval_request_id: approvalRequestId,
+          review: review.filter((r) => !r.matches),
         },
       });
       return order.id;
@@ -350,12 +400,14 @@ export class SalesOrdersService {
       .innerJoin('customers as c', 'c.id', 'so.customer_id')
       .leftJoin('contacts as ct', 'ct.id', 'so.contact_id')
       .leftJoin('quotation_options as o', 'o.id', 'so.quotation_option_id')
+      .leftJoin('users as rv', 'rv.id', 'so.reviewed_by')
       .selectAll('so')
       .select([
         'c.name as customer_name',
         'c.vat_trn as customer_vat_trn',
         'ct.name as contact_name',
         'o.name as option_name',
+        'rv.display_name as reviewed_by_name',
       ])
       .where('so.id', '=', id)
       .where('so.company_id', '=', ctx.companyId!)
@@ -499,6 +551,36 @@ export class SalesOrdersService {
       order.quotation_id,
       order.quotation_option_id,
     );
+    // PRJ-2: approved variations change the order; the acknowledgement still
+    // confirms the customer's original PO and names the variations since.
+    const variations = await this.db
+      .selectFrom('variation_orders as v')
+      .innerJoin('projects as p', 'p.id', 'v.project_id')
+      .select(['v.number', 'v.order_amount'])
+      .where('p.sales_order_id', '=', id)
+      .where('v.status', '=', 'approved')
+      .where('v.order_amount', 'is not', null)
+      .orderBy('v.approved_at')
+      .execute();
+    const changed = variations.reduce((n, v) => n.plus(v.order_amount ?? 0), new Decimal(0));
+    let totals = {};
+    let footer: string | null = null;
+    if (variations.length) {
+      const net = new Decimal(order.net_total).minus(changed);
+      const vat = net.times(order.vat_rate).div(100).toDecimalPlaces(2);
+      totals = {
+        subtotal: new Decimal(order.subtotal).minus(changed).toFixed(2),
+        net_total: net.toFixed(2),
+        vat_amount: vat.toFixed(2),
+        grand_total: net.plus(vat).toFixed(2),
+      };
+      footer = `Approved variations since this order: ${variations
+        .map((v) => {
+          const a = new Decimal(v.order_amount ?? 0);
+          return `${v.number} (${a.gte(0) ? '+' : '−'}${order.currency} ${a.abs().toFixed(2)} ex VAT)`;
+        })
+        .join(', ')}. Each is confirmed by its own variation order.`;
+    }
     const buffer = await renderAcknowledgementPdf({
       company,
       customer: { ...customer, vat_trn: customer.vat_trn ?? order.customer_vat_trn },
@@ -512,9 +594,10 @@ export class SalesOrdersService {
           revision: order.quotation_revision,
         } as never),
         option_name: order.option_name,
+        ...totals,
       },
       sections,
-      footer: null,
+      footer,
     });
     return { buffer, fileName: `${order.number}-OA.pdf` };
   }

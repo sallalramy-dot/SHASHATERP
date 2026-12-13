@@ -66,6 +66,8 @@ const RfqList = lazyScreen(() => import('./Procurement'), 'RfqList');
 const RfqPage = lazyScreen(() => import('./Procurement'), 'RfqPage');
 const SupplierList = lazyScreen(() => import('./Procurement'), 'SupplierList');
 const SupplierPage = lazyScreen(() => import('./Procurement'), 'SupplierPage');
+const PurchasingRules = lazyScreen(() => import('./Procurement'), 'PurchasingRules');
+const ItemMasterSettings = lazyScreen(() => import('./Products'), 'ItemMasterSettings');
 const AssetPage = lazyScreen(() => import('./Finance'), 'AssetPage');
 const AssetsPage = lazyScreen(() => import('./Finance'), 'AssetsPage');
 const BankingPage = lazyScreen(() => import('./Finance'), 'BankingPage');
@@ -333,6 +335,11 @@ export function App() {
       items: [
         { path: 'products', label: 'Products & BoMs', show: can('engineering.products.read') },
         {
+          path: 'item-master',
+          label: 'Item master settings',
+          show: can('engineering.products.read'),
+        },
+        {
           path: 'production-orders',
           label: 'Production orders',
           show: can('production.orders.read'),
@@ -353,6 +360,11 @@ export function App() {
         { path: 'rfqs', label: 'RFQs', show: can('procurement.rfqs.read') },
         { path: 'purchase-orders', label: 'Purchase orders', show: can('procurement.orders.read') },
         { path: 'suppliers', label: 'Suppliers', show: can('procurement.suppliers.read') },
+        {
+          path: 'purchasing-rules',
+          label: 'Purchasing rules',
+          show: can('procurement.orders.read'),
+        },
       ],
     },
     {
@@ -559,12 +571,7 @@ export function App() {
         );
       case 'opportunities':
         return id ? (
-          <OpportunityPage
-            id={id}
-            canEdit={can('crm.opportunities.manage')}
-            canQuote={can('sales.quotations.read')}
-            canCreateQuote={can('sales.quotations.manage')}
-          />
+          <OpportunityPage id={id} canQuote={can('sales.quotations.read')} />
         ) : (
           <Pipeline canEdit={can('crm.opportunities.manage')} />
         );
@@ -583,7 +590,7 @@ export function App() {
           <QuotationPage
             id={id}
             canManage={can('sales.quotations.manage')}
-            canConvert={can('sales.orders.manage')}
+            canConvert={can('sales.orders.manage') && can('sales.orders.review')}
           />
         ) : (
           <QuotationList canCreate={can('sales.quotations.manage')} />
@@ -627,6 +634,7 @@ export function App() {
             id={id}
             canEdit={can('procurement.suppliers.manage')}
             canVerifyBank={can('finance.settings.manage')}
+            canApprove={can('procurement.suppliers.approve')}
           />
         ) : (
           <SupplierList canEdit={can('procurement.suppliers.manage')} />
@@ -647,6 +655,10 @@ export function App() {
         );
       case 'rfqs':
         return id ? <RfqPage id={id} canManage={can('procurement.rfqs.manage')} /> : <RfqList />;
+      case 'purchasing-rules':
+        return <PurchasingRules canManage={can('procurement.settings.manage')} />;
+      case 'item-master':
+        return <ItemMasterSettings canManage={can('engineering.settings.manage')} />;
       case 'purchase-orders':
         return id ? (
           <PurchaseOrderPage
@@ -1197,6 +1209,8 @@ const pageIcon: Record<string, IconName> = {
   rfqs: 'chat',
   'purchase-orders': 'purchasing',
   suppliers: 'building',
+  'purchasing-rules': 'settings',
+  'item-master': 'settings',
   stock: 'stores',
   'goods-receipts': 'truck',
   'production-orders': 'engineering',

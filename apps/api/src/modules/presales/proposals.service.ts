@@ -19,7 +19,7 @@ export const PLACEHOLDERS: Record<string, string> = {
   'terms.incoterms': 'Incoterms',
   'options.table': 'Options with totals including VAT (selling prices only)',
   'scope.table': 'Quotation lines shown to the customer (model, description, quantity)',
-  'requirements.scope': 'Scope from the opportunity requirements',
+  'requirements.scope': 'Scope from the deal requirements',
   'requirements.site': 'Site from the requirements',
   'requirements.environment': 'Indoor / outdoor from the requirements',
   'requirements.deadline': 'Deadline from the requirements',
@@ -96,7 +96,7 @@ const cell = (s: unknown) =>
 /**
  * Proposal templates and their rendering. A template is Markdown with
  * {{placeholders}}; rendering fills them from a quotation and the
- * requirements of its opportunity. Only selling prices are used, so a
+ * requirements of its deal. Only selling prices are used, so a
  * proposal never shows costs or margins.
  */
 @Injectable()
@@ -204,6 +204,7 @@ export class ProposalsService {
         'q.incoterms',
         'q.currency',
         'q.opportunity_id',
+        'q.tender_id',
         'c.name as customer_name',
         'c.billing_address',
         'co.legal_name',
@@ -236,13 +237,22 @@ export class ProposalsService {
       .orderBy('s.sort')
       .orderBy('l.sort')
       .execute();
-    const req = q.opportunity_id
-      ? await this.db
-          .selectFrom('requirements')
-          .select(['data', 'status'])
-          .where('opportunity_id', '=', q.opportunity_id)
-          .executeTakeFirst()
-      : undefined;
+    // The deal's requirements; a quote made under an old opportunity falls back to its record.
+    const req =
+      (q.tender_id
+        ? await this.db
+            .selectFrom('requirements')
+            .select(['data', 'status'])
+            .where('tender_id', '=', q.tender_id)
+            .executeTakeFirst()
+        : undefined) ??
+      (q.opportunity_id
+        ? await this.db
+            .selectFrom('requirements')
+            .select(['data', 'status'])
+            .where('opportunity_id', '=', q.opportunity_id)
+            .executeTakeFirst()
+        : undefined);
     const r = (req?.data ?? {}) as Record<string, unknown>;
     const items = Array.isArray(r.items) ? (r.items as Record<string, unknown>[]) : [];
     const validUntil = new Date(q.quote_date);

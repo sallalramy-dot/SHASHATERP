@@ -22,6 +22,7 @@ import { SequencesService, dealNoFor } from '../organization/sequences.service';
 import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { QualityRegisterService, qualityFlag } from '../quality/quality-register.service';
 import { poRef, renderPoPdf } from './po-pdf';
+import { ProcurementSettingsService } from './procurement-settings.service';
 import { RequisitionsService } from './requisitions.service';
 import { fxToBase, SuppliersService } from './suppliers.service';
 
@@ -58,6 +59,8 @@ export interface PoInput {
   projectReference?: string | null;
   notes?: string | null;
   internalNotes?: string | null;
+  /** Why fewer quotes than the purchasing rule asks for were obtained (PUR-2). */
+  singleSourceReason?: string | null;
   lines?: PoLineInput[];
 }
 
@@ -89,6 +92,7 @@ export class PurchaseOrdersService implements OnModuleInit {
     private readonly warehouses: WarehousesService,
     private readonly documents: DocumentsService,
     private readonly quality: QualityRegisterService,
+    private readonly purchasing: ProcurementSettingsService,
   ) {}
 
   onModuleInit() {
@@ -294,6 +298,7 @@ export class PurchaseOrdersService implements OnModuleInit {
         project_reference: input.projectReference ?? project?.code ?? null,
         notes: input.notes ?? null,
         internal_notes: input.internalNotes ?? null,
+        single_source_reason: input.singleSourceReason ?? null,
         buyer_id: ctx.user!.id,
         created_by: ctx.user!.id,
       })
@@ -401,6 +406,9 @@ export class PurchaseOrdersService implements OnModuleInit {
         ...(input.projectReference !== undefined && { project_reference: input.projectReference }),
         ...(input.notes !== undefined && { notes: input.notes }),
         ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
+        ...(input.singleSourceReason !== undefined && {
+          single_source_reason: input.singleSourceReason,
+        }),
       };
       if (input.currency && input.currency !== po.currency && !input.fxRate)
         header.fx_rate = (await fxToBase(this.settings, trx, companyId, input.currency)).toString();
@@ -443,6 +451,7 @@ export class PurchaseOrdersService implements OnModuleInit {
       await this.quality.supplierCheck(trx, companyId, po.supplier_id);
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
+      await this.assertSourced(trx, companyId, po);
       const round = po.approval_round + 1;
       const request = await this.approvals.submit(
         ctx,
@@ -1002,6 +1011,8 @@ export class PurchaseOrdersService implements OnModuleInit {
       payment_terms: po.payment_terms,
       delivery_address: po.delivery_address,
       notes: po.notes,
+      // Left out while empty, so approvals given before the field existed still match.
+      single_source_reason: po.single_source_reason ?? undefined,
       lines: lines.map((l) => ({
         line_no: l.line_no,
         product_id: l.product_id,
@@ -1012,6 +1023,33 @@ export class PurchaseOrdersService implements OnModuleInit {
         expected_delivery: l.expected_delivery,
       })),
     };
+  }
+
+  /**
+   * PUR-2: from the set amount (AED, before VAT) a PO needs quotes from the
+   * set number of suppliers, recorded on its RFQ, or a written single-source
+   * reason that the approvers see.
+   */
+  private async assertSourced(executor: Kysely<DB>, companyId: string, po: Po) {
+    const rules = await this.purchasing.get(companyId, executor);
+    const value = new Decimal(po.total_base);
+    if (value.lt(rules.quotes_required_from) || po.single_source_reason?.trim()) return;
+    const quotes = po.rfq_id
+      ? Number(
+          (
+            await executor
+              .selectFrom('rfq_suppliers')
+              .select((eb) => eb.fn.countAll<number>().as('n'))
+              .where('rfq_id', '=', po.rfq_id)
+              .where('status', 'in', ['quoted', 'awarded', 'not_awarded'])
+              .executeTakeFirstOrThrow()
+          ).n,
+        )
+      : 0;
+    if (quotes >= rules.min_quotes) return;
+    throw new UnprocessableEntityException(
+      `This PO is AED ${value.toFixed(2)} before VAT. From AED ${new Decimal(rules.quotes_required_from).toFixed(2)} a PO needs quotes from ${rules.min_quotes} suppliers (${po.rfq_id ? `its RFQ has ${quotes}` : 'it has no RFQ'}), or a written single-source reason.`,
+    );
   }
 
   private async assertApproved(executor: Kysely<DB>, po: Po) {

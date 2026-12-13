@@ -374,7 +374,8 @@ export interface ProductsTable {
   uom: Generated<string>;
   is_purchased: Generated<boolean>;
   is_manufactured: Generated<boolean>;
-  standard_cost: NumericNullable;
+  /** Supplier price per unit in cost_currency, before supplier_discount_pct (bought-in). */
+  purchase_price: NumericNullable;
   cost_currency: Generated<string>;
   supplier_discount_pct: NumericDefault;
   lead_time_days: number | null;
@@ -382,9 +383,44 @@ export interface ProductsTable {
   tracking: Generated<'none' | 'lot' | 'serial'>;
   requires_inspection: Generated<boolean>;
   barcode: string | null;
+  /** SHA-ITM-00001: assigned by a trigger on insert, never changes. */
+  item_code: Generated<string>;
+  brand: string | null;
+  mpn: string | null;
+  family: string | null;
+  part_seq: number | null;
+  part_revision: string | null;
+  /** Generated: FAMILY-NNNN-REV (no revision for software families). */
+  part_number: ColumnType<string | null, never, never>;
+  software_version: string | null;
+  uom_legacy: string | null;
+  /** Standard cost per unit in the company currency, set by Manufacturing. */
+  standard_cost: NumericNullable;
+  standard_cost_note: string | null;
+  standard_cost_set_by: string | null;
+  standard_cost_set_at: TimestampNullable;
+  duplicate_of: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+export interface ProductFamiliesTable {
+  company_id: string;
+  code: string;
+  name: string;
+  is_software: Generated<boolean>;
+  is_active: Generated<boolean>;
+  next_seq: Generated<number>;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ProductCategoriesTable {
+  company_id: string;
+  name: string;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
 }
 
 export type BomStatus = 'draft' | 'in_review' | 'approved' | 'released' | 'obsolete';
@@ -488,6 +524,9 @@ export interface QuotationsTable {
   approval_request_id: string | null;
   sent_at: TimestampNullable;
   sent_document_id: string | null;
+  /** Follow-up reminders 7 and 14 days after sending (migration 0036). */
+  follow_up_7_at: TimestampNullable;
+  follow_up_14_at: TimestampNullable;
   accepted_option_id: string | null;
   declined_reason: string | null;
   created_by: string | null;
@@ -614,6 +653,17 @@ export interface SalesOrdersTable {
   includes_installation: Generated<boolean>;
   customer_po_amount: NumericNullable;
   po_difference_reason: string | null;
+  /** Order review (G3, SO-1): the PO compared with the quote point by point. */
+  review_checklist: JsonNullable<OrderReviewRecord[]>;
+  reviewed_by: string | null;
+  reviewed_at: TimestampNullable;
+}
+
+export interface OrderReviewRecord {
+  key: string;
+  label: string;
+  matches: boolean;
+  note: string | null;
 }
 
 export interface SalesOrderLinesTable {
@@ -636,6 +686,8 @@ export interface SalesOrderLinesTable {
   stand_in: Generated<boolean>;
   line_type: LineType | null;
   unit_cost_ex_works: NumericNullable;
+  /** Added by this approved variation order (PRJ-2). */
+  variation_order_id: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,6 +737,10 @@ export interface SuppliersTable {
   quality_evaluated_on: DateNullable;
   quality_next_review: DateNullable;
   updated_at: Timestamp;
+  /** Who in Finance put the supplier on the approved vendor list (PUR-4). */
+  approved_by: string | null;
+  approved_at: TimestampNullable;
+  approval_note: string | null;
 }
 
 export interface SupplierItemsTable {
@@ -996,6 +1052,17 @@ export interface PurchaseOrdersTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** Why fewer quotes than the rule asks for were obtained (PUR-2). */
+  single_source_reason: string | null;
+}
+
+/** Purchasing rules per company (PUR-2). */
+export interface ProcurementSettingsTable {
+  company_id: string;
+  min_quotes: Generated<number>;
+  quotes_required_from: NumericDefault;
+  updated_by: string | null;
+  updated_at: Generated<Date>;
 }
 
 export interface PurchaseOrderLinesTable {
@@ -1385,6 +1452,50 @@ export interface ProjectsTable {
   closed_at: TimestampNullable;
   retention_pct: NumericDefault;
   revenue_released_at: TimestampNullable;
+  /** PRJ-4/MFG-4: the customer approves shop drawings before stage 3 and production. */
+  drawings_required: Generated<boolean>;
+  drawings_note: string | null;
+  drawings_set_by: string | null;
+  drawings_set_at: TimestampNullable;
+  created_by: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export type SubmittalKind =
+  'shop_drawing' | 'technical' | 'sample' | 'method_statement' | 'as_built' | 'other';
+
+export type SubmittalStatus =
+  | 'draft'
+  | 'submitted'
+  | 'approved'
+  | 'approved_as_noted'
+  | 'revise_resubmit'
+  | 'rejected'
+  | 'withdrawn';
+
+/** PRJ-4: what is sent to the customer for approval, one row per revision. */
+export interface ProjectSubmittalsTable {
+  id: Generated<string>;
+  company_id: string;
+  project_id: string;
+  number: string;
+  revision: Generated<number>;
+  kind: SubmittalKind;
+  title: string;
+  product_id: string | null;
+  status: Generated<SubmittalStatus>;
+  submitted_on: DateNullable;
+  due_on: DateNullable;
+  submitted_by: string | null;
+  document_id: string | null;
+  responded_on: DateNullable;
+  response_by: string | null;
+  response_note: string | null;
+  response_document_id: string | null;
+  recorded_by: string | null;
+  overdue_notified_at: TimestampNullable;
+  notes: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
@@ -2664,6 +2775,8 @@ export interface CreditReleasesTable {
   used_by_order: string | null;
   used_at: TimestampNullable;
   revoked_at: TimestampNullable;
+  /** Released by the Operations Director for a customer with overdue invoices (SO-2). */
+  covers_overdue: Generated<boolean>;
 }
 
 export interface SavedViewsTable {
@@ -2742,7 +2855,9 @@ export interface RecordCommentsTable {
 export interface RequirementsTable {
   id: Generated<string>;
   company_id: string;
-  opportunity_id: string;
+  /** Opportunities are history (migration 0036); new records belong to a deal. */
+  opportunity_id: string | null;
+  tender_id: string | null;
   data: Json<Record<string, unknown>>;
   status: Generated<'draft' | 'confirmed'>;
   source: Generated<'person' | 'assistant'>;
@@ -2852,11 +2967,19 @@ export interface TendersTable {
   expiry_extended_to: DateNullable;
   expiry_extension_reason: string | null;
   expiry_warned_at: TimestampNullable;
+  /** Gate G1 (migration 0036): the Sales Manager's bid/no-bid, with the reason. */
+  bid_decision: 'bid' | 'no_bid' | null;
+  bid_decision_reason: string | null;
+  bid_decided_by: string | null;
+  bid_decided_at: TimestampNullable;
+  /** The deal's OneDrive folder, once the ERP found or made it (migration 0040). */
+  folder_item_id: string | null;
+  folder_path: string | null;
 }
 
 export type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
 export type LostReasonCode =
-  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'other';
+  'price' | 'spec' | 'timing' | 'integrator_lost' | 'no_decision' | 'expired' | 'no_bid' | 'other';
 
 export interface LegacyReceiptsTable {
   id: Generated<string>;
@@ -2893,6 +3016,63 @@ export interface OnedriveSourcesTable {
   client_state: Generated<string>;
   created_by: string | null;
   created_at: Timestamp;
+  /** Where deal folders live, relative to the connected folder (migration 0040). */
+  deals_folder: Generated<string>;
+}
+
+/** A file the ERP writes to OneDrive in the background (migration 0040, QUO-1/DOC-1). */
+export interface OnedriveWritesTable {
+  id: Generated<string>;
+  company_id: string;
+  kind: 'deal_folder' | 'costing_sheet' | 'quote_pdf';
+  tender_id: string | null;
+  quotation_id: string | null;
+  status: Generated<'pending' | 'done'>;
+  attempts: Generated<number>;
+  requests: Generated<number>;
+  next_attempt_at: Timestamp;
+  last_error: string | null;
+  path: string | null;
+  web_url: string | null;
+  requested_by: string | null;
+  created_at: Timestamp;
+  done_at: TimestampNullable;
+}
+
+/** The ERP's copy of a quote's costing sheet in the deal's OneDrive folder. */
+export interface QuoteSheetsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  quotation_id: string;
+  revision: number;
+  item_id: string;
+  path: string;
+  web_url: string | null;
+  /** The file's content tag as the ERP last saw it (its own write or an Excel save it read). */
+  ctag: string | null;
+  /** The content tag of the ERP's own last write. */
+  written_ctag: string | null;
+  content_hash: string;
+  written_at: Timestamp;
+}
+
+/** A costing sheet saved in Excel, waiting for a person to import or dismiss it. */
+export interface QuoteSheetEditsTable {
+  id: Generated<string>;
+  company_id: string;
+  number: string;
+  source: 'erp_copy' | 'workbook';
+  legacy_document_id: string | null;
+  data: JsonNullable<Record<string, unknown>>;
+  path: string | null;
+  saved_at: TimestampNullable;
+  found_at: Timestamp;
+  status: Generated<'pending' | 'imported' | 'dismissed' | 'superseded'>;
+  quotation_id: string | null;
+  decided_by: string | null;
+  decided_at: TimestampNullable;
+  note: string | null;
 }
 
 export interface OnedriveItemsTable {
@@ -3242,6 +3422,8 @@ export interface DB {
   opportunities: OpportunitiesTable;
   crm_activities: CrmActivitiesTable;
   products: ProductsTable;
+  product_families: ProductFamiliesTable;
+  product_categories: ProductCategoriesTable;
   boms: BomsTable;
   bom_lines: BomLinesTable;
   sales_settings: SalesSettingsTable;
@@ -3288,9 +3470,11 @@ export interface DB {
   production_orders: ProductionOrdersTable;
   production_order_components: ProductionOrderComponentsTable;
   inventory_settings: InventorySettingsTable;
+  procurement_settings: ProcurementSettingsTable;
   project_installations: ProjectInstallationsTable;
   project_snags: ProjectSnagsTable;
   variation_orders: VariationOrdersTable;
+  variation_order_lines: VariationOrderLinesTable;
   customer_cheques: CustomerChequesTable;
   accounts: AccountsTable;
   account_mappings: AccountMappingsTable;
@@ -3300,6 +3484,7 @@ export interface DB {
   projects: ProjectsTable;
   project_wbs: ProjectWbsTable;
   project_milestones: ProjectMilestonesTable;
+  project_submittals: ProjectSubmittalsTable;
   journals: JournalsTable;
   journal_lines: JournalLinesTable;
   gl_entries: GlEntriesTable;
@@ -3369,6 +3554,9 @@ export interface DB {
   migration_promotions: MigrationPromotionsTable;
   onedrive_sources: OnedriveSourcesTable;
   onedrive_items: OnedriveItemsTable;
+  onedrive_writes: OnedriveWritesTable;
+  quote_sheets: QuoteSheetsTable;
+  quote_sheet_edits: QuoteSheetEditsTable;
   requirements: RequirementsTable;
   proposal_templates: ProposalTemplatesTable;
   quality_settings: QualitySettingsTable;
@@ -3410,9 +3598,28 @@ export interface VariationOrdersTable {
   approved_at: TimestampNullable;
   milestone_id: string | null;
   wbs_id: string | null;
+  /** PRJ-2: how much the approved variation moved the sales order's net total. */
+  order_amount: NumericNullable;
   created_by: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+/** PRJ-2: the items a variation adds or takes away. */
+export interface VariationOrderLinesTable {
+  id: Generated<string>;
+  variation_order_id: string;
+  line_no: number;
+  sales_order_line_id: string | null;
+  product_id: string | null;
+  model: string | null;
+  description: string;
+  uom: string;
+  quantity_change: Numeric;
+  unit_price: Numeric;
+  unit_cost: Numeric;
+  line_type: LineType | null;
+  applied_sales_order_line_id: string | null;
 }
 
 export interface CustomerChequesTable {

@@ -21,10 +21,22 @@ describe('tenders (e2e)', () => {
     const sales = await as(t, SALES);
     const a = await sales.post('/customers').send({ name: 'Alpha Integration' }).expect(201);
     const b = await sales.post('/customers').send({ name: 'Beta Systems' }).expect(201);
-    const opp = await sales
-      .post('/opportunities')
-      .send({ customerId: b.body.id, title: 'Control room LED', estimatedValue: '90000.00' })
-      .expect(201);
+    // An opportunity from before deals took over (CRM-3), made directly.
+    const opp = {
+      body: await t.db
+        .insertInto('opportunities')
+        .values({
+          company_id: t.companyId,
+          number: 'OPP-26-0001',
+          customer_id: b.body.id,
+          title: 'Control room LED',
+          stage: 'proposal',
+          probability: 30,
+          estimated_value: '90000.00',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow(),
+    };
     const tender = await sales
       .post('/tenders')
       .send({

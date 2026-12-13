@@ -19,6 +19,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { QualityRegisterService } from '../quality/quality-register.service';
 import { ServiceService } from '../service/service.service';
 import { expireDeals } from '../tenders/tenders.service';
+import { dueQuoteFollowUps } from '../sales/quote-follow-up';
+import { overdueSubmittals } from '../projects/submittals.service';
 
 export const JOBS = {
   'approvals.reminders': { every: 'run', label: 'Approval reminders and escalation' },
@@ -34,6 +36,14 @@ export const JOBS = {
   'deals.expiry': {
     every: 'day',
     label: 'Deals with no PO a year after their last activity (warn 30 days before, then lost)',
+  },
+  'quotes.follow_up': {
+    every: 'day',
+    label: 'Quote follow-up reminders 7 and 14 days after a quote is sent',
+  },
+  'projects.submittals_overdue': {
+    every: 'day',
+    label: "Submittals past the date the customer's reply was due (project manager told once)",
   },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -168,7 +178,56 @@ export class JobsService implements OnApplicationBootstrap, OnApplicationShutdow
         return this.dealExpiry(ctx);
       case 'quality.reminders':
         return this.quality.reminders(ctx);
+      case 'quotes.follow_up':
+        return this.quoteFollowUps(ctx);
+      case 'projects.submittals_overdue':
+        return this.submittalsOverdue(ctx);
     }
+  }
+
+  /** Tell the project manager once when the customer's reply to a submittal is overdue (PRJ-4). */
+  private async submittalsOverdue(ctx: RequestContext) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const today = gstToday();
+      const overdue = await overdueSubmittals(trx, companyId, today);
+      for (const s of overdue)
+        await this.notifications.notify(trx, {
+          userIds: s.userIds,
+          companyId,
+          type: 'project.submittal_overdue',
+          title: `${s.number} rev ${s.revision}: the customer's reply is overdue`,
+          body: `"${s.title}" on project ${s.project_code} was due back on ${s.due_on}. Chase the customer or consultant and record their answer on the submittal register.`,
+          link: `/projects/${s.project_id}`,
+          email: true,
+        });
+      return { overdue: overdue.length };
+    });
+  }
+
+  /** Remind salespeople to follow up a sent quote at day 7 and day 14 (CRM-2). */
+  private async quoteFollowUps(ctx: RequestContext) {
+    const companyId = ctx.companyId!;
+    return this.db.transaction().execute(async (trx) => {
+      const { due, skipped } = await dueQuoteFollowUps(trx, companyId);
+      for (const q of due) {
+        const number = q.revision ? `${q.number} Rev ${q.revision}` : q.number;
+        await this.notifications.notify(trx, {
+          userIds: q.userIds,
+          companyId,
+          type: 'quotation.follow_up',
+          title: `Follow up ${number}: sent ${q.day} days ago`,
+          body: `"${q.project_name}" went to the customer on ${q.sent_on} and no follow-up is logged on its deal. Call the customer and log it on the deal, or send a revision.`,
+          link: `/quotations/${q.id}`,
+          email: true,
+        });
+      }
+      return {
+        day7: due.filter((q) => q.day === 7).length,
+        day14: due.filter((q) => q.day === 14).length,
+        skipped,
+      };
+    });
   }
 
   /** Expire stale deals and warn their owners 30 days ahead (docs/standards.md, section 8). */

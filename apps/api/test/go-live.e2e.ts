@@ -2,7 +2,7 @@ import { sql } from 'kysely';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LiveDealsService } from '../src/modules/sales/live-deals.service';
-import { QuotationsService } from '../src/modules/sales/quotations.service';
+import { QuoteSheetsService } from '../src/modules/sales/quote-sheets.service';
 import { as, createUser, setup, teardown, TestContext } from './helpers';
 
 /**
@@ -558,8 +558,10 @@ describe('go-live of pre-ERP records (e2e)', () => {
     expect(Number(lines[1].unit_price_override)).toBe(999);
     expect(full.options[0]).toMatchObject({ price_basis: 'ex_works', net_total: '8399.00' });
 
-    // Saved in Excel: the sent quote gets a new draft revision with the new lines.
-    const quotes = t.app.get(QuotationsService);
+    // Saved in Excel: the quote keeps the ERP's figures (QUO-1). The save
+    // waits for a person, who compares it and imports it into a new draft
+    // revision (the quote was sent).
+    const sheets = t.app.get(QuoteSheetsService);
     const changed = structuredClone(sheetData);
     changed.excel_hash = 'h2';
     changed.options[0]!.lines[0]!.quantity = 3;
@@ -571,29 +573,30 @@ describe('go-live of pre-ERP records (e2e)', () => {
       revision: 1,
       data: changed,
     });
-    const msg = await quotes.costingSaved(t.companyId, 'SHA-QT-26-970', {
-      id: sheet2.id,
-      data: changed,
-      source_path: 'GL/SHA-QT-26-970.xlsx',
+    const saved = { id: sheet2.id, data: changed, source_path: 'GL/SHA-QT-26-970.xlsx' };
+    expect(await sheets.workbookSaved(t.companyId, 'SHA-QT-26-970', saved)).toMatch(
+      /saved in Excel/,
+    );
+    const still = (await admin.get(`/quotations/${q.id}`).expect(200)).body;
+    expect(still).toMatchObject({ status: q.status, revision: 0 });
+    expect(still.options[0].net_total).toBe('8399.00');
+    const diff = (await admin.get(`/quotations/${q.id}/sheet/edit`).expect(200)).body;
+    expect(diff).toMatchObject({
+      edit: { source: 'workbook', path: 'GL/SHA-QT-26-970.xlsx' },
+      target: { kind: 'new_revision' },
+      held: null,
     });
-    expect(msg).toMatch(/new draft revision/);
-    const rev = await t.db
-      .selectFrom('quotations')
-      .select(['id', 'revision', 'status'])
-      .where('number', '=', 'SHA-QT-26-970')
-      .orderBy('revision', 'desc')
-      .executeTakeFirstOrThrow();
+    expect(diff.options[0]).toMatchObject({ before_net: '8399.00', after_net: '12099.00' });
+    const rev = (
+      await admin
+        .post(`/quotations/${q.id}/sheet/edit/import`)
+        .send({ editId: diff.edit.id })
+        .expect(201)
+    ).body;
     expect(rev).toMatchObject({ revision: 1, status: 'draft' });
-    const revBody = (await admin.get(`/quotations/${rev.id}`).expect(200)).body;
-    expect(revBody.options[0].net_total).toBe('12099.00');
+    expect(rev.options[0].net_total).toBe('12099.00');
     // The same save read again changes nothing.
-    expect(
-      await quotes.costingSaved(t.companyId, 'SHA-QT-26-970', {
-        id: sheet2.id,
-        data: changed,
-        source_path: 'GL/SHA-QT-26-970.xlsx',
-      }),
-    ).toBeNull();
+    expect(await sheets.workbookSaved(t.companyId, 'SHA-QT-26-970', saved)).toBeNull();
 
     // Nothing left to do on a second run.
     const again = (await admin.post('/migration/live-deals').send({ dryRun: false }).expect(201))

@@ -13,6 +13,7 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
+import { ORDER_REVIEW_ITEMS, type OrderReviewKey } from '@shashat/shared';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
@@ -180,6 +181,17 @@ const convertBody = z.object({
   /** The amount on the customer's PO, before VAT, checked against the accepted option. */
   customerPoAmount: num(14, 2).nullable().optional(),
   poDifferenceReason: z.string().trim().max(1000).nullable().optional(),
+  // Order review checklist (G3): the PO against the quote, point by point.
+  review: z
+    .array(
+      z.object({
+        key: z.enum(ORDER_REVIEW_ITEMS.map((i) => i.key) as [OrderReviewKey, ...OrderReviewKey[]]),
+        matches: z.boolean(),
+        note: z.string().trim().max(1000).nullable().optional(),
+      }),
+    )
+    .max(ORDER_REVIEW_ITEMS.length)
+    .optional(),
   notes: text(4000),
 });
 const creditReleaseBody = z.object({
@@ -198,6 +210,9 @@ const orderUpdate = z.object({
   notes: text(4000),
 });
 const reason = z.object({ reason: z.string().trim().max(2000).nullable().optional() });
+
+/** acknowledgeCertificates: go ahead despite an expired product certificate (QUO-3). */
+const submitBody = z.object({ acknowledgeCertificates: z.boolean().optional() });
 
 @Controller()
 export class SalesController {
@@ -288,8 +303,12 @@ export class SalesController {
 
   @Post('quotations/:id/submit')
   @RequirePermissions('sales.quotations.manage', 'approvals.requests.submit')
-  submit(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.submit(ctx, id);
+  submit(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(submitBody)) b: z.infer<typeof submitBody>,
+  ) {
+    return this.quotations.submit(ctx, id, b);
   }
 
   @Post('quotations/:id/withdraw')
@@ -302,13 +321,6 @@ export class SalesController {
   @RequirePermissions('sales.quotations.manage', 'documents.upload')
   send(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.send(ctx, id);
-  }
-
-  /** What the ERP last read from the quote's costing workbook (to write an ERP edit back). */
-  @Get('quotations/:id/workbook')
-  @RequirePermissions('sales.quotations.costing')
-  workbook(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.workbookBase(ctx, id);
   }
 
   /** Link a held workbook: take one tab's lines, or link it without lines. */
@@ -355,13 +367,6 @@ export class SalesController {
   @RequirePermissions('sales.quotations.manage')
   linesChecked(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.quotations.linesChecked(ctx, id);
-  }
-
-  /** The ERP's edit was written into the workbook: its next save is that same edit. */
-  @Post('quotations/:id/workbook-written')
-  @RequirePermissions('sales.quotations.manage')
-  workbookWritten(@Ctx() ctx: RequestContext, @Param('id', ParseUUIDPipe) id: string) {
-    return this.quotations.workbookWritten(ctx, id);
   }
 
   /**
@@ -516,7 +521,7 @@ export class SalesController {
   }
 
   @Post('quotations/:id/convert')
-  @RequirePermissions('sales.orders.manage')
+  @RequirePermissions('sales.orders.manage', 'sales.orders.review')
   convert(
     @Ctx() ctx: RequestContext,
     @Param('id', ParseUUIDPipe) id: string,

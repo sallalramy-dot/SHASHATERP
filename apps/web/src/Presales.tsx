@@ -7,7 +7,7 @@ import { useSheetKeys } from './sheet';
 import { Card, date, ErrorText, Field, go, Link, post, useApi } from './ui';
 
 /**
- * Pre-sales: the requirements record of an opportunity, files and drawings
+ * Pre-sales: the requirements record of a deal, files and drawings
  * on records, and technical / commercial proposals filled from a quotation.
  * These are what a person uses to prepare an offer today, and what an
  * assistant would read and draft later, through the same permissions.
@@ -84,18 +84,25 @@ function clean(d: ReqData): ReqData {
   return out as ReqData;
 }
 
+/**
+ * The requirements record of a deal. An opportunity's record (from before
+ * deals took over) is shown read-only.
+ */
 export function RequirementsCard({
+  dealId,
   opportunityId,
   canEdit,
 }: {
-  opportunityId: string;
+  dealId?: string;
+  opportunityId?: string;
   canEdit: boolean;
 }) {
-  const {
-    data: req,
-    error,
-    reload,
-  } = useApi<Requirements>(`/opportunities/${opportunityId}/requirements`);
+  const base = dealId
+    ? `/tenders/${dealId}/requirements`
+    : `/opportunities/${opportunityId}/requirements`;
+  // Opportunities are history: their requirements are read-only.
+  const editable = canEdit && !!dealId;
+  const { data: req, error, reload } = useApi<Requirements>(base);
   const [draft, setDraft] = useState<ReqData | null>(null);
   const [busy, setBusy] = useState(false);
   const table = useRef<HTMLTableElement>(null);
@@ -140,7 +147,7 @@ export function RequirementsCard({
     if (!draft) return;
     setBusy(true);
     try {
-      await api(`/opportunities/${opportunityId}/requirements`, {
+      await api(base, {
         method: 'PUT',
         body: JSON.stringify({ version: req.version, data: clean(draft) }),
       });
@@ -164,7 +171,7 @@ export function RequirementsCard({
     )
       return;
     try {
-      await post(`/opportunities/${opportunityId}/requirements/confirm`, {
+      await post(`${base}/confirm`, {
         version: req.version,
       });
       await reload();
@@ -206,7 +213,7 @@ export function RequirementsCard({
         </>
       }
       actions={
-        canEdit &&
+        editable &&
         (editing ? (
           <>
             <button onClick={() => setDraft(null)} disabled={busy}>
@@ -766,7 +773,7 @@ export function ProposalPage({
           <Icon name="sparkle" size={15} />
           <span>
             {data.requirements_status === null
-              ? t('The opportunity has no requirements yet, so those parts are empty.')
+              ? t('The deal has no requirements yet, so those parts are empty.')
               : data.requirements_status === 'draft'
                 ? t('The requirements are still a draft.')
                 : ''}{' '}
@@ -854,7 +861,7 @@ export function ProposalTemplatesPage({ canManage }: { canManage: boolean }) {
       </div>
       <p className="muted">
         {t(
-          'Templates are written in Markdown (# heading, **bold**, - list, | table |). Placeholders in {{double braces}} are filled from the quotation and the opportunity requirements. Proposals never show costs or margins.',
+          'Templates are written in Markdown (# heading, **bold**, - list, | table |). Placeholders in {{double braces}} are filled from the quotation and the deal requirements. Proposals never show costs or margins.',
         )}
       </p>
       <div className="tpl-layout">

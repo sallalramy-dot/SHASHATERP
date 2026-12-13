@@ -930,6 +930,7 @@ td.num input.n {
 .status-partially_paid,
 .status-invited,
 .status-open,
+.status-differs,
 .status-prospective {
   background: var(--warn-soft);
   color: var(--warn-text);
@@ -948,6 +949,7 @@ td.num input.n {
 .status-awarded,
 .status-ordered,
 .status-in_stock,
+.status-matches,
 .status-passed {
   background: var(--ok-soft);
   color: var(--ok-text);
@@ -3585,4 +3587,15 @@ a.back:hover {
 /* Sheets are added and renamed in Excel itself, so no "add sheet" button here. */
 .sheet-frame .fortune-sheettab-button {
   display: none;
+}
+/* A sheet saved in Excel, compared with its quote (QUO-1). */
+.sheet-diff {
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 8px;
+}
+.sheet-diff td {
+  vertical-align: top;
 }

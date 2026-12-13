@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { api } from './api';
+import { api, can } from './api';
 import { Activities } from './Customers';
 import { OpenFile, ProjectFiles } from './Legacy';
+import { RecordFiles, RequirementsCard } from './Presales';
 import { date, ErrorText, go, Link, money, Status, useAction, useApi } from './ui';
 
 type DealStage = 'new' | 'presales' | 'quoted' | 'negotiation' | 'on_hold';
@@ -26,8 +27,25 @@ const LOST_REASON_LABEL: Record<string, string> = {
   integrator_lost: 'Our integrator lost',
   no_decision: 'No decision / project dropped',
   expired: 'Expired (no activity for a year)',
+  no_bid: 'No bid (gate G1)',
   other: 'Other',
 };
+
+/** Stages that mean pre-sales work or quoting has started: they need a "bid" decision (G1). */
+const BID_STAGES: string[] = ['presales', 'quoted', 'negotiation'];
+
+/**
+ * The PATCH body for moving a deal to `stage`. Taking an undecided deal past
+ * New is the Sales Manager's bid decision (G1), so it asks why; null when the
+ * person cancels.
+ */
+export function stageMove(stage: string, decided: boolean): Record<string, string> | null {
+  if (decided || !BID_STAGES.includes(stage)) return { salesStage: stage };
+  const bidReason = window.prompt(
+    'Bid decision (gate G1): why does SHASHAT bid on this deal? (customer, fit, value, chance)',
+  );
+  return bidReason?.trim() ? { salesStage: stage, bidReason } : null;
+}
 
 interface TenderRow {
   id: string;
@@ -38,6 +56,7 @@ interface TenderRow {
   sales_stage: DealStage;
   deal_type: 'project' | 'rental';
   lost_reason_code: string | null;
+  bid_decision: 'bid' | 'no_bid' | null;
   expires_on: string | null;
   title: string;
   end_client: string | null;
@@ -184,9 +203,15 @@ interface Tender extends Omit<TenderRow, 'bids' | 'integrators' | 'winner' | 'fi
   notes: string | null;
   close_reason: string | null;
   master_sheet_path: string | null;
+  /** The deal's folder in OneDrive (DOC-1). */
+  folder_path: string | null;
+  folder_web_url: string | null;
   winner_bid_id: string | null;
   bids: Bid[];
   order_to_cash: O2c;
+  bid_decision_reason: string | null;
+  bid_decided_by_name: string | null;
+  bid_decided_at: string | null;
 }
 
 interface IntegratorRow {
@@ -822,7 +847,10 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
           ) : canEdit ? (
             <select
               value={t.sales_stage}
-              onChange={(e) => call('', { salesStage: e.target.value }, 'PATCH')}
+              onChange={(e) => {
+                const body = stageMove(e.target.value, t.bid_decision === 'bid');
+                if (body) call('', body, 'PATCH');
+              }}
             >
               {(Object.keys(DEAL_STAGE_LABEL) as DealStage[]).map((st) => (
                 <option key={st} value={st}>
@@ -885,6 +913,19 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
             )}
           </span>
         </dd>
+        {t.folder_path && (
+          <>
+            <dt>Deal folder</dt>
+            <dd>
+              {t.folder_web_url && (
+                <a href={t.folder_web_url} target="_blank" rel="noopener noreferrer">
+                  Open in OneDrive
+                </a>
+              )}{' '}
+              <span className="muted">{t.folder_path}</span>
+            </dd>
+          </>
+        )}
         {t.master_sheet_path && (
           <>
             <dt>Master sheet</dt>
@@ -896,6 +937,20 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
             </dd>
           </>
         )}
+        {t.bid_decision && (
+          <>
+            <dt>Bid decision</dt>
+            <dd>
+              {t.bid_decision === 'bid' ? 'Bid' : 'No bid'}
+              {t.bid_decision_reason && ` · ${t.bid_decision_reason}`}{' '}
+              <span className="muted">
+                {t.bid_decided_by_name
+                  ? `(${t.bid_decided_by_name}, ${date(t.bid_decided_at)})`
+                  : '(recorded before the bid/no-bid gate)'}
+              </span>
+            </dd>
+          </>
+        )}
         {t.close_reason && (
           <>
             <dt>Closed</dt>
@@ -903,7 +958,12 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
           </>
         )}
       </dl>
+      {t.status === 'open' && !t.bid_decision && (
+        <BidDecision onDecide={(decision, reason) => call('/bid-decision', { decision, reason })} />
+      )}
       <DealQuotes t={t} canEdit={canEdit} />
+      <RequirementsCard dealId={t.id} canEdit={canEdit} />
+      <RecordFiles entityType="tender" entityId={t.id} />
       <h3>
         Bids · {groups.size} bidder{groups.size === 1 ? '' : 's'} · {t.bids.length} quote
         {t.bids.length === 1 ? '' : 's'}
@@ -1073,6 +1133,42 @@ export function TenderPage({ id, canEdit }: { id: string; canEdit: boolean }) {
         </div>
       )}
       <ErrorText error={action.error} />
+    </section>
+  );
+}
+
+/** Gate G1 on a new deal: the Sales Manager decides bid or no-bid, with the reason. */
+function BidDecision({ onDecide }: { onDecide: (d: 'bid' | 'no_bid', reason: string) => void }) {
+  const [reason, setReason] = useState('');
+  if (!can('crm.deals.decide_bid'))
+    return (
+      <p className="flag">
+        Waiting for the Sales Manager&apos;s bid/no-bid decision (gate G1). Quotes under this deal
+        cannot go for approval until it is a bid.
+      </p>
+    );
+  const ok = reason.trim().length >= 3;
+  return (
+    <section className="card wide">
+      <h3>Bid or no bid? (gate G1)</h3>
+      <p className="muted">
+        Decide before pre-sales work starts. A bid moves the deal to Pre-sales; a no-bid closes it
+        as lost. The reason is kept on the deal.
+      </p>
+      <div className="toolbar">
+        <input
+          className="grow"
+          placeholder="Why: customer, fit with our products, value, chance of winning"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <button className="primary" disabled={!ok} onClick={() => onDecide('bid', reason)}>
+          Bid
+        </button>
+        <button disabled={!ok} onClick={() => onDecide('no_bid', reason)}>
+          No bid
+        </button>
+      </div>
     </section>
   );
 }

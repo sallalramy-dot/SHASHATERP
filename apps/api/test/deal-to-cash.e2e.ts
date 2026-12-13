@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * Deal-to-cash controls found in the 2026-12-05 walkthrough (docs/assumptions.md):
@@ -89,7 +89,14 @@ describe('deal-to-cash controls (e2e)', () => {
     productId = (
       await admin
         .post('/products')
-        .send({ sku: 'D2C-CAB', name: 'LED cabinet', kind: 'component', standardCost: '1000' })
+        .send({
+          sku: 'D2C-CAB',
+          name: 'LED cabinet',
+          kind: 'component',
+          purchasePrice: '1000',
+          brand: 'Acme',
+          mpn: 'D2C-CAB',
+        })
         .expect(201)
     ).body.id;
     customerId = (
@@ -158,6 +165,7 @@ describe('deal-to-cash controls (e2e)', () => {
       })
       .expect(201);
     quotationId = q.body.id;
+    await bidDecided(t, quotationId);
     await (await as(t, EST)).post(`/quotations/${quotationId}/submit`).send({}).expect(201);
     const who = await approveAll(quotationId);
     expect(who).toEqual([MGR, OPS]);
@@ -168,11 +176,13 @@ describe('deal-to-cash controls (e2e)', () => {
   it('bills the advance as billing in advance, not sales (G2)', async () => {
     const sales = await as(t, SALES);
     const q = await sales.get(`/quotations/${quotationId}`).expect(200);
+    const mgr = await as(t, MGR);
     const convert = (extra: Record<string, unknown>) =>
-      sales.post(`/quotations/${quotationId}/convert`).send({
+      mgr.post(`/quotations/${quotationId}/convert`).send({
         optionId: q.body.options[0].id,
         customerPoNumber: 'CR-PO-1',
         customerPoDate: today,
+        review: REVIEW_OK,
         ...extra,
       });
     // Order review (G4): a PO below the accepted option needs a reason.
@@ -260,6 +270,10 @@ describe('deal-to-cash controls (e2e)', () => {
       .field('receivedOn', today)
       .expect(201);
     const pm = await as(t, PM);
+    await pm
+      .put(`/projects/${projectId}/drawing-approval`)
+      .send({ required: false, note: 'Standard cabinets, no shop drawings needed' })
+      .expect(200);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
     const [advance, delivery] = (await pm.get(`/projects/${projectId}`)).body.milestones;
     // Delivery is proven by the signed note, not by a file.
@@ -421,12 +435,19 @@ describe('deal-to-cash controls (e2e)', () => {
     expect(lines.map((l: { line_type: string }) => l.line_type)).toEqual(['bought_in', 'service']);
     // Services carry no freight unless costed so.
     expect(Number(lines[1].shipping_pct)).toBe(0);
+    await bidDecided(t, q.body.id);
     await est.post(`/quotations/${q.body.id}/submit`).send({}).expect(201);
     await approveAll(q.body.id);
     const sales = await as(t, SALES);
-    const so = await sales
+    const so = await (
+      await as(t, MGR)
+    )
       .post(`/quotations/${q.body.id}/convert`)
-      .send({ optionId: q.body.options[0].id, customerPoAmount: q.body.options[0].net_total })
+      .send({
+        optionId: q.body.options[0].id,
+        customerPoAmount: q.body.options[0].net_total,
+        review: REVIEW_OK,
+      })
       .expect(201);
     const order = await sales.get(`/sales-orders/${so.body.id}`).expect(200);
     expect(order.body.includes_installation).toBe(false);

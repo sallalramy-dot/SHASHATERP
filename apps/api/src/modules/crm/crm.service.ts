@@ -105,7 +105,7 @@ export class CrmService {
       .where('c.company_id', '=', companyId)
       .executeTakeFirst();
     if (!customer) throw new NotFoundException('Customer not found');
-    const [contacts, opportunities, activities] = await Promise.all([
+    const [contacts, opportunities, activities, deals] = await Promise.all([
       this.db
         .selectFrom('contacts')
         .selectAll()
@@ -120,8 +120,42 @@ export class CrmService {
         .orderBy('created_at', 'desc')
         .execute(),
       this.listActivities(companyId, { customerId: id }),
+      // Deals the customer is quoted on, as a bid or through a quotation.
+      this.db
+        .selectFrom('tenders as t')
+        .select([
+          't.id',
+          't.deal_no',
+          't.title',
+          't.status',
+          't.sales_stage',
+          't.bid_decision',
+          sql<string>`to_char(t.created_at, 'YYYY-MM-DD')`.as('created_on'),
+        ])
+        .where('t.company_id', '=', companyId)
+        .where((eb) =>
+          eb.or([
+            eb.exists(
+              eb
+                .selectFrom('tender_bids as b')
+                .select('b.id')
+                .whereRef('b.tender_id', '=', 't.id')
+                .where('b.customer_id', '=', id),
+            ),
+            eb.exists(
+              eb
+                .selectFrom('quotations as q')
+                .select('q.id')
+                .whereRef('q.tender_id', '=', 't.id')
+                .where('q.customer_id', '=', id),
+            ),
+          ]),
+        )
+        .orderBy('t.created_at', 'desc')
+        .limit(100)
+        .execute(),
     ]);
-    return { ...customer, contacts, opportunities, activities };
+    return { ...customer, contacts, opportunities, activities, deals };
   }
 
   /**
@@ -466,49 +500,30 @@ export class CrmService {
       .where('o.company_id', '=', companyId)
       .executeTakeFirst();
     if (!row) throw new NotFoundException('Opportunity not found');
-    const activities = await this.listActivities(companyId, { opportunityId: id });
-    return { ...row, activities };
+    const [activities, deal] = await Promise.all([
+      this.listActivities(companyId, { opportunityId: id }),
+      // Opportunities are history (CRM-3): the deal it belongs to is where work goes on.
+      this.db
+        .selectFrom('tender_bids as b')
+        .innerJoin('tenders as t', 't.id', 'b.tender_id')
+        .select(['t.id', 't.deal_no', 't.title', 't.status'])
+        .where('b.opportunity_id', '=', id)
+        .orderBy('t.created_at', 'desc')
+        .executeTakeFirst(),
+    ]);
+    return { ...row, activities, deal: deal ?? null };
   }
 
-  async createOpportunity(ctx: RequestContext, values: Row) {
-    await this.assertCustomer(ctx.companyId!, values.customer_id as string);
-    if (values.contact_id)
-      await this.assertContact(
-        ctx.companyId!,
-        values.customer_id as string,
-        values.contact_id as string,
-      );
-    const stage = (values.stage as OpportunityStage | undefined) ?? 'lead';
-    this.checkStage(stage, values);
-    return this.db.transaction().execute(async (trx) => {
-      const number = await this.sequences.next(trx, ctx.companyId!, 'opportunity');
-      const row = await trx
-        .insertInto('opportunities')
-        .values(
-          loose({
-            ...values,
-            number,
-            stage,
-            probability: (values.probability as number | undefined) ?? STAGE_PROBABILITY[stage],
-            owner_id: (values.owner_id as string | undefined) ?? ctx.user!.id,
-            closed_at: stage === 'won' || stage === 'lost' ? new Date() : null,
-            company_id: ctx.companyId!,
-            created_by: ctx.user!.id,
-          }),
-        )
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      await this.audit.record(trx, ctx, {
-        action: 'opportunity.created',
-        entityType: 'opportunity',
-        entityId: row.id,
-        after: row,
-      });
-      return row;
-    });
-  }
-
-  async updateOpportunity(ctx: RequestContext, id: string, patch: Row, executor?: Database) {
+  /**
+   * Opportunities are history (CRM-3): only the system moves them, when the
+   * quotation they carry progresses or their deal closes.
+   */
+  private async updateOpportunity(
+    ctx: RequestContext,
+    id: string,
+    patch: Row,
+    executor?: Database,
+  ) {
     const run = async (trx: Database) => {
       const before = await trx
         .selectFrom('opportunities')

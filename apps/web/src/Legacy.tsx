@@ -1,6 +1,4 @@
-import { useEffect, useState } from 'react';
-import { signedInAccount, signIn, type MicrosoftApp } from './excel/graphEdit';
-import { writeCostingToExcel, type LayoutTab, type Option } from './excel/costingWriteBack';
+import { useState } from 'react';
 import { api } from './api';
 import { TrnValue } from './Trn';
 import { OpenInExcel, isSheet, sheetHref, useOneDriveChanges } from './OneDrive';
@@ -683,49 +681,18 @@ interface EditOption extends Omit<CostingOption, 'lines'> {
  * The costing sheet, editable in place: change quantity, unit cost, discount,
  * shipping or margin, add or remove lines. Prices and totals are recalculated
  * by the server the way the SHASHAT sheet does, and saved as a new revision.
+ * The Excel workbook stays as it was (QUO-1: the ERP no longer writes into
+ * SHASHAT's old workbooks; they are the archive).
  */
 function CostingEditable({ doc }: { doc: LegacyDoc }) {
   const [draft, setDraft] = useState<EditOption[] | null>(null);
   const [note, setNote] = useState('');
   const action = useAction();
-  const excel = useExcelLink(doc.source_path, !!draft);
   const save = async () => {
-    const options = draft!.map((o) => ({
-      ...o,
-      lines: o.lines.map(({ _src: _, ...l }) => l),
-    }));
     const row = await api<{ id: string }>(`/migration/history/${doc.id}/revise`, {
       method: 'POST',
-      body: JSON.stringify({ options, note: note || 'Costing edited' }),
+      body: JSON.stringify({ options: draft, note: note || 'Costing edited' }),
     });
-    // Same edit into the Excel workbook, so the quotation stays one in both places.
-    if (excel.file && excel.account) {
-      try {
-        const layout = await api<{ tabs: LayoutTab[] }>(
-          `/onedrive/costing-layout?path=${encodeURIComponent(doc.source_path)}`,
-        );
-        const res = await writeCostingToExcel(
-          excel.file.microsoft!,
-          excel.file,
-          layout.tabs,
-          (doc.data.options as Option[] | undefined) ?? [],
-          draft as unknown as Option[],
-        );
-        if (res.skipped.length)
-          toast(`Saved in the ERP. Not written to Excel: ${res.skipped.join('; ')}`, 'bad');
-        else toast('Saved in the ERP and in the Excel workbook');
-      } catch (e) {
-        toast(
-          `Saved in the ERP, but the Excel workbook was not updated: ${(e as Error).message}`,
-          'bad',
-        );
-      }
-    } else if (excel.file) {
-      toast(
-        'Saved in the ERP only. Sign in with Microsoft on this screen to also update the Excel workbook.',
-        'bad',
-      );
-    }
     setDraft(null);
     go(`/legacy/${row.id}`);
   };
@@ -734,13 +701,7 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
       <>
         <button
           onClick={() =>
-            setDraft(
-              structuredClone((doc.data.options as EditOption[] | undefined) ?? []).map((o) => ({
-                ...o,
-                // Remember each line's place in the workbook, to write the edit back there.
-                lines: o.lines.map((l, i) => ({ ...l, _src: i })),
-              })),
-            )
+            setDraft(structuredClone((doc.data.options as EditOption[] | undefined) ?? []))
           }
         >
           Edit costing
@@ -894,70 +855,17 @@ function CostingEditable({ doc }: { doc: LegacyDoc }) {
           onChange={(e) => setNote(e.target.value)}
         />
         <button className="primary" disabled={action.busy} onClick={() => action.run(save)}>
-          {excel.account ? 'Save costing in the ERP and Excel' : 'Save costing'}
+          Save costing
         </button>
         <button onClick={() => setDraft(null)}>Cancel</button>
       </div>
-      {excel.file?.microsoft && !excel.account && (
-        <p className="muted">
-          This costing is also the Excel workbook in OneDrive.{' '}
-          <button className="link" onClick={() => void excel.signIn()}>
-            Sign in with Microsoft
-          </button>{' '}
-          so that saving here updates the workbook too. Otherwise the next save in Excel replaces
-          this edit.
-        </p>
-      )}
-      {excel.account && (
-        <p className="muted">
-          Saving also writes the changes into the Excel workbook (as {excel.account}); Excel
-          recalculates and the ERP follows its figures.
-        </p>
-      )}
+      <p className="muted">
+        Saving keeps a new revision of this costing sheet in the ERP. The Excel workbook stays as it
+        was.
+      </p>
       <ErrorText error={action.error} />
     </div>
   );
-}
-
-interface ExcelFile {
-  drive_id: string;
-  item_id: string;
-  microsoft: MicrosoftApp | null;
-}
-
-/** The OneDrive workbook behind a document, and whether the person is signed in to edit it. */
-function useExcelLink(path: string, active: boolean) {
-  const [file, setFile] = useState<ExcelFile | null>(null);
-  const [account, setAccount] = useState<string | null>(null);
-  useEffect(() => {
-    if (!active || !isSheet(path)) return;
-    let live = true;
-    api<ExcelFile>(`/onedrive/item?path=${encodeURIComponent(path)}`)
-      .then(async (f) => {
-        if (!live) return;
-        setFile(f);
-        if (f.microsoft) {
-          const a = await signedInAccount(f.microsoft);
-          if (live) setAccount(a?.username ?? null);
-        }
-      })
-      .catch(() => undefined); // Not in OneDrive: the ERP edit stands alone.
-    return () => {
-      live = false;
-    };
-  }, [path, active]);
-  return {
-    file,
-    account,
-    signIn: async () => {
-      if (!file?.microsoft) return;
-      try {
-        setAccount((await signIn(file.microsoft)).username);
-      } catch (e) {
-        toast((e as Error).message, 'bad');
-      }
-    },
-  };
 }
 
 /** Mark a legacy document cancelled, or remove a wrong or duplicate one from the lists. */

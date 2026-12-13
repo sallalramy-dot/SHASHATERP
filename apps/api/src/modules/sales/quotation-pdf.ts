@@ -43,6 +43,8 @@ import {
 
 export interface PdfLine {
   model: string | null;
+  /** SHASHAT part number of an own product, printed under the model. */
+  part_number?: string | null;
   description: string;
   quantity: string;
   uom: string;
@@ -520,9 +522,12 @@ function scheduleRows(o: PdfOption, internal: boolean): Row[] {
       rows.push({
         cells: {
           no: `${i + 1}.${k}`,
-          model: l.model ?? '',
+          model: [l.model, l.part_number && l.part_number !== l.model ? l.part_number : null]
+            .filter(Boolean)
+            .join('\n'),
           desc: (internal && l.print_mode === 'hidden' ? '[hidden on quote] ' : '') + l.description,
-          qty: `${qty(l.quantity)}${l.uom && l.uom !== 'EA' ? ` ${l.uom}` : ''}`,
+          // "each" is the default unit and is not printed.
+          qty: `${qty(l.quantity)}${l.uom && l.uom !== 'EA' && l.uom !== 'pcs' ? ` ${l.uom}` : ''}`,
           price: lump && !internal ? '' : money(l.line_total),
           ...(internal && {
             cost: money(l.unit_cost_delivered ?? 0),

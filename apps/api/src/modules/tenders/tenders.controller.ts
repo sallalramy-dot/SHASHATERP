@@ -51,6 +51,11 @@ const tender = z.object({
   masterSheetPath: text(1000),
   salesStage: z.enum(['new', 'presales', 'quoted', 'negotiation', 'on_hold']).optional(),
   dealType: z.enum(['project', 'rental']).optional(),
+  bidReason: text(1000),
+});
+const bidDecision = z.object({
+  decision: z.enum(['bid', 'no_bid']),
+  reason: z.string().trim().min(3).max(1000),
 });
 const create = tender.extend({
   title: z.string().trim().min(1).max(300),
@@ -207,6 +212,16 @@ export class TendersController {
     @Body(zbody(tender)) b: z.infer<typeof tender>,
   ) {
     return this.tenders.update(ctx, id, b);
+  }
+
+  /** Gate G1: the Sales Manager's bid or no-bid on a deal, with the reason. */
+  @Post('tenders/:id/bid-decision')
+  decideBid(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(bidDecision)) b: z.infer<typeof bidDecision>,
+  ) {
+    return this.tenders.decideBid(ctx, id, b.decision, b.reason);
   }
 
   @Post('tenders/:id/bids')

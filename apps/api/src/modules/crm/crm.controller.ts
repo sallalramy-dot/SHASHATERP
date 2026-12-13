@@ -1,9 +1,19 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  GoneException,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
 import { toColumns } from '../../common/columns';
 import { zbody } from '../../common/zod-validation.pipe';
-import { CrmService, STAGES } from './crm.service';
+import { CrmService } from './crm.service';
 
 const text = (max = 200) => z.string().trim().max(max).nullable().optional();
 const money = z
@@ -91,39 +101,9 @@ const contactMap = {
   notes: 'notes',
 } as const;
 
-const opportunityBody = z.object({
-  customerId: z.string().uuid(),
-  contactId: z.string().uuid().nullable().optional(),
-  title: z.string().trim().min(1).max(300),
-  projectReference: text(100),
-  stage: z.enum(STAGES as [string, ...string[]]).optional(),
-  probability: z.number().int().min(0).max(100).optional(),
-  estimatedValue: money,
-  currency: z
-    .string()
-    .regex(/^[A-Z]{3}$/)
-    .optional(),
-  expectedCloseDate: z.string().date().nullable().optional(),
-  source: text(100),
-  ownerId: z.string().uuid().nullable().optional(),
-  lostReason: text(1000),
-  notes: text(4000),
-});
-const opportunityMap = {
-  customerId: 'customer_id',
-  contactId: 'contact_id',
-  title: 'title',
-  projectReference: 'project_reference',
-  stage: 'stage',
-  probability: 'probability',
-  estimatedValue: 'estimated_value',
-  currency: 'currency',
-  expectedCloseDate: 'expected_close_date',
-  source: 'source',
-  ownerId: 'owner_id',
-  lostReason: 'lost_reason',
-  notes: 'notes',
-} as const;
+/** CRM-3: one requirement, one deal. Opportunities stay readable as history. */
+const OPPORTUNITIES_RETIRED =
+  'Opportunities are retired: open a deal under Sales › Deals instead (one deal per requirement; its quotes go to one customer or to several integrators). Existing opportunities are kept as read-only history.';
 
 const activityBody = z.object({
   customerId: z.string().uuid(),
@@ -248,22 +228,14 @@ export class CrmController {
 
   @Post('opportunities')
   @RequirePermissions('crm.opportunities.manage')
-  createOpportunity(
-    @Ctx() ctx: RequestContext,
-    @Body(zbody(opportunityBody)) b: z.infer<typeof opportunityBody>,
-  ) {
-    return this.crm.createOpportunity(ctx, toColumns(b, opportunityMap));
+  createOpportunity() {
+    throw new GoneException(OPPORTUNITIES_RETIRED);
   }
 
   @Patch('opportunities/:id')
   @RequirePermissions('crm.opportunities.manage')
-  updateOpportunity(
-    @Ctx() ctx: RequestContext,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body(zbody(opportunityBody.omit({ customerId: true }).partial()))
-    b: Partial<z.infer<typeof opportunityBody>>,
-  ) {
-    return this.crm.updateOpportunity(ctx, id, toColumns(b, opportunityMap));
+  updateOpportunity() {
+    throw new GoneException(OPPORTUNITIES_RETIRED);
   }
 
   @Get('activities')

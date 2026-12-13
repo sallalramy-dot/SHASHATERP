@@ -38,6 +38,8 @@ interface Item {
   web_url: string | null;
   modified_at: string | null;
   microsoft: MicrosoftApp | null;
+  /** The ERP's costing copy of a quote: read-only, the quote is the master (QUO-1). */
+  erp_copy: { quotation_id: string; number: string } | null;
 }
 
 type SaveState =
@@ -346,7 +348,7 @@ export function SheetPage() {
 
   if (!path) return <p>No file chosen.</p>;
   if (error) return <ErrorText error={error} />;
-  const canEdit = !!item?.microsoft && !!account;
+  const canEdit = !!item?.microsoft && !!account && !item.erp_copy;
   return (
     <section className="sheet-page">
       <div className="toolbar">
@@ -355,6 +357,7 @@ export function SheetPage() {
         </h2>
         <SaveBadge state={save} canEdit={canEdit} />
         {item?.microsoft &&
+          !item.erp_copy &&
           (account ? (
             <button
               className="ghost"
@@ -389,8 +392,19 @@ export function SheetPage() {
       <p className="muted small">
         {item?.path.split('/').slice(0, -1).join(' / ')}
         {item?.modified_at && ` · saved in OneDrive ${date(item.modified_at)}`}
-        {!item?.microsoft && ' · Read-only: Microsoft 365 is not connected for editing.'}
+        {!item?.microsoft &&
+          !item?.erp_copy &&
+          ' · Read-only: Microsoft 365 is not connected for editing.'}
       </p>
+      {item?.erp_copy && (
+        <p className="warning">
+          The ERP writes this costing copy from quotation{' '}
+          <a href={`#/quotations/${item.erp_copy.quotation_id}`}>{item.erp_copy.number}</a> on every
+          save, so it is read-only here. Change the quote in the ERP. If the ERP cannot be used,
+          unprotect the sheet in Excel and work there; the quote shows the saved sheet for someone
+          to compare and import.
+        </p>
+      )}
       <ErrorText error={loadError} />
       {!loaded && !loadError && <p className="muted">Opening the workbook…</p>}
       {loaded && (

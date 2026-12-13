@@ -83,6 +83,15 @@ interface CustomerDetail extends Customer {
     stage: string;
     estimated_value: string | null;
   }[];
+  deals: {
+    id: string;
+    deal_no: string;
+    title: string;
+    status: string;
+    sales_stage: string;
+    bid_decision: 'bid' | 'no_bid' | null;
+    created_on: string;
+  }[];
   activities: Activity[];
 }
 interface QuoteRow {
@@ -478,30 +487,54 @@ export function CustomerPage({
       <CustomerCredit customerId={id} />
       <RecordWorkbooks entityType="customer" entityId={id} canCreate={canEdit} />
       <Contacts customerId={id} contacts={c.contacts} canEdit={canEdit} onChange={reload} />
-      <Card
-        title="Opportunities"
-        actions={<Link to={`/pipeline?customer=${id}`}>Open pipeline</Link>}
-      >
+      <Card title="Deals" actions={<Link to="/tenders">All deals</Link>}>
         <table>
           <tbody>
-            {c.opportunities.map((o) => (
-              <tr key={o.id} className="click" onClick={() => go(`/opportunities/${o.id}`)}>
-                <td>{o.number}</td>
-                <td>{o.title}</td>
+            {c.deals.map((d) => (
+              <tr key={d.id} className="click" onClick={() => go(`/tenders/${d.id}`)}>
+                <td>Deal {d.deal_no}</td>
+                <td>{d.title}</td>
                 <td>
-                  <Status value={o.stage} />
+                  <Status value={d.status === 'open' ? d.sales_stage : d.status} />
+                  {d.status === 'open' && !d.bid_decision && (
+                    <span className="muted small"> · bid decision needed</span>
+                  )}
                 </td>
-                <td className="num">{money(o.estimated_value, 'AED')}</td>
+                <td>{date(d.created_on)}</td>
               </tr>
             ))}
-            {!c.opportunities.length && (
+            {!c.deals.length && (
               <tr>
-                <td className="muted">No opportunities.</td>
+                <td className="muted">No deals yet.</td>
               </tr>
             )}
           </tbody>
         </table>
       </Card>
+      {c.opportunities.length > 0 && (
+        <Card
+          title="Opportunities (history)"
+          actions={<Link to={`/pipeline?customer=${id}`}>Board</Link>}
+        >
+          <p className="muted small">
+            Kept as read-only history from before deals took over. New work starts as a deal.
+          </p>
+          <table>
+            <tbody>
+              {c.opportunities.map((o) => (
+                <tr key={o.id} className="click" onClick={() => go(`/opportunities/${o.id}`)}>
+                  <td>{o.number}</td>
+                  <td>{o.title}</td>
+                  <td>
+                    <Status value={o.stage} />
+                  </td>
+                  <td className="num">{money(o.estimated_value, 'AED')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
       {canQuote && (
         <Card title="Quotations">
           <table>

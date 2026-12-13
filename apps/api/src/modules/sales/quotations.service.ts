@@ -45,6 +45,7 @@ import { SalesSettingsService } from '../sales-settings/sales-settings.service';
 import { costOption, CostingError } from './costing';
 import { costingToQuote, tabNets, type SheetData } from './costing-import';
 import { PdfData, renderQuotationPdf } from './quotation-pdf';
+import { certificateWarnings, type CertificateWarning } from './certificate-check';
 
 export type Quotation = Selectable<QuotationsTable>;
 type OptionRow = Selectable<QuotationOptionsTable>;
@@ -164,17 +165,22 @@ const n = (v: string | null | undefined) =>
 
 /**
  * Link a quote's lines to the product catalogue where the line's model is a
- * product's SKU (ignoring case, spaces and dashes, and only when one product
- * has it). Lines already linked keep their product.
+ * product's SKU, manufacturer part number (alone or after the brand) or
+ * SHASHAT part number (ignoring case, spaces and dashes, and only when one
+ * product has it). Lines already linked keep their product.
  */
 export async function linkProducts(executor: Kysely<DB>, quotationId: string) {
   const r = await sql`
     WITH q AS (SELECT company_id FROM quotations WHERE id = ${quotationId}),
+    keys AS (
+      SELECT p.id, k FROM products p, q,
+        LATERAL unnest(ARRAY[p.sku, p.mpn, p.brand || p.mpn, p.part_number]) AS k
+      WHERE p.company_id = q.company_id AND p.status = 'active' AND k IS NOT NULL
+    ),
     skus AS (
-      SELECT regexp_replace(lower(p.sku), '[^a-z0-9]', '', 'g') AS k, min(p.id::text)::uuid AS id
-      FROM products p, q
-      WHERE p.company_id = q.company_id AND p.status = 'active'
-      GROUP BY 1 HAVING count(*) = 1
+      SELECT regexp_replace(lower(k), '[^a-z0-9]', '', 'g') AS k, min(id::text)::uuid AS id
+      FROM keys
+      GROUP BY 1 HAVING count(DISTINCT id) = 1
     )
     UPDATE quotation_lines l SET product_id = skus.id
     FROM quotation_sections s, quotation_options o, skus
@@ -225,10 +231,8 @@ export class QuotationsService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    // A costing workbook saved in Excel brings its live quote up to date.
-    this.onedrive?.onCostingSaved((companyId, number, sheet) =>
-      this.costingSaved(companyId, number, sheet),
-    );
+    // A workbook saved in Excel no longer changes a quote by itself: it waits
+    // for a person to compare and import it (QuoteSheetsService, QUO-1).
     this.approvals.onOutcome('quotation', async (trx, ctx, outcome) => {
       // Requests from the generic endpoint may carry non-UUID ids.
       if (!isUuid(outcome.documentId)) return;
@@ -377,29 +381,21 @@ export class QuotationsService implements OnModuleInit {
     ]);
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!);
-    // The catalogue SKU of each linked line, to show beside its model.
-    const productIds = [
-      ...new Set(tree.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.product_id)))),
-    ].filter((x): x is string => !!x);
-    const skus = new Map(
-      productIds.length
-        ? (
-            await this.db
-              .selectFrom('products')
-              .select(['id', 'sku'])
-              .where('id', 'in', productIds)
-              .execute()
-          ).map((p) => [p.id, p.sku])
-        : [],
-    );
+    // The catalogue codes of each linked line, to show beside its model.
+    const codes = await this.productCodes(this.db, tree);
     const options = tree.map((o) => ({
       ...o,
       sections: o.sections.map((s) => ({
         ...s,
-        lines: s.lines.map((l) => ({
-          ...l,
-          product_sku: l.product_id ? (skus.get(l.product_id) ?? null) : null,
-        })),
+        lines: s.lines.map((l) => {
+          const c = l.product_id ? codes.get(l.product_id) : undefined;
+          return {
+            ...l,
+            product_sku: c?.sku ?? null,
+            product_item_code: c?.item_code ?? null,
+            product_part_number: c?.part_number ?? null,
+          };
+        }),
       })),
     }));
     const warnings: string[] = [];
@@ -414,10 +410,11 @@ export class QuotationsService implements OnModuleInit {
         }
       }
     }
+    const validUntil = addDays(q.quote_date, q.validity_days);
     return this.redact(
       {
         ...q,
-        valid_until: addDays(q.quote_date, q.validity_days),
+        valid_until: validUntil,
         customer,
         contact: contact ?? null,
         salesperson: salesperson ?? null,
@@ -427,6 +424,7 @@ export class QuotationsService implements OnModuleInit {
         deal: deal ?? null,
         approval,
         warnings,
+        certificate_warnings: await certificateWarnings(this.db, q.company_id, q.id, validUntil),
         can_see_costs: canCost,
       },
       canCost,
@@ -556,6 +554,7 @@ export class QuotationsService implements OnModuleInit {
       await this.writeTree(trx, ctx, row.id, options, new Map());
       await this.recost(trx, row.id);
       await touchDeals(trx, { tenderId: deal.id });
+      await this.requestFile(trx, ctx, row.id);
       await this.audit.record(trx, ctx, {
         action: 'quotation.created',
         entityType: 'quotation',
@@ -569,6 +568,7 @@ export class QuotationsService implements OnModuleInit {
       });
       return row.id;
     });
+    this.onedrive?.kick(companyId);
     return this.get(ctx, id);
   }
 
@@ -577,114 +577,147 @@ export class QuotationsService implements OnModuleInit {
     const companyId = ctx.companyId!;
     const current = await this.load(this.db, companyId, id);
     await this.checkRefs(companyId, input, current.customer_id);
-    await this.db.transaction().execute(async (trx) => {
-      const q = await this.load(trx, companyId, id, true);
-      if (!EDITABLE.includes(q.status)) {
-        throw new ConflictException(
-          q.status === 'pending_approval'
-            ? 'This quotation is waiting for approval. Withdraw it to make changes.'
-            : `A ${q.status.replace('_', ' ')} quotation cannot be changed. Create a new revision.`,
-        );
-      }
-      const before = q.status === 'approved' ? await this.materialFields(trx, q) : null;
-
-      const header = {
-        ...(input.customerId !== undefined && { customer_id: input.customerId }),
-        ...(input.contactId !== undefined && { contact_id: input.contactId }),
-        ...(input.opportunityId !== undefined && { opportunity_id: input.opportunityId }),
-        ...(input.projectName !== undefined && { project_name: input.projectName }),
-        ...(input.projectReference !== undefined && { project_reference: input.projectReference }),
-        ...(input.customerReference !== undefined && {
-          customer_reference: input.customerReference,
-        }),
-        ...(input.quoteDate !== undefined && { quote_date: input.quoteDate }),
-        ...(input.validityDays !== undefined && { validity_days: input.validityDays }),
-        ...(input.fxRates !== undefined &&
-          this.canCost(ctx) && { fx_rates: JSON.stringify(input.fxRates) }),
-        ...(input.incoterms !== undefined && { incoterms: input.incoterms }),
-        ...(input.paymentTerms !== undefined && { payment_terms: input.paymentTerms }),
-        ...(input.deliveryTerms !== undefined && { delivery_terms: input.deliveryTerms }),
-        ...(input.warrantyTerms !== undefined && { warranty_terms: input.warrantyTerms }),
-        ...(input.includesInstallation !== undefined && {
-          includes_installation: input.includesInstallation,
-        }),
-        ...(input.notes !== undefined && { notes: input.notes }),
-        ...(input.summary !== undefined && { summary: input.summary }),
-        ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
-        ...(input.contactEmail !== undefined && { contact_email: input.contactEmail }),
-        ...(input.salespersonId !== undefined && { salesperson_id: input.salespersonId }),
-      };
-      if (input.customerId && input.customerId !== q.customer_id && input.contactId === undefined) {
-        (header as Record<string, unknown>).contact_id = null;
-      }
-      await trx
-        .updateTable('quotations')
-        .set({ ...header, updated_at: new Date() })
-        .where('id', '=', id)
-        .execute();
-
-      if (input.options) {
-        // Keep the costing inputs of lines a user without the costing
-        // permission cannot see, matched by line id.
-        const existing = await trx
-          .selectFrom('quotation_lines as l')
-          .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
-          .innerJoin('quotation_options as o', 'o.id', 's.option_id')
-          .selectAll('l')
-          .where('o.quotation_id', '=', id)
-          .execute();
-        const tabs = await trx
-          .selectFrom('quotation_options')
-          .select(['id', 'source_tab', 'recommended', 'highlights'])
-          .where('quotation_id', '=', id)
-          .execute();
-        await trx.deleteFrom('quotation_options').where('quotation_id', '=', id).execute();
-        await this.writeTree(
-          trx,
-          ctx,
-          id,
-          input.options,
-          new Map(existing.map((l) => [l.id, l])),
-          new Map(tabs.map((o) => [o.id, o.source_tab])),
-          new Map(tabs.map((o) => [o.id, o])),
-        );
-      }
-      await this.recost(trx, id);
-
-      const changedFields = Object.keys(header).concat(input.options ? ['options'] : []);
-      let invalidated = false;
-      if (before) {
-        const after = await this.materialFields(trx, await this.load(trx, companyId, id));
-        if (canonicalJson(before) !== canonicalJson(after)) {
-          if (!input.confirmReset)
-            throw new ConflictException({
-              message:
-                'This change sends the approved quotation back to draft: it must be approved again before it can be sent. Save anyway?',
-              code: 'approval_reset',
-            });
-          invalidated = true;
-          await trx
-            .updateTable('quotations')
-            .set({ status: 'draft' })
-            .where('id', '=', id)
-            .execute();
-        }
-      }
-      await this.audit.record(trx, ctx, {
-        action: invalidated ? 'quotation.approval_invalidated' : 'quotation.updated',
-        entityType: 'quotation',
-        entityId: id,
-        after: { fields: changedFields },
-      });
-    });
+    await this.db.transaction().execute((trx) => this.updateIn(trx, ctx, id, input));
+    this.onedrive?.kick(companyId);
     return this.get(ctx, id);
+  }
+
+  /**
+   * The save itself, in the caller's transaction (also used to import a
+   * costing sheet). References are checked by the caller.
+   */
+  async updateIn(trx: Kysely<DB>, ctx: RequestContext, id: string, input: QuotationInput) {
+    const companyId = ctx.companyId!;
+    const q = await this.load(trx, companyId, id, true);
+    if (!EDITABLE.includes(q.status)) {
+      throw new ConflictException(
+        q.status === 'pending_approval'
+          ? 'This quotation is waiting for approval. Withdraw it to make changes.'
+          : `A ${q.status.replace('_', ' ')} quotation cannot be changed. Create a new revision.`,
+      );
+    }
+    const before = q.status === 'approved' ? await this.materialFields(trx, q) : null;
+
+    const header = {
+      ...(input.customerId !== undefined && { customer_id: input.customerId }),
+      ...(input.contactId !== undefined && { contact_id: input.contactId }),
+      ...(input.opportunityId !== undefined && { opportunity_id: input.opportunityId }),
+      ...(input.projectName !== undefined && { project_name: input.projectName }),
+      ...(input.projectReference !== undefined && { project_reference: input.projectReference }),
+      ...(input.customerReference !== undefined && {
+        customer_reference: input.customerReference,
+      }),
+      ...(input.quoteDate !== undefined && { quote_date: input.quoteDate }),
+      ...(input.validityDays !== undefined && { validity_days: input.validityDays }),
+      ...(input.fxRates !== undefined &&
+        this.canCost(ctx) && { fx_rates: JSON.stringify(input.fxRates) }),
+      ...(input.incoterms !== undefined && { incoterms: input.incoterms }),
+      ...(input.paymentTerms !== undefined && { payment_terms: input.paymentTerms }),
+      ...(input.deliveryTerms !== undefined && { delivery_terms: input.deliveryTerms }),
+      ...(input.warrantyTerms !== undefined && { warranty_terms: input.warrantyTerms }),
+      ...(input.includesInstallation !== undefined && {
+        includes_installation: input.includesInstallation,
+      }),
+      ...(input.notes !== undefined && { notes: input.notes }),
+      ...(input.summary !== undefined && { summary: input.summary }),
+      ...(input.internalNotes !== undefined && { internal_notes: input.internalNotes }),
+      ...(input.contactEmail !== undefined && { contact_email: input.contactEmail }),
+      ...(input.salespersonId !== undefined && { salesperson_id: input.salespersonId }),
+    };
+    if (input.customerId && input.customerId !== q.customer_id && input.contactId === undefined) {
+      (header as Record<string, unknown>).contact_id = null;
+    }
+    await trx
+      .updateTable('quotations')
+      .set({ ...header, updated_at: new Date() })
+      .where('id', '=', id)
+      .execute();
+
+    if (input.options) {
+      // Keep the costing inputs of lines a user without the costing
+      // permission cannot see, matched by line id.
+      const existing = await trx
+        .selectFrom('quotation_lines as l')
+        .innerJoin('quotation_sections as s', 's.id', 'l.section_id')
+        .innerJoin('quotation_options as o', 'o.id', 's.option_id')
+        .selectAll('l')
+        .where('o.quotation_id', '=', id)
+        .execute();
+      const tabs = await trx
+        .selectFrom('quotation_options')
+        .select(['id', 'source_tab', 'recommended', 'highlights'])
+        .where('quotation_id', '=', id)
+        .execute();
+      await trx.deleteFrom('quotation_options').where('quotation_id', '=', id).execute();
+      await this.writeTree(
+        trx,
+        ctx,
+        id,
+        input.options,
+        new Map(existing.map((l) => [l.id, l])),
+        new Map(tabs.map((o) => [o.id, o.source_tab])),
+        new Map(tabs.map((o) => [o.id, o])),
+      );
+    }
+    await this.recost(trx, id);
+
+    const changedFields = Object.keys(header).concat(input.options ? ['options'] : []);
+    let invalidated = false;
+    if (before) {
+      const after = await this.materialFields(trx, await this.load(trx, companyId, id));
+      if (canonicalJson(before) !== canonicalJson(after)) {
+        if (!input.confirmReset)
+          throw new ConflictException({
+            message:
+              'This change sends the approved quotation back to draft: it must be approved again before it can be sent. Save anyway?',
+            code: 'approval_reset',
+          });
+        invalidated = true;
+        await trx.updateTable('quotations').set({ status: 'draft' }).where('id', '=', id).execute();
+      }
+    }
+    await this.requestFile(trx, ctx, id);
+    await this.audit.record(trx, ctx, {
+      action: invalidated ? 'quotation.approval_invalidated' : 'quotation.updated',
+      entityType: 'quotation',
+      entityId: id,
+      after: { fields: changedFields },
+    });
+  }
+
+  /**
+   * The ERP's copy of the costing sheet follows every save, and the PDF the
+   * customer received goes to the deal's folder when the quote is sent
+   * (QUO-1, DOC-1). Asked in the saving transaction; written in the
+   * background once it commits (kick).
+   */
+  async requestFile(
+    trx: Kysely<DB>,
+    ctx: RequestContext | null,
+    id: string,
+    kind: 'costing_sheet' | 'quote_pdf' = 'costing_sheet',
+  ) {
+    if (!this.onedrive) return;
+    const q = await trx
+      .selectFrom('quotations')
+      .select(['company_id', 'tender_id'])
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+    if (!q.tender_id) return;
+    await this.onedrive.requestWrite(trx, {
+      companyId: q.company_id,
+      kind,
+      tenderId: q.tender_id,
+      quotationId: id,
+      requestedBy: ctx?.user?.id ?? null,
+    });
   }
 
   // -------------------------------------------------------------------------
   // Workflow
   // -------------------------------------------------------------------------
 
-  async submit(ctx: RequestContext, id: string) {
+  async submit(ctx: RequestContext, id: string, opts: { acknowledgeCertificates?: boolean } = {}) {
     const companyId = ctx.companyId!;
     await this.db.transaction().execute(async (trx) => {
       const q = await this.load(trx, companyId, id, true);
@@ -694,6 +727,8 @@ export class QuotationsService implements OnModuleInit {
         throw new UnprocessableEntityException('Every option needs at least one line');
       if (tree.some((o) => new Decimal(o.net_total).lte(0)))
         throw new UnprocessableEntityException('Every option needs a total above zero');
+      await this.assertBidDecided(trx, q.tender_id);
+      const certificates = await this.assertCertificates(trx, q, !!opts.acknowledgeCertificates);
       const customer = await trx
         .selectFrom('customers')
         .select('name')
@@ -713,7 +748,9 @@ export class QuotationsService implements OnModuleInit {
           documentId: id,
           documentNumber: q.revision ? `${q.number} Rev ${q.revision}` : q.number,
           revision: round,
-          title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}`,
+          title: `${q.number}${q.revision ? ` Rev ${q.revision}` : ''} · ${customer.name} · ${q.project_name}${
+            certificates.length ? ' · certificate warning' : ''
+          }`,
           amount: q.approval_amount,
           currency: q.currency,
           marginPct,
@@ -735,7 +772,14 @@ export class QuotationsService implements OnModuleInit {
         action: 'quotation.submitted',
         entityType: 'quotation',
         entityId: id,
-        after: { round, request_id: request.id, amount: q.approval_amount },
+        after: {
+          round,
+          request_id: request.id,
+          amount: q.approval_amount,
+          ...(certificates.length && {
+            certificate_warnings_acknowledged: certificates.map((c) => c.message),
+          }),
+        },
       });
     });
     return this.get(ctx, id);
@@ -805,6 +849,7 @@ export class QuotationsService implements OnModuleInit {
       if (locked.opportunity_id)
         await this.crm.advance(ctx, trx, locked.opportunity_id, 'proposal');
       if (locked.tender_id) await markDealQuoted(trx, locked.tender_id);
+      await this.requestFile(trx, ctx, id, 'quote_pdf');
       await this.audit.record(trx, ctx, {
         action: 'quotation.sent',
         entityType: 'quotation',
@@ -812,6 +857,7 @@ export class QuotationsService implements OnModuleInit {
         after: { document_id: doc.id, sha256: doc.sha256 },
       });
     });
+    this.onedrive?.kick(companyId);
     return this.get(ctx, id);
   }
 
@@ -820,11 +866,12 @@ export class QuotationsService implements OnModuleInit {
     const newId = await this.db
       .transaction()
       .execute((trx) => this.reviseIn(trx, ctx, ctx.companyId!, id, reason));
+    this.onedrive?.kick(ctx.companyId!);
     return this.get(ctx, newId);
   }
 
-  /** A new draft revision of a quotation; ctx null when the system revises (a workbook save). */
-  private async reviseIn(
+  /** A new draft revision of a quotation; ctx null when the system revises. */
+  async reviseIn(
     trx: Kysely<DB>,
     ctx: RequestContext | null,
     companyId: string,
@@ -876,6 +923,7 @@ export class QuotationsService implements OnModuleInit {
       .executeTakeFirstOrThrow();
     await this.copyTree(trx, id, row.id);
     await touchDeals(trx, { tenderId: q.tender_id });
+    if (ctx) await this.requestFile(trx, ctx, row.id);
     await this.audit.record(trx, ctx, {
       action: 'quotation.revised',
       entityType: 'quotation',
@@ -1114,78 +1162,6 @@ export class QuotationsService implements OnModuleInit {
       .execute();
   }
 
-  /**
-   * A costing workbook was saved in Excel (or the in-ERP sheet) and read back
-   * as a new costing-sheet revision: bring its quote up to date. A draft is
-   * updated in place, unless it was edited in the ERP since it was last read
-   * (the ERP edit stands); a sent quote gets a new draft revision; an accepted
-   * or closed quote is left alone. Returns what happened, in words.
-   */
-  async costingSaved(
-    companyId: string,
-    number: string,
-    sheet: { id: string; data: unknown; source_path: string | null },
-  ): Promise<string | null> {
-    return this.db.transaction().execute(async (trx) => {
-      const q = await trx
-        .selectFrom('quotations')
-        .selectAll()
-        .where('company_id', '=', companyId)
-        .where((eb) =>
-          eb.or([
-            eb('number', '=', number),
-            ...(sheet.source_path ? [eb('workbook_path', '=', sheet.source_path)] : []),
-          ]),
-        )
-        .where('status', 'not in', ['superseded', 'cancelled'])
-        .orderBy('revision', 'desc')
-        .forUpdate()
-        .executeTakeFirst();
-      if (!q) return null;
-      const hash = (sheet.data as { excel_hash?: unknown } | null)?.excel_hash;
-      const sameSheet = typeof hash === 'string' && hash === q.costing_hash;
-      if (sameSheet || q.costing_echo) {
-        // Nothing new, or the ERP's own edit coming back from Excel.
-        await trx
-          .updateTable('quotations')
-          .set({
-            costing_sheet_id: sheet.id,
-            costing_hash: typeof hash === 'string' ? hash : q.costing_hash,
-            costing_echo: false,
-            costing_applied_at: new Date(),
-          })
-          .where('id', '=', q.id)
-          .execute();
-        return null;
-      }
-      const label = `${q.number} rev ${q.revision}`;
-      if (q.status === 'accepted')
-        return `${label} is ${q.status}: the Excel change stays on the costing sheet only`;
-      if (q.status === 'pending_approval')
-        return `${label} is waiting for approval: withdraw it, then save the workbook again`;
-      const mode = q.workbook_path ? 'sync' : 'match';
-      const check = await this.readCosting(trx, q.id, (sheet.data ?? {}) as SheetData, mode);
-      if (check.imp.held) return `${label} not updated from Excel: ${check.imp.held}`;
-      let target = q.id;
-      if (q.status === 'draft') {
-        if (q.costing_applied_at && q.updated_at > q.costing_applied_at)
-          return `${label} was edited in the ERP since the workbook was read: the ERP draft was kept`;
-      } else {
-        target = await this.reviseIn(trx, null, companyId, q.id, 'Saved in Excel');
-      }
-      const r = await this.applyCosting(trx, target, sheet, mode);
-      await this.audit.record(trx, null, {
-        action: 'quotation.costing_from_excel',
-        entityType: 'quotation',
-        entityId: target,
-        after: { sheet: sheet.id, before: r.before, after: r.applied ? r.after : null },
-      });
-      return target === q.id
-        ? `${label} updated from Excel`
-        : `${q.number}: new draft revision made from the Excel save`;
-    });
-  }
-
   /** The latest costing-sheet revision of a quote number, if the archive has one. */
   private latestSheet(executor: Kysely<DB>, companyId: string, number: string) {
     return executor
@@ -1311,6 +1287,7 @@ export class QuotationsService implements OnModuleInit {
           .where('id', '=', id)
           .execute();
       }
+      await this.requestFile(trx, ctx, id);
       await this.audit.record(trx, ctx, {
         action: 'quotation.workbook_linked',
         entityType: 'quotation',
@@ -1318,6 +1295,7 @@ export class QuotationsService implements OnModuleInit {
         after: { sheet: sheet.id, tab, lines: !!tab },
       });
     });
+    this.onedrive?.kick(companyId);
     return this.get(ctx, id);
   }
 
@@ -1405,6 +1383,7 @@ export class QuotationsService implements OnModuleInit {
             line.model === null ? eb('model', 'is', null) : eb('model', '=', line.model),
           )
           .execute();
+      await this.requestFile(trx, ctx, id);
       await this.audit.record(trx, ctx, {
         action: 'quotation.line_details',
         entityType: 'quotation',
@@ -1419,6 +1398,7 @@ export class QuotationsService implements OnModuleInit {
         after: { line: lineId, ...set },
       });
     });
+    this.onedrive?.kick(companyId);
     return this.get(ctx, id);
   }
 
@@ -1441,34 +1421,6 @@ export class QuotationsService implements OnModuleInit {
       });
     });
     return this.get(ctx, id);
-  }
-
-  /** The ERP wrote its edit into the workbook: the next save read back is that edit. */
-  async workbookWritten(ctx: RequestContext, id: string) {
-    const q = await this.load(this.db, ctx.companyId!, id);
-    if (!q.workbook_path) throw new ConflictException('This quotation has no workbook');
-    await this.db
-      .updateTable('quotations')
-      .set({ costing_echo: true })
-      .where('id', '=', id)
-      .execute();
-    return { ok: true };
-  }
-
-  /** What the ERP last read from the workbook, to write an ERP edit back into it. */
-  async workbookBase(ctx: RequestContext, id: string) {
-    if (!this.canCost(ctx)) throw new ForbiddenException('You may not see costs');
-    const q = await this.load(this.db, ctx.companyId!, id);
-    if (!q.workbook_path || !q.costing_sheet_id) return { path: null, options: [] };
-    const sheet = await this.db
-      .selectFrom('legacy_documents')
-      .select(['data', 'source_path'])
-      .where('id', '=', q.costing_sheet_id)
-      .executeTakeFirst();
-    return {
-      path: q.workbook_path,
-      options: ((sheet?.data ?? {}) as SheetData).options ?? [],
-    };
   }
 
   async decline(ctx: RequestContext, id: string, reason: string) {
@@ -1591,7 +1543,7 @@ export class QuotationsService implements OnModuleInit {
     }));
   }
 
-  private async tree(executor: Kysely<DB>, id: string) {
+  async tree(executor: Kysely<DB>, id: string) {
     const options = await executor
       .selectFrom('quotation_options')
       .selectAll()
@@ -2011,6 +1963,43 @@ export class QuotationsService implements OnModuleInit {
     return { ...request, steps };
   }
 
+  /** Gate G1 before G2: a quote goes for approval only once its deal has a "bid" decision. */
+  /**
+   * A quote with an expired, suspended or withdrawn product certificate goes
+   * for approval only when the submitter acknowledges it (QUO-3); the
+   * approvers see the warning on the quote and in the request title.
+   */
+  private async assertCertificates(
+    trx: Kysely<DB>,
+    q: Quotation,
+    acknowledged: boolean,
+  ): Promise<CertificateWarning[]> {
+    const blocking = (
+      await certificateWarnings(trx, q.company_id, q.id, addDays(q.quote_date, q.validity_days))
+    ).filter((w) => w.blocking);
+    if (blocking.length && !acknowledged)
+      throw new UnprocessableEntityException({
+        code: 'certificate_expired',
+        message: `Certificate problem: ${blocking.map((w) => w.message).join('; ')}. Renew it under Quality › Certificates, or submit again acknowledging the warning.`,
+        warnings: blocking,
+      });
+    return blocking;
+  }
+
+  private async assertBidDecided(trx: Kysely<DB>, tenderId: string | null) {
+    if (!tenderId) return;
+    const deal = await trx
+      .selectFrom('tenders')
+      .select(['deal_no', 'bid_decision'])
+      .where('id', '=', tenderId)
+      .executeTakeFirst();
+    if (deal && deal.bid_decision !== 'bid')
+      throw new UnprocessableEntityException({
+        code: 'bid_decision_needed',
+        message: `Deal ${deal.deal_no} has no bid decision yet (gate G1). The Sales Manager decides bid or no-bid on the deal page before a quote goes for approval.`,
+      });
+  }
+
   /**
    * The deal a new quote goes under: the one named, else the deal of its
    * opportunity, else a new direct deal opened for it.
@@ -2113,6 +2102,7 @@ export class QuotationsService implements OnModuleInit {
       : undefined;
     const final = ['approved', 'sent', 'accepted'].includes(q.status);
     const settings = await this.settings.get(q.company_id, executor);
+    const codes = await this.productCodes(executor, tree);
     return {
       variant,
       watermark: final ? null : q.status === 'pending_approval' ? 'PENDING APPROVAL' : 'DRAFT',
@@ -2135,8 +2125,36 @@ export class QuotationsService implements OnModuleInit {
         contact_email: contact?.email ?? null,
         contact_phone: contact?.mobile ?? contact?.phone ?? null,
       },
-      options: tree,
+      // SHASHAT part numbers print next to the model (docs/standards.md §4).
+      options: tree.map((o) => ({
+        ...o,
+        sections: o.sections.map((s) => ({
+          ...s,
+          lines: s.lines.map((l) => ({
+            ...l,
+            part_number: (l.product_id && codes.get(l.product_id)?.part_number) || null,
+          })),
+        })),
+      })),
     };
+  }
+
+  /** SKU, item code and SHASHAT part number of the products a quote's lines use. */
+  private async productCodes(
+    executor: Kysely<DB>,
+    tree: { sections: { lines: { product_id: string | null }[] }[] }[],
+  ) {
+    const ids = [
+      ...new Set(tree.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.product_id)))),
+    ].filter((x): x is string => !!x);
+    if (!ids.length)
+      return new Map<string, { sku: string; item_code: string; part_number: string | null }>();
+    const rows = await executor
+      .selectFrom('products')
+      .select(['id', 'sku', 'item_code', 'part_number'])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.map((p) => [p.id, p]));
   }
 
   /** Remove cost and margin from a quotation for users without the costing permission. */

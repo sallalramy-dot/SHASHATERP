@@ -182,13 +182,19 @@ describe('quality (e2e)', () => {
     const qm = await as(t, QM);
     const sup = await proc
       .post('/suppliers')
-      .send({ name: 'Weak Cables Trading', currency: 'AED', status: 'approved' })
+      .send({ name: 'Weak Cables Trading', currency: 'AED' })
       .expect(201);
+    await (
+      await as(t, 'ceo@test.local')
+    )
+      .post(`/suppliers/${sup.body.id}/approve`)
+      .send({})
+      .expect(200);
     const product = await (
       await as(t, ADMIN)
     )
       .post('/products')
-      .send({ sku: 'CABLE-01', name: 'Cable', kind: 'component' })
+      .send({ sku: 'CABLE-01', name: 'Cable', kind: 'component', brand: 'Acme', mpn: 'CABLE-01' })
       .expect(201);
     const po = await proc
       .post('/purchase-orders')

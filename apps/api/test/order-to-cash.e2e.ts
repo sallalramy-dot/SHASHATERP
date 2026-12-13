@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { EMAIL_SENDER, type EmailMessage } from '../src/modules/notifications/email-sender';
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * The golden path: one job from inquiry to cash through the real services,
@@ -122,8 +122,10 @@ describe('order to cash (e2e)', () => {
           sku: 'LED-MOD-P1.8',
           name: 'LED module P1.8',
           kind: 'component',
-          standardCost: '400',
+          purchasePrice: '400',
           costCurrency: 'AED',
+          brand: 'Acme',
+          mpn: 'LED-MOD-P1.8',
         })
         .expect(201)
     ).body.id;
@@ -135,12 +137,12 @@ describe('order to cash (e2e)', () => {
         .send({
           name: 'Panel Supplies Trading',
           currency: 'AED',
-          status: 'approved',
           email: 'orders@panel-supplies.example',
           vatTrn: '100000000000003',
         })
         .expect(201)
     ).body.id;
+    await (await as(t, FIN)).post(`/suppliers/${supplierId}/approve`).send({}).expect(200);
     await buyer
       .put(`/suppliers/${supplierId}/items`)
       .send({ productId: moduleId, unitPrice: '400', isPreferred: true })
@@ -217,6 +219,7 @@ describe('order to cash (e2e)', () => {
       })
       .expect(409);
 
+    await bidDecided(t, quotationId);
     await sales.post(`/quotations/${quotationId}/submit`).send({}).expect(201);
     await approveAll(quotationId);
     expect((await sales.get(`/quotations/${quotationId}`)).body.status).toBe('approved');
@@ -265,12 +268,15 @@ describe('order to cash (e2e)', () => {
   it('turns the customer PO into a sales order and acknowledges it', async () => {
     const sales = await as(t, SALES);
     const q = await sales.get(`/quotations/${quotationId}`).expect(200);
-    const so = await sales
+    const so = await (
+      await as(t, MGR)
+    )
       .post(`/quotations/${quotationId}/convert`)
       .send({
         optionId: q.body.options[0].id,
         customerPoNumber: 'HE-PO-7781',
         customerPoDate: today,
+        review: REVIEW_OK,
       })
       .expect(201);
     soId = so.body.id;
@@ -596,6 +602,10 @@ describe('order to cash (e2e)', () => {
     expect(gated.body.message).toMatch(/budget/);
     await pm.post(`/projects/${projectId}/submit`).send({}).expect(201);
     await approveAll(projectId);
+    await pm
+      .put(`/projects/${projectId}/drawing-approval`)
+      .send({ required: false, note: 'Supply of standard items, no shop drawings' })
+      .expect(200);
     await pm.post(`/projects/${projectId}/stage`).send({ stage: 5 }).expect(201);
     const noSignOff = await pm.post(`/projects/${projectId}/stage`).send({ stage: 7 }).expect(409);
     expect(noSignOff.body.message).toMatch(/signed off/);

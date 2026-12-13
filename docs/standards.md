@@ -106,10 +106,12 @@ Numbers stay short and only identify (deal + sequence). Everything else
   by earlier years. Supplier POs keep their
   printed number and become closed purchase orders on their project.
 - Each quote carries the real lines of its costing workbook and is edited in
-  the ERP. The workbook stays one click away (Open sheet, Excel online,
-  desktop app). An ERP save is written into the workbook when the person is
-  signed in with Microsoft; a save in Excel updates a draft, or makes a new
-  draft revision of a sent quote. Accepted quotes are not changed from Excel.
+  the ERP, which is the master record (QUO-1, agreed 3 Dec 2026). Every save
+  writes the ERP's costing copy into the deal's OneDrive folder. A save in
+  Excel waits on the quote until someone compares it and imports it (a draft
+  takes it, an approved quote goes back to draft, a sent quote gets a new
+  draft revision) or keeps the ERP's figures. Accepted quotes are not changed
+  from Excel. SHASHAT's old workbooks stay as they are, as the archive.
 
 ### Project stages and billing milestones
 
@@ -125,6 +127,11 @@ Numbers stay short and only identify (deal + sequence). Everything else
 | 8 Warranty / DLP           | DLP period ends               | retention release |
 | 9 Closed                   | all invoiced and paid         |                   |
 
+- Stage 2 is done when the customer approves the shop drawings on the
+  project's submittal register (codes A approved or B approved as noted);
+  production orders for the project wait for the same approval, unless the
+  project manager records that the project needs none (built 2026-12-13,
+  PRJ-4 and MFG-4).
 - An invoice is raised only from a milestone marked done, with its proof
   attached. Amount = milestone % of the contract. An exception needs a
   manager's approval.
@@ -191,7 +198,9 @@ Numbers stay short and only identify (deal + sequence). Everything else
 
 - The part number prints on quotations next to the model name (agreed).
 
-Area 4 agreed 2026-12-03.
+Area 4 agreed 2026-12-03. Built in Phase 1 (ENG-1, migration 0037): item
+codes, brand + part number, families, part numbers, units and categories as
+lists, duplicates; see docs/assumptions.md, "Phase 1 build".
 
 ## 5. Chart of accounts (agreed 2026-12-03)
 

@@ -77,6 +77,10 @@ interface Supplier extends SupplierRow {
   payment_terms: string | null;
   incoterms: string | null;
   notes: string | null;
+  created_by: string | null;
+  approved_at: string | null;
+  approved_by_name: string | null;
+  approval_note: string | null;
   address: Record<string, string>;
   items: {
     id: string;
@@ -132,6 +136,7 @@ interface Requisition {
   project_reference: string | null;
   estimated_total: string;
   requested_by_name: string;
+  department_id: string | null;
   department_name: string | null;
   notes: string | null;
   created_at: string;
@@ -193,6 +198,7 @@ interface PurchaseOrder {
   total_base: string;
   notes: string | null;
   internal_notes: string | null;
+  single_source_reason: string | null;
   buyer_name: string | null;
   issued_at: string | null;
   lines: PoLine[];
@@ -621,11 +627,14 @@ function SupplierForm({ supplier, onCancel }: { supplier?: Supplier; onCancel: (
         </Field>
         <Field label="Status (approved vendor list)">
           <select value={f.status} onChange={set('status')}>
-            {SUPPLIER_STATUSES.map((x) => (
-              <option key={x} value={x}>
-                {x.replace('_', ' ')}
-              </option>
-            ))}
+            {/* Finance approves suppliers on the supplier page, not here. */}
+            {SUPPLIER_STATUSES.filter((x) => x !== 'approved' || s?.status === 'approved').map(
+              (x) => (
+                <option key={x} value={x}>
+                  {x.replace('_', ' ')}
+                </option>
+              ),
+            )}
           </select>
         </Field>
         <Field label="Category">
@@ -695,10 +704,12 @@ export function SupplierPage({
   id,
   canEdit,
   canVerifyBank,
+  canApprove,
 }: {
   id: string;
   canEdit: boolean;
   canVerifyBank: boolean;
+  canApprove: boolean;
 }) {
   const { data: s, error, setData } = useApi<Supplier>(`/suppliers/${id}`);
   const [editing, setEditing] = useState(false);
@@ -742,8 +753,37 @@ export function SupplierPage({
         </h2>
         <Status value={s.status} />
         <span className="grow" />
+        {canApprove && s.status !== 'approved' && (
+          <button
+            className="primary"
+            disabled={action.busy || s.created_by === currentUserId()}
+            title={
+              s.created_by === currentUserId()
+                ? t('You created this supplier, so someone else in Finance approves it')
+                : t('Put it on the approved vendor list after checking its documents')
+            }
+            onClick={() => {
+              const note = window.prompt(
+                t('What did you check (trade licence, TRN, bank letter)?'),
+              );
+              if (note !== null)
+                void action.run(async () =>
+                  setData(await post<Supplier>(`/suppliers/${id}/approve`, { note: note || null })),
+                );
+            }}
+          >
+            {t('Approve supplier')}
+          </button>
+        )}
         {canEdit && !editing && <button onClick={() => setEditing(true)}>Edit</button>}
       </div>
+      {s.status === 'prospective' && (
+        <p className="warning">
+          {t(
+            'Not on the approved vendor list yet: purchase orders to this supplier are refused until Finance approves it.',
+          )}
+        </p>
+      )}
       {s.bank_verification_pending && (
         <Card title="Bank details waiting for verification">
           <p>
@@ -799,6 +839,15 @@ export function SupplierPage({
             <dd>{s.incoterms ?? '–'}</dd>
             <dt>Lead time</dt>
             <dd>{s.lead_time_days !== null ? `${s.lead_time_days} days` : '–'}</dd>
+            {s.approved_at && (
+              <>
+                <dt>{t('Approved by')}</dt>
+                <dd>
+                  {s.approved_by_name}, {date(s.approved_at)}
+                  {s.approval_note && <div className="muted">{s.approval_note}</div>}
+                </dd>
+              </>
+            )}
           </dl>
           {s.notes && <p className="pre">{s.notes}</p>}
         </Card>
@@ -1111,11 +1160,23 @@ export function RequisitionList({
 function NewRequisition({ onCancel }: { onCancel: () => void }) {
   const products = useProducts();
   const warehouses = useWarehouses();
-  const [f, setF] = useState({ title: '', neededBy: '', warehouseId: '', projectReference: '' });
+  const departments = useDepartments();
+  const [f, setF] = useState({
+    title: '',
+    neededBy: '',
+    warehouseId: '',
+    projectReference: '',
+    departmentId: '',
+  });
   const [lines, setLines] = useState<EditLine[]>([blankLine()]);
   const action = useAction();
   return (
     <Card title="New requisition">
+      <p className="muted small">
+        {t(
+          'Charge every requisition to a deal (its project code) or to a cost centre. Stock replenishment from reorder rules needs neither.',
+        )}
+      </p>
       <div className="grid">
         <Field label="Title" wide>
           <input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
@@ -1140,11 +1201,24 @@ function NewRequisition({ onCancel }: { onCancel: () => void }) {
             ))}
           </select>
         </Field>
-        <Field label="Project reference">
+        <Field label="Project code (SHA-YY-DEAL)">
           <input
             value={f.projectReference}
             onChange={(e) => setF({ ...f, projectReference: e.target.value })}
           />
+        </Field>
+        <Field label="Cost centre">
+          <select
+            value={f.departmentId}
+            onChange={(e) => setF({ ...f, departmentId: e.target.value })}
+          >
+            <option value="">–</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.code} · {d.name}
+              </option>
+            ))}
+          </select>
         </Field>
       </div>
       <LineEditor
@@ -1165,6 +1239,7 @@ function NewRequisition({ onCancel }: { onCancel: () => void }) {
                 neededBy: f.neededBy || null,
                 warehouseId: f.warehouseId || null,
                 projectReference: f.projectReference || null,
+                departmentId: f.departmentId || null,
                 lines: reqLinesBody(lines),
               });
               go(`/purchase-requisitions/${r.id}`);
@@ -1177,6 +1252,14 @@ function NewRequisition({ onCancel }: { onCancel: () => void }) {
       </div>
     </Card>
   );
+}
+
+/** Cost centres (departments) a requisition can be charged to. */
+function useDepartments() {
+  return (
+    useApi<{ id: string; code: string; name: string; is_active: boolean }[]>('/departments').data ??
+    []
+  ).filter((d) => d.is_active);
 }
 
 const reqLinesBody = (lines: EditLine[]) =>
@@ -1206,9 +1289,19 @@ export function RequisitionPage({
   const [poSupplier, setPoSupplier] = useState('');
   const suppliers = useApi<SupplierRow[]>(canOrder || canRfq ? '/suppliers' : null).data ?? [];
   const products = useProducts(canManage);
+  const departments = useDepartments();
   const action = useAction();
   if (!r) return <ErrorText error={error} />;
   const editable = canManage && ['draft', 'rejected'].includes(r.status);
+  const charge = (body: { departmentId?: string | null; projectReference?: string | null }) =>
+    action.run(async () =>
+      setData(
+        await api<Requisition>(`/purchase-requisitions/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+      ),
+    );
   const orderable = ['approved', 'partially_ordered'].includes(r.status);
   const act = (path: string, body: object = {}) =>
     action.run(async () =>
@@ -1286,7 +1379,39 @@ export function RequisitionPage({
             </>
           )}
           <dt>Project</dt>
-          <dd>{r.project_reference ?? '–'}</dd>
+          <dd>
+            {editable && !r.sales_order_id ? (
+              <input
+                defaultValue={r.project_reference ?? ''}
+                placeholder="SHA-YY-DEAL"
+                onBlur={(e) => {
+                  const v = e.target.value.trim() || null;
+                  if (v !== r.project_reference) void charge({ projectReference: v });
+                }}
+              />
+            ) : (
+              (r.project_reference ?? '–')
+            )}
+          </dd>
+          <dt>Cost centre</dt>
+          <dd>
+            {editable ? (
+              <select
+                value={r.department_id ?? ''}
+                disabled={action.busy}
+                onChange={(e) => void charge({ departmentId: e.target.value || null })}
+              >
+                <option value="">–</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} · {d.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              (r.department_name ?? '–')
+            )}
+          </dd>
           <dt>Estimate</dt>
           <dd>{money(r.estimated_total, 'AED')}</dd>
         </dl>
@@ -2206,6 +2331,7 @@ export function PurchaseOrderPage({
         fxRate: plain(o.fx_rate),
         notes: o.notes ?? '',
         internalNotes: o.internal_notes ?? '',
+        singleSourceReason: o.single_source_reason ?? '',
       },
       lines: o.lines.map((l) => ({
         id: l.id,
@@ -2357,6 +2483,24 @@ export function PurchaseOrderPage({
                 }
               />
             </Field>
+            <Field
+              label="Single-source reason (fewer quotes than the purchasing rule asks for)"
+              wide
+            >
+              <textarea
+                rows={2}
+                value={editing.header.singleSourceReason}
+                placeholder={t(
+                  'For example: sole UAE distributor of the brand the customer specified',
+                )}
+                onChange={(e) =>
+                  setEditing({
+                    ...editing,
+                    header: { ...editing.header, singleSourceReason: e.target.value },
+                  })
+                }
+              />
+            </Field>
           </div>
           <LineEditor
             lines={editing.lines}
@@ -2390,6 +2534,7 @@ export function PurchaseOrderPage({
                         ...(h.fxRate && { fxRate: h.fxRate }),
                         notes: h.notes || null,
                         internalNotes: h.internalNotes || null,
+                        singleSourceReason: h.singleSourceReason.trim() || null,
                         lines: poLinesBody(editing.lines),
                       }),
                     }),
@@ -2451,6 +2596,11 @@ export function PurchaseOrderPage({
           </dl>
           {o.notes && <p className="pre">{o.notes}</p>}
           {o.internal_notes && <p className="pre muted">Internal: {o.internal_notes}</p>}
+          {o.single_source_reason && (
+            <p className="pre">
+              <strong>{t('Single-source reason')}:</strong> {o.single_source_reason}
+            </p>
+          )}
         </Card>
       )}
 
@@ -2536,6 +2686,78 @@ export function PurchaseOrderPage({
         </Card>
       )}
       <RecordTimeline entityType="purchase_order" entityId={id} />
+    </section>
+  );
+}
+
+/** The purchasing rules (PUR-2): quotes a purchase order needs from an amount. */
+export function PurchasingRules({ canManage }: { canManage: boolean }) {
+  const { data, error, setData } = useApi<{ min_quotes: number; quotes_required_from: string }>(
+    '/procurement/settings',
+  );
+  const [f, setF] = useState<{ minQuotes: string; from: string } | null>(null);
+  const action = useAction();
+  if (!data) return <ErrorText error={error} />;
+  const form = f ?? { minQuotes: String(data.min_quotes), from: plain(data.quotes_required_from) };
+  return (
+    <section className="page">
+      <div className="toolbar">
+        <h2>{t('Purchasing rules')}</h2>
+      </div>
+      <Card title={t('Supplier quotes')}>
+        <p className="muted">
+          {t(
+            'From this amount (AED, before VAT) a purchase order needs quotes from this many suppliers, recorded on its RFQ, or a written single-source reason that the approvers see.',
+          )}
+        </p>
+        <div className="grid">
+          <Field label={t('Quotes needed')}>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              disabled={!canManage}
+              value={form.minQuotes}
+              onChange={(e) => setF({ ...form, minQuotes: e.target.value })}
+            />
+          </Field>
+          <Field label={t('From amount (AED, before VAT)')}>
+            <input
+              disabled={!canManage}
+              value={form.from}
+              onChange={(e) => setF({ ...form, from: e.target.value })}
+            />
+          </Field>
+        </div>
+        <ErrorText error={action.error} />
+        {canManage && (
+          <div className="buttons">
+            <button
+              className="primary"
+              disabled={action.busy || !f}
+              onClick={() =>
+                action.run(async () => {
+                  setData(
+                    await api<{ min_quotes: number; quotes_required_from: string }>(
+                      '/procurement/settings',
+                      {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                          minQuotes: Number(form.minQuotes),
+                          quotesRequiredFrom: form.from.trim(),
+                        }),
+                      },
+                    ),
+                  );
+                  setF(null);
+                })
+              }
+            >
+              {t('Save')}
+            </button>
+          </div>
+        )}
+      </Card>
     </section>
   );
 }

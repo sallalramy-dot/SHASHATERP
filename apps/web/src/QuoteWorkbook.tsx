@@ -1,181 +1,365 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from './api';
-import { signedInAccount, signIn, type MicrosoftApp } from './excel/graphEdit';
-import { writeCostingToExcel, type LayoutTab, type Option } from './excel/costingWriteBack';
-import { toast } from './feedback';
-import { OpenInExcel } from './OneDrive';
-import { Card, ErrorText, Status, money, post, useAction, useApi } from './ui';
+import { ask, toast } from './feedback';
+import { OpenInExcel, useOneDriveChanges } from './OneDrive';
+import { Card, ErrorText, Status, date, money, post, useAction, useApi } from './ui';
 
 /**
- * The costing workbook behind a quotation (Rami, 2026-12-04: quotes are made
- * and edited in the ERP, with the workbook a click away). Saving the quote
- * in the ERP writes the changed inputs into the workbook when the person is
- * signed in with Microsoft; a save in Excel comes back into the quote by
- * itself (a new draft revision once the quote was sent).
+ * The quote's costing sheet in OneDrive (QUO-1, DOC-1; rules agreed with
+ * Rami on 3 Dec 2026). The ERP is the master record: every save rewrites
+ * the ERP's copy of the costing sheet in the deal's folder, and the PDF the
+ * customer received is saved there too. A sheet saved in Excel never changes
+ * the quote by itself: it waits here until someone compares it with the
+ * quote and imports it (the quote then needs approval again) or dismisses it.
  */
 
-export interface WorkbookFile {
-  path: string;
+interface Write {
+  kind: 'costing_sheet' | 'quote_pdf';
+  status: 'pending' | 'done';
+  attempts: number;
+  last_error: string | null;
+  next_attempt_at: string;
+  path: string | null;
   web_url: string | null;
-  drive_id: string;
-  item_id: string;
-  microsoft: MicrosoftApp | null;
+  done_at: string | null;
+  revision: number;
+}
+export interface SheetState {
+  connected: boolean;
+  copy: {
+    path: string;
+    web_url: string | null;
+    written_at: string;
+    revision: number;
+    current: boolean;
+  } | null;
+  writes: Write[];
+  edit: {
+    id: string;
+    source: 'erp_copy' | 'workbook';
+    path: string | null;
+    saved_at: string | null;
+    found_at: string;
+  } | null;
+  workbook: { path: string; web_url: string | null } | null;
+  deal_folder: { path: string; web_url: string | null } | null;
 }
 
-export function useQuoteWorkbook(path: string | null | undefined) {
-  const [file, setFile] = useState<WorkbookFile | null>(null);
-  const [account, setAccount] = useState<string | null>(null);
-  useEffect(() => {
-    setFile(null);
-    if (!path) return;
-    let live = true;
-    api<WorkbookFile>(`/onedrive/item?path=${encodeURIComponent(path)}`)
-      .then(async (f) => {
-        if (!live) return;
-        setFile(f);
-        if (f.microsoft) {
-          const a = await signedInAccount(f.microsoft);
-          if (live) setAccount(a?.username ?? null);
-        }
-      })
-      .catch(() => undefined); // OneDrive not connected: the quote stands alone.
-    return () => {
-      live = false;
-    };
-  }, [path]);
-  return {
-    path: path ?? null,
-    file,
-    account,
-    signIn: async () => {
-      if (!file?.microsoft) return;
-      try {
-        setAccount((await signIn(file.microsoft)).username);
-      } catch (e) {
-        toast((e as Error).message, 'bad');
-      }
-    },
-  };
+/** The sheet's state, refreshed when OneDrive reports a change to its files. */
+export function useQuoteSheet(id: string, number: string) {
+  const sheet = useApi<SheetState>(`/quotations/${id}/sheet`);
+  useOneDriveChanges((e) => {
+    const s = sheet.data;
+    if (
+      !s ||
+      e.number === number ||
+      s.writes.some((w) => w.status === 'pending') ||
+      e.path === s.copy?.path ||
+      e.path === s.workbook?.path ||
+      (!!s.deal_folder && e.path.startsWith(`${s.deal_folder.path}/`))
+    )
+      void sheet.reload();
+  });
+  return sheet;
 }
-export type QuoteWorkbook = ReturnType<typeof useQuoteWorkbook>;
+export type QuoteSheet = ReturnType<typeof useQuoteSheet>;
 
-/** Buttons beside the quote: the workbook in the ERP's sheet, Excel online and the desktop app. */
-export function WorkbookLinks({ wb, canCost }: { wb: QuoteWorkbook; canCost: boolean }) {
-  if (!wb.path) return null;
-  if (!wb.file?.web_url)
-    return (
-      <span className="muted" title={wb.path}>
-        Costing workbook: {wb.path.split('/').pop()}
-      </span>
-    );
+/** Beside the quote's number: its costing copy in Excel and the deal's folder. */
+export function SheetLinks({ sheet, canCost }: { sheet: QuoteSheet; canCost: boolean }) {
+  const s = sheet.data;
+  if (!s?.connected) return null;
   return (
     <span className="toolbar-group">
-      <OpenInExcel webUrl={wb.file.web_url} path={wb.path} />
-      {canCost && wb.file.microsoft && !wb.account && (
-        <button
+      {canCost && s.copy?.web_url && (
+        <OpenInExcel webUrl={s.copy.web_url} path={s.copy.path} label="Costing workbook" />
+      )}{' '}
+      {s.deal_folder?.web_url && (
+        <a
           className="link"
-          title="Sign in so that saving the quote here also updates the workbook"
-          onClick={() => void wb.signIn()}
+          href={s.deal_folder.web_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={s.deal_folder.path}
         >
-          Sign in with Microsoft
-        </button>
+          Deal folder
+        </a>
       )}
     </span>
   );
 }
 
-interface QuoteLine {
-  model: string | null;
-  description: string;
-  quantity: string;
-  unit_cost?: string;
-  supplier_discount_pct?: string;
-  shipping_pct?: string;
-  margin_pct?: string;
-  source_ref?: number | null;
+interface FieldChange {
+  field: string;
+  label: string;
+  before: string | null;
+  after: string | null;
 }
-interface QuoteOption {
-  source_tab?: string | null;
-  sections: { lines: QuoteLine[] }[];
+interface SheetDiff {
+  edit: NonNullable<SheetState['edit']>;
+  quote: { id: string; number: string; revision: number; status: string };
+  target: { kind: 'this' | 'new_revision' | null; reason: string };
+  held: string | null;
+  changed: boolean;
+  rates: FieldChange[];
+  notes: string[];
+  options: {
+    id: string;
+    name: string;
+    tab: string | null;
+    header: FieldChange[];
+    lines: {
+      kind: 'added' | 'removed' | 'changed';
+      id: string | null;
+      model: string | null;
+      description: string;
+      changes: FieldChange[];
+    }[];
+    before_net: string;
+    after_net: string | null;
+    error: string | null;
+  }[];
 }
 
-const num = (v: string | undefined) => (v === undefined || v === '' ? null : Number(v));
-const frac = (v: string | undefined) => (v === undefined || v === '' ? null : Number(v) / 100);
+const shown = (v: string | null) => (v === null || v === '' ? '(none)' : v);
+const fileName = (p: string | null) => (p ? p.split('/').pop() : null);
 
 /**
- * Write a saved quote's inputs into its workbook. Lines read from the
- * workbook go back to their rows; new lines are added; removed ones deleted.
- * Rows the quote never took in (discount rows, rows with no quantity)
- * are left as they are.
+ * What the person sees of the sheet on the quote: a sheet saved in Excel
+ * waiting to be compared, and a costing copy OneDrive refused to take.
  */
-export async function writeQuoteToWorkbook(
-  wb: QuoteWorkbook,
-  quotationId: string,
-  options: QuoteOption[],
-) {
-  if (!wb.path || !wb.file?.microsoft) return;
-  if (!wb.account) {
-    toast(
-      'Saved in the ERP only. Sign in with Microsoft on the quote to also update the Excel workbook.',
-      'bad',
-    );
-    return;
-  }
-  try {
-    const base = await api<{ path: string | null; options: Option[] }>(
-      `/quotations/${quotationId}/workbook`,
-    );
-    if (!base.path) return;
-    const layout = await api<{ tabs: LayoutTab[] }>(
-      `/onedrive/costing-layout?path=${encodeURIComponent(base.path)}`,
-    );
-    const after: Option[] = base.options.map((tab) => {
-      const o = options.find((x) => x.source_tab === tab.tab);
-      if (!o) return { ...tab, lines: tab.lines.map((l, i) => ({ ...l, _src: i })) };
-      // Rows the quote never took in (discount rows, rows with no quantity) stay as they are.
-      const untouched = tab.lines
-        .map((l, i) => ({ ...l, _src: i }) as Record<string, unknown> & { _src: number })
-        .filter(
-          (l) => l.discount_line === true || !(typeof l.quantity === 'number' && l.quantity > 0),
-        );
-      const lines = o.sections
-        .flatMap((s) => s.lines)
-        .map((l) => {
-          const src = typeof l.source_ref === 'number' ? l.source_ref : undefined;
-          const was = src !== undefined ? tab.lines[src] : undefined;
-          return {
-            ...(was ?? {}),
-            ...(src !== undefined ? { _src: src } : {}),
-            model: l.model,
-            description: l.description,
-            quantity: num(l.quantity),
-            unit_cost: num(l.unit_cost),
-            supplier_discount: frac(l.supplier_discount_pct),
-            shipping_pct: frac(l.shipping_pct),
-            margin: frac(l.margin_pct),
-          };
-        });
-      return { ...tab, lines: [...lines, ...untouched] };
+export function SheetPanel({
+  sheet,
+  quoteId,
+  canCost,
+  canManage,
+  onQuote,
+}: {
+  sheet: QuoteSheet;
+  quoteId: string;
+  canCost: boolean;
+  canManage: boolean;
+  /** The quote after an import (it may be a new revision). */
+  onQuote: (q: { id: string }) => void;
+}) {
+  const action = useAction();
+  const [diff, setDiff] = useState<SheetDiff | null>(null);
+  const s = sheet.data;
+  if (!s?.connected) return null;
+  const failed = s.writes.find((w) => w.status === 'pending' && w.last_error);
+  const compare = () =>
+    action.run(async () => setDiff(await api<SheetDiff>(`/quotations/${quoteId}/sheet/edit`)));
+  const importIt = () =>
+    action.run(async () => {
+      const q = await post<{ id: string; number: string; revision: number }>(
+        `/quotations/${quoteId}/sheet/edit/import`,
+        { editId: s.edit!.id },
+      );
+      setDiff(null);
+      toast(
+        q.id === quoteId
+          ? 'Imported: the quote follows the sheet'
+          : `Imported into Rev ${q.revision} (a new draft)`,
+      );
+      await sheet.reload();
+      onQuote(q);
     });
-    const res = await writeCostingToExcel(
-      wb.file.microsoft,
-      wb.file,
-      layout.tabs,
-      base.options,
-      after,
-    );
-    if (res.cells || res.added || res.removed)
-      await api(`/quotations/${quotationId}/workbook-written`, { method: 'POST', body: '{}' });
-    if (res.skipped.length)
-      toast(`Saved in the ERP. Not written to Excel: ${res.skipped.join('; ')}`, 'bad');
-    else if (res.cells || res.added || res.removed)
-      toast('Saved in the ERP and in the Excel workbook');
-  } catch (e) {
-    toast(
-      `Saved in the ERP, but the Excel workbook was not updated: ${(e as Error).message}`,
-      'bad',
-    );
-  }
+  const dismiss = async () => {
+    const note = await ask('Keep the quote as it is?', {
+      label: "Why the sheet's changes are not taken",
+      required: true,
+      multiline: true,
+      confirm: "Keep the ERP's figures",
+      body: (
+        <p>
+          The costing copy in OneDrive is written again from the quote. The sheet saved in Excel
+          stays in the file&apos;s version history.
+        </p>
+      ),
+    });
+    if (!note) return;
+    await action.run(async () => {
+      await post(`/quotations/${quoteId}/sheet/edit/dismiss`, { editId: s.edit!.id, note });
+      setDiff(null);
+      toast("Dismissed: the quote keeps the ERP's figures");
+      await sheet.reload();
+    });
+  };
+  return (
+    <>
+      {s.edit && (
+        <div className="warning">
+          <p>
+            <strong>The costing sheet was saved in Excel</strong>
+            {s.edit.saved_at && <> on {date(s.edit.saved_at)}</>} (
+            {s.edit.source === 'erp_copy' ? 'the costing copy' : 'the old workbook'}
+            {s.edit.path && <span title={s.edit.path}>: {fileName(s.edit.path)}</span>}). The quote
+            keeps the ERP&apos;s figures until someone compares the sheet with it and imports the
+            changes.
+          </p>
+          {canCost ? (
+            <div className="toolbar">
+              {!diff && (
+                <button onClick={() => void compare()} disabled={action.busy}>
+                  Compare with the quote
+                </button>
+              )}
+              {canManage && (
+                <button onClick={() => void dismiss()} disabled={action.busy}>
+                  Keep the ERP&apos;s figures
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="muted">Someone with access to costs compares and imports it.</p>
+          )}
+          {diff && (
+            <SheetDiffView
+              diff={diff}
+              busy={action.busy}
+              canImport={canManage}
+              onImport={() => void importIt()}
+              onClose={() => setDiff(null)}
+            />
+          )}
+          <ErrorText error={action.error} />
+        </div>
+      )}
+      {failed && (
+        <div className="warning">
+          <p>
+            <strong>
+              {failed.kind === 'quote_pdf'
+                ? 'The PDF sent to the customer is not in the deal folder yet.'
+                : 'The costing copy in OneDrive is not up to date.'}
+            </strong>{' '}
+            {failed.last_error} The ERP tries again by itself (attempt {failed.attempts}, next{' '}
+            {new Date(failed.next_attempt_at).toLocaleTimeString()}).
+          </p>
+          {canManage && (
+            <button
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  sheet.setData(await post<SheetState>(`/quotations/${quoteId}/sheet/write`));
+                })
+              }
+            >
+              Write now
+            </button>
+          )}
+          {!s.edit && <ErrorText error={action.error} />}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SheetDiffView({
+  diff,
+  busy,
+  canImport,
+  onImport,
+  onClose,
+}: {
+  diff: SheetDiff;
+  busy: boolean;
+  canImport: boolean;
+  onImport: () => void;
+  onClose: () => void;
+}) {
+  const blocked =
+    diff.held ??
+    (diff.target.kind ? null : diff.target.reason) ??
+    (diff.options.some((o) => o.error) ? 'Correct the sheet first: see the errors below.' : null) ??
+    (diff.changed ? null : "The sheet has the same figures as the quote: keep the ERP's figures.");
+  return (
+    <div className="sheet-diff">
+      {diff.rates.length > 0 && (
+        <p>
+          Exchange rates:{' '}
+          {diff.rates.map((r) => `${r.label} ${shown(r.before)} → ${shown(r.after)}`).join('; ')}
+        </p>
+      )}
+      <table>
+        <thead>
+          <tr>
+            <th>Option</th>
+            <th>What changes</th>
+            <th className="num">Net now</th>
+            <th className="num">Net after import</th>
+          </tr>
+        </thead>
+        <tbody>
+          {diff.options.map((o) => (
+            <tr key={o.id}>
+              <td>
+                {o.name}
+                {o.tab === null && <div className="muted">No tab in the sheet: stays as it is</div>}
+              </td>
+              <td>
+                {o.error && <p className="error">{o.error}</p>}
+                {!o.header.length && !o.lines.length && !o.error && (
+                  <span className="muted">No change</span>
+                )}
+                <ul className="plain">
+                  {o.header.map((c) => (
+                    <li key={c.field}>
+                      {c.label}: {shown(c.before)} → {shown(c.after)}
+                    </li>
+                  ))}
+                  {o.lines.map((l, i) => (
+                    <li key={`${l.id ?? 'new'}-${i}`}>
+                      <strong>
+                        {l.kind === 'added'
+                          ? 'Added'
+                          : l.kind === 'removed'
+                            ? 'Removed'
+                            : 'Changed'}
+                      </strong>{' '}
+                      {[l.model, l.description].filter(Boolean).join(' · ')}
+                      {l.kind === 'changed' && (
+                        <span className="muted">
+                          {' '}
+                          (
+                          {l.changes
+                            .map((c) => `${c.label} ${shown(c.before)} → ${shown(c.after)}`)
+                            .join('; ')}
+                          )
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </td>
+              <td className="num">{money(o.before_net)}</td>
+              <td className="num">{o.after_net === null ? '—' : money(o.after_net)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {diff.notes.length > 0 && (
+        <ul className="muted">
+          {diff.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
+      <p>
+        {diff.quote.number} Rev {diff.quote.revision} is <Status value={diff.quote.status} />.{' '}
+        {blocked ?? diff.target.reason}
+      </p>
+      <div className="toolbar">
+        {canImport && (
+          <button className="primary" disabled={busy || !!blocked} onClick={onImport}>
+            Import the changes
+          </button>
+        )}
+        <button disabled={busy} onClick={onClose}>
+          Close
+        </button>
+      </div>
+    </div>
+  );
 }
 
 interface ReviewRow {

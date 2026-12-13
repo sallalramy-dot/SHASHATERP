@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK, bidDecided } from './helpers';
 
 /**
  * Control pack: dated exchange rates used by new documents, and credit
@@ -81,18 +81,13 @@ describe('controls (e2e)', () => {
     let quotationId: string;
     let optionId: string;
 
-    beforeAll(async () => {
-      const admin = await as(t, ADMIN);
-      const c = await admin
-        .post('/customers')
-        .send({ name: 'Tight Credit Trading', creditLimit: '1000' })
-        .expect(201);
-      customerId = c.body.id;
+    /** A small approved quotation for the customer (AED 4,200 with VAT). */
+    const approvedQuote = async (forCustomer: string) => {
       const est = await as(t, EST);
       const q = await est
         .post('/quotations')
         .send({
-          customerId,
+          customerId: forCustomer,
           projectName: 'Small screen',
           options: [
             {
@@ -117,9 +112,8 @@ describe('controls (e2e)', () => {
           ],
         })
         .expect(201);
-      quotationId = q.body.id;
-      optionId = q.body.options[0].id;
-      const sub = await est.post(`/quotations/${quotationId}/submit`).send({}).expect(201);
+      await bidDecided(t, q.body.id);
+      const sub = await est.post(`/quotations/${q.body.id}/submit`).send({}).expect(201);
       for (const who of [MGR, OPS, CEO]) {
         const r = await (
           await as(t, who)
@@ -128,7 +122,18 @@ describe('controls (e2e)', () => {
           .send({});
         if (r.status !== 200) continue;
       }
-      expect((await est.get(`/quotations/${quotationId}`)).body.status).toBe('approved');
+      expect((await est.get(`/quotations/${q.body.id}`)).body.status).toBe('approved');
+      return { quotationId: q.body.id as string, optionId: q.body.options[0].id as string };
+    };
+
+    beforeAll(async () => {
+      const admin = await as(t, ADMIN);
+      const c = await admin
+        .post('/customers')
+        .send({ name: 'Tight Credit Trading', creditLimit: '1000' })
+        .expect(201);
+      customerId = c.body.id;
+      ({ quotationId, optionId } = await approvedQuote(customerId));
     });
 
     it('shows the credit position', async () => {
@@ -147,10 +152,11 @@ describe('controls (e2e)', () => {
 
     it('blocks the order until finance releases credit, then uses the release once', async () => {
       const sales = await as(t, SALES);
+      const mgr = await as(t, MGR);
       const fin = await as(t, FIN);
-      const blocked = await sales
+      const blocked = await mgr
         .post(`/quotations/${quotationId}/convert`)
-        .send({ optionId })
+        .send({ optionId, review: REVIEW_OK })
         .expect(422);
       expect(blocked.body.code).toBe('credit_hold');
       expect(blocked.body.credit.blocked).toBe(true);
@@ -165,22 +171,73 @@ describe('controls (e2e)', () => {
         .post(`/customers/${customerId}/credit-releases`)
         .send({ maxAmount: '100', reason: 'Too small' })
         .expect(201);
-      await sales.post(`/quotations/${quotationId}/convert`).send({ optionId }).expect(422);
+      await mgr
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId, review: REVIEW_OK })
+        .expect(422);
       await fin.delete(`/credit-releases/${small.body.id}`).expect(204);
 
       const rel = await fin
         .post(`/customers/${customerId}/credit-releases`)
         .send({ maxAmount: '10000', reason: 'CEO agreed 50% advance', validDays: 3 })
         .expect(201);
-      const so = await sales
+      const so = await mgr
         .post(`/quotations/${quotationId}/convert`)
-        .send({ optionId })
+        .send({ optionId, review: REVIEW_OK })
         .expect(201);
       expect(so.body.credit_release_id).toBe(rel.body.id);
       const pos = await sales.get(`/customers/${customerId}/credit`).expect(200);
       const used = pos.body.releases.find((r: { id: string }) => r.id === rel.body.id);
       expect(used.used_at).not.toBeNull();
       await fin.delete(`/credit-releases/${rel.body.id}`).expect(404);
+    });
+
+    it('needs the Operations Director to release an order for a customer with overdue invoices', async () => {
+      const admin = await as(t, ADMIN);
+      const c = await admin
+        .post('/customers')
+        .send({ name: 'Slow Payer Trading', creditLimit: '1000000' })
+        .expect(201);
+      // An invoice 60 days past due (the allowance is 30 days).
+      await t.db
+        .insertInto('customer_invoices')
+        .values({
+          company_id: t.companyId,
+          customer_id: c.body.id,
+          status: 'posted',
+          total: '500.00',
+          due_date: new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10),
+        })
+        .execute();
+      const quote = await approvedQuote(c.body.id);
+      const mgr = await as(t, MGR);
+      const convert = () =>
+        mgr
+          .post(`/quotations/${quote.quotationId}/convert`)
+          .send({ optionId: quote.optionId, review: REVIEW_OK });
+      const blocked = await convert().expect(422);
+      expect(blocked.body.message).toMatch(/Ask the Operations Director/);
+
+      // Finance can release credit-limit blocks, not overdue customers (SO-2).
+      const fin = await as(t, FIN);
+      const refused = await fin
+        .post(`/customers/${c.body.id}/credit-releases`)
+        .send({ maxAmount: '10000', reason: 'Promised to pay next week' })
+        .expect(403);
+      expect(refused.body.message).toMatch(/Operations Director releases/);
+      const ops = await as(t, OPS);
+      const rel = await ops
+        .post(`/customers/${c.body.id}/credit-releases`)
+        .send({ maxAmount: '10000', reason: 'Payment plan agreed with their CFO' })
+        .expect(201);
+      expect(rel.body.covers_overdue).toBe(true);
+      // Whoever released the credit does not also create the order.
+      await ops
+        .post(`/quotations/${quote.quotationId}/convert`)
+        .send({ optionId: quote.optionId, review: REVIEW_OK })
+        .expect(422);
+      const so = await convert().expect(201);
+      expect(so.body.credit_release_id).toBe(rel.body.id);
     });
 
     it('blocks a customer on hold even without a limit', async () => {

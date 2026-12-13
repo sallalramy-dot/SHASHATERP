@@ -5,6 +5,7 @@ import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
 import { HR_SEQUENCES } from '../modules/hr/hr-setup.service';
 import { QUALITY_SEQUENCES } from '../modules/quality/quality-settings';
+import { seedItemMaster } from '../modules/engineering/item-master';
 import { seedDemoCommercial } from './demo-commercial';
 import { seedDemoEnterprise } from './demo-enterprise';
 import { seedDemoFinance } from './demo-finance';
@@ -55,9 +56,13 @@ export const SYSTEM_ROLES: {
     name: 'CEO',
     description: 'Final approval level',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'production.orders.read',
 
       'sales.credit.override',
+      'sales.credit.release_overdue',
+      'procurement.suppliers.approve',
       'hr.employees.read',
       'hr.salary.read',
       'maintenance.read',
@@ -97,6 +102,8 @@ export const SYSTEM_ROLES: {
     name: 'Operations Director',
     description: 'Approves above the manager threshold; approves and releases BoMs',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'production.orders.read',
       'production.orders.manage',
       'production.fat.manage',
@@ -118,14 +125,20 @@ export const SYSTEM_ROLES: {
       'crm.opportunities.read',
       'engineering.products.read',
       'engineering.products.manage',
+      // Acting for Manufacturing until it has a role of its own.
+      'engineering.standard_cost.manage',
+      'engineering.settings.manage',
       'engineering.boms.read',
       'engineering.boms.manage',
       'engineering.boms.release',
+      'projects.submittals.manage',
       'sales.quotations.read',
       'sales.quotations.costing',
       'sales.settings.manage',
       'sales.orders.read',
       'sales.orders.manage',
+      'sales.credit.override',
+      'sales.credit.release_overdue',
       'procurement.suppliers.read',
       'procurement.requisitions.read',
       'procurement.rfqs.read',
@@ -133,6 +146,8 @@ export const SYSTEM_ROLES: {
       'inventory.stock.read',
       'inventory.valuation.read',
       'procurement.suppliers.manage',
+      'procurement.suppliers.approve',
+      'procurement.settings.manage',
       'inventory.warehouses.manage',
       'projects.read',
       'projects.manage',
@@ -146,6 +161,8 @@ export const SYSTEM_ROLES: {
     name: 'Manager',
     description: 'Line manager; first approval level',
     permissions: [
+      'crm.deals.decide_bid',
+      'sales.orders.review',
       'org.companies.read',
       'iam.users.read',
       'approvals.requests.submit',
@@ -245,6 +262,8 @@ export const SYSTEM_ROLES: {
       'engineering.products.manage',
       'engineering.boms.read',
       'engineering.boms.manage',
+      'projects.read',
+      'projects.submittals.manage',
       'procurement.requisitions.read',
       'procurement.requisitions.manage',
       'inventory.stock.read',
@@ -363,6 +382,8 @@ export const SYSTEM_ROLES: {
       'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
     permissions: [
       'sales.credit.override',
+      'procurement.suppliers.approve',
+      'procurement.settings.manage',
       'migration.read',
       'migration.review',
       'hr.salary.read',
@@ -468,6 +489,7 @@ export const SYSTEM_ROLES: {
       'inventory.stock.read',
       'projects.read',
       'projects.manage',
+      'projects.submittals.manage',
       'projects.costs.read',
     ],
   },
@@ -753,9 +775,12 @@ const SEQUENCES: {
   { type: 'purchase_requisition', prefix: 'PR' },
   { type: 'purchase_order', prefix: 'SHA-PO', padding: 3, yearDigits: 2 },
   { type: 'variation_order', prefix: 'SHA-VO', padding: 3, yearDigits: 2 },
+  { type: 'submittal', prefix: 'SHA-SUB', padding: 3, yearDigits: 2 },
   { type: 'payment_voucher', prefix: 'PV' },
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'SHA-CUS', padding: 4, resetYearly: false },
+  // Item codes SHA-ITM-00001: one counter that never restarts (docs/standards.md §4).
+  { type: 'item', prefix: 'SHA-ITM', padding: 5, resetYearly: false, showYear: false },
   // Deal ID: one counter that never restarts, continuing the quote numbers.
   { type: 'deal', prefix: 'DEAL', padding: 1, resetYearly: false },
   { type: 'opportunity', prefix: 'OPP', padding: 4 },
@@ -1009,6 +1034,7 @@ export async function seed(db: Database, opts: SeedOptions) {
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();
     }
+    await seedItemMaster(trx, company.id);
     // Installs from Phase 1 have the old QT-2026-000001 format; switch it to
     // SHASHAT's format if no quotation number was ever issued.
     await trx

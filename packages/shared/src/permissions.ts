@@ -37,12 +37,17 @@ export const PERMISSIONS = {
   // CRM
   'crm.customers.read': 'View customers, contacts and activities',
   'crm.customers.manage': 'Create and edit customers, contacts and activities',
-  'crm.opportunities.read': 'View the sales pipeline',
-  'crm.opportunities.manage': 'Create opportunities and move them through the pipeline',
+  'crm.opportunities.read': 'View the sales pipeline: deals, and opportunities kept as history',
+  'crm.opportunities.manage': 'Create and edit deals and move them through the pipeline',
+  'crm.deals.decide_bid': 'Decide bid or no-bid on a new deal (gate G1, Sales Manager)',
 
   // Engineering
-  'engineering.products.read': 'View products (SKUs)',
-  'engineering.products.manage': 'Create and edit products (SKUs)',
+  'engineering.products.read': 'View the item master (products)',
+  'engineering.products.manage':
+    'Create and edit items: codes, brand and part numbers, purchase prices; mark duplicates',
+  'engineering.standard_cost.manage':
+    'Set the standard cost of own products (Manufacturing; Finance reviews)',
+  'engineering.settings.manage': 'Edit the item master lists: product families and categories',
   'engineering.boms.read': 'View bills of material',
   'engineering.boms.manage': 'Create and edit BoM revisions and submit them for review',
   'engineering.boms.release': 'Release approved BoM revisions',
@@ -53,14 +58,19 @@ export const PERMISSIONS = {
   'sales.quotations.costing': 'See and edit costs and margins on quotations',
   'sales.settings.manage': 'Edit costing defaults, exchange rates and quotation terms',
   'sales.orders.read': 'View sales orders',
-  'sales.orders.manage': 'Convert quotations to sales orders and update orders',
+  'sales.orders.manage': 'Update sales orders (with order review: convert quotations to orders)',
+  'sales.orders.review':
+    'Review a customer PO against the quote and create the sales order (gate G3, Sales Manager)',
   'sales.credit.override':
-    'Release a sales order that fails the credit check (credit limit, credit hold or overdue invoices), with a reason',
+    'Release a sales order that fails the credit check (credit limit or credit hold), with a reason',
+  'sales.credit.release_overdue':
+    'Release an order for a customer with overdue invoices (Operations Director, order review G3)',
 
   // Procurement
   'procurement.suppliers.read': 'View suppliers and their price lists',
-  'procurement.suppliers.manage':
-    'Create and edit suppliers, approve vendors, maintain price lists',
+  'procurement.suppliers.manage': 'Create and edit suppliers and maintain their price lists',
+  'procurement.suppliers.approve': 'Approve suppliers onto the approved vendor list (Finance)',
+  'procurement.settings.manage': 'Set the purchasing rules, such as quotes needed from an amount',
   'procurement.requisitions.read': 'View purchase requisitions',
   'procurement.requisitions.manage': 'Raise purchase requisitions and submit them for approval',
   'procurement.rfqs.read': 'View requests for quotation and supplier quotes',
@@ -87,6 +97,8 @@ export const PERMISSIONS = {
   'projects.manage':
     'Create and edit projects, budgets and milestones; submit budgets for approval',
   'projects.costs.read': 'See project budgets, actual and committed costs and margins',
+  'projects.submittals.manage':
+    'Keep the submittal register: drawings and documents sent to the customer and their replies',
 
   // Finance
   'finance.read': 'View invoices, bills, payments, journals and the chart of accounts',
