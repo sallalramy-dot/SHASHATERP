@@ -282,6 +282,7 @@ export class RequisitionsService implements OnModuleInit {
         throw new ConflictException(`This requisition is ${pr.status.replace('_', ' ')}`);
       const lines = await this.lines(trx, id);
       if (!lines.length) throw new UnprocessableEntityException('Add at least one line first');
+      await this.assertCharged(trx, companyId, pr);
       const round = pr.approval_round + 1;
       const request = await this.approvals.submit(
         ctx,
@@ -672,6 +673,57 @@ export class RequisitionsService implements OnModuleInit {
   }
 
   // -------------------------------------------------------------------------
+
+  /**
+   * PUR-1: every requisition is charged to a deal (its sales order, or a
+   * project or deal reference that exists) or to a cost centre, never
+   * neither. Replenishment raised from reorder rules is stock for its
+   * warehouse, so it carries neither.
+   */
+  private async assertCharged(
+    executor: Kysely<DB>,
+    companyId: string,
+    pr: {
+      sales_order_id: string | null;
+      department_id: string | null;
+      project_reference: string | null;
+      source: string;
+      warehouse_id: string | null;
+    },
+  ) {
+    if (pr.sales_order_id || pr.department_id) return;
+    const ref = pr.project_reference?.trim();
+    if (ref) {
+      const project = await executor
+        .selectFrom('projects')
+        .select('id')
+        .where('company_id', '=', companyId)
+        .where('code', '=', ref)
+        .where('status', '!=', 'cancelled')
+        .executeTakeFirst();
+      const deal =
+        project ??
+        (await executor
+          .selectFrom('tenders')
+          .select('id')
+          .where('company_id', '=', companyId)
+          .where((eb) =>
+            // The deal number is a bigint: compare it only with digits.
+            /^\d{1,18}$/.test(ref)
+              ? eb.or([eb('deal_no', '=', ref), eb('number', '=', ref)])
+              : eb('number', '=', ref),
+          )
+          .executeTakeFirst());
+      if (deal) return;
+      throw new UnprocessableEntityException(
+        `"${ref}" is not a project or deal in the ERP. Use the project code (SHA-YY-DEAL) or the deal number, or charge the requisition to a cost centre.`,
+      );
+    }
+    if (pr.source === 'reorder' && pr.warehouse_id) return;
+    throw new UnprocessableEntityException(
+      'Charge this requisition to a deal (sales order or project) or to a cost centre before submitting it: every purchase belongs to one of them.',
+    );
+  }
 
   private async checkHeader(executor: Kysely<DB>, companyId: string, input: RequisitionInput) {
     if (input.warehouseId) await this.warehouses.warehouse(executor, companyId, input.warehouseId);

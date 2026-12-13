@@ -87,10 +87,12 @@ export class SuppliersService {
 
   async get(companyId: string, id: string) {
     const s = await this.db
-      .selectFrom('suppliers')
-      .selectAll()
-      .where('id', '=', id)
-      .where('company_id', '=', companyId)
+      .selectFrom('suppliers as s')
+      .leftJoin('users as a', 'a.id', 's.approved_by')
+      .selectAll('s')
+      .select('a.display_name as approved_by_name')
+      .where('s.id', '=', id)
+      .where('s.company_id', '=', companyId)
       .executeTakeFirst();
     if (!s) throw new NotFoundException('Supplier not found');
     const items = await this.db
@@ -237,6 +239,10 @@ export class SuppliersService {
   async create(ctx: RequestContext, input: Row) {
     const { trnIssue: issue, ...values } = placeTrn(input);
     const companyId = ctx.companyId!;
+    if (values.status === 'approved')
+      throw new ForbiddenException(
+        'A new supplier starts as prospective. Someone in Finance approves it onto the approved vendor list.',
+      );
     try {
       const id = await this.db.transaction().execute(async (trx) => {
         const code =
@@ -268,6 +274,7 @@ export class SuppliersService {
           entityId: row.id,
           after: row,
         });
+        if (row.status === 'prospective') await this.askForApproval(trx, ctx, row);
         if (issue)
           await commentTrnForReview(
             trx,
@@ -296,6 +303,10 @@ export class SuppliersService {
         .forUpdate()
         .executeTakeFirst();
       if (!before) throw new NotFoundException('Supplier not found');
+      if (patch.status === 'approved' && before.status !== 'approved')
+        throw new ForbiddenException(
+          'Suppliers are approved by Finance with "Approve supplier" on the supplier page, not by editing the status.',
+        );
       const changes = diff(before as unknown as Record<string, unknown>, patch);
       if (!changes.changed) return;
       const values = { ...patch, updated_at: new Date() } as Row;
@@ -359,6 +370,68 @@ export class SuppliersService {
       }
     });
     return this.get(ctx.companyId!, id);
+  }
+
+  /**
+   * Put a supplier on the approved vendor list (PUR-4). Finance approves,
+   * never the buyer alone: whoever created the supplier cannot approve it.
+   */
+  async approve(ctx: RequestContext, id: string, note?: string | null) {
+    await this.db.transaction().execute(async (trx) => {
+      const before = await trx
+        .selectFrom('suppliers')
+        .select(['id', 'name', 'status', 'created_by'])
+        .where('id', '=', id)
+        .where('company_id', '=', ctx.companyId!)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!before) throw new NotFoundException('Supplier not found');
+      if (before.status === 'approved')
+        throw new ConflictException(`${before.name} is already approved`);
+      if (before.created_by === ctx.user!.id)
+        throw new ForbiddenException(
+          'You created this supplier, so someone else in Finance must approve it',
+        );
+      const at = new Date();
+      await trx
+        .updateTable('suppliers')
+        .set({
+          status: 'approved',
+          approved_by: ctx.user!.id,
+          approved_at: at,
+          approval_note: note?.trim() || null,
+          updated_at: at,
+        })
+        .where('id', '=', id)
+        .execute();
+      await this.audit.record(trx, ctx, {
+        action: 'supplier.approved',
+        entityType: 'supplier',
+        entityId: id,
+        before: { status: before.status },
+        after: { status: 'approved', note: note?.trim() || null },
+      });
+    });
+    return this.get(ctx.companyId!, id);
+  }
+
+  /** Tell the approvers (Finance) that a new supplier is waiting for them. */
+  private async askForApproval(
+    trx: Kysely<DB>,
+    ctx: RequestContext,
+    supplier: { id: string; name: string },
+  ) {
+    const approvers = (
+      await usersWithPermission(trx, ctx.companyId!, 'procurement.suppliers.approve')
+    ).filter((u) => u !== ctx.user!.id);
+    await this.notifications.notify(trx, {
+      userIds: approvers,
+      companyId: ctx.companyId!,
+      type: 'supplier.approval_needed',
+      title: `Approve new supplier ${supplier.name}`,
+      body: 'Check its trade licence, TRN and bank details, then approve it on the supplier page.',
+      link: `/suppliers/${supplier.id}`,
+    });
   }
 
   async upsertItem(

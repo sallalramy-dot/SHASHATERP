@@ -59,8 +59,9 @@ export const PERMISSIONS = {
 
   // Procurement
   'procurement.suppliers.read': 'View suppliers and their price lists',
-  'procurement.suppliers.manage':
-    'Create and edit suppliers, approve vendors, maintain price lists',
+  'procurement.suppliers.manage': 'Create and edit suppliers and maintain their price lists',
+  'procurement.suppliers.approve': 'Approve suppliers onto the approved vendor list (Finance)',
+  'procurement.settings.manage': 'Set the purchasing rules, such as quotes needed from an amount',
   'procurement.requisitions.read': 'View purchase requisitions',
   'procurement.requisitions.manage': 'Raise purchase requisitions and submit them for approval',
   'procurement.rfqs.read': 'View requests for quotation and supplier quotes',

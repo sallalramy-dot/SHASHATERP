@@ -91,14 +91,10 @@ describe('projects and finance (e2e)', () => {
     supplierId = (
       await admin
         .post('/suppliers')
-        .send({
-          name: 'Gulf Power Trading',
-          currency: 'AED',
-          status: 'approved',
-          vatTrn: '100000000000003',
-        })
+        .send({ name: 'Gulf Power Trading', currency: 'AED', vatTrn: '100000000000003' })
         .expect(201)
     ).body.id;
+    await (await as(t, FIN)).post(`/suppliers/${supplierId}/approve`).send({}).expect(200);
 
     const customer = await t.db
       .insertInto('customers')

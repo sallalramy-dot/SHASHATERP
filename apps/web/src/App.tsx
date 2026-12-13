@@ -66,6 +66,7 @@ const RfqList = lazyScreen(() => import('./Procurement'), 'RfqList');
 const RfqPage = lazyScreen(() => import('./Procurement'), 'RfqPage');
 const SupplierList = lazyScreen(() => import('./Procurement'), 'SupplierList');
 const SupplierPage = lazyScreen(() => import('./Procurement'), 'SupplierPage');
+const PurchasingRules = lazyScreen(() => import('./Procurement'), 'PurchasingRules');
 const AssetPage = lazyScreen(() => import('./Finance'), 'AssetPage');
 const AssetsPage = lazyScreen(() => import('./Finance'), 'AssetsPage');
 const BankingPage = lazyScreen(() => import('./Finance'), 'BankingPage');
@@ -353,6 +354,11 @@ export function App() {
         { path: 'rfqs', label: 'RFQs', show: can('procurement.rfqs.read') },
         { path: 'purchase-orders', label: 'Purchase orders', show: can('procurement.orders.read') },
         { path: 'suppliers', label: 'Suppliers', show: can('procurement.suppliers.read') },
+        {
+          path: 'purchasing-rules',
+          label: 'Purchasing rules',
+          show: can('procurement.orders.read'),
+        },
       ],
     },
     {
@@ -627,6 +633,7 @@ export function App() {
             id={id}
             canEdit={can('procurement.suppliers.manage')}
             canVerifyBank={can('finance.settings.manage')}
+            canApprove={can('procurement.suppliers.approve')}
           />
         ) : (
           <SupplierList canEdit={can('procurement.suppliers.manage')} />
@@ -647,6 +654,8 @@ export function App() {
         );
       case 'rfqs':
         return id ? <RfqPage id={id} canManage={can('procurement.rfqs.manage')} /> : <RfqList />;
+      case 'purchasing-rules':
+        return <PurchasingRules canManage={can('procurement.settings.manage')} />;
       case 'purchase-orders':
         return id ? (
           <PurchaseOrderPage
@@ -1197,6 +1206,7 @@ const pageIcon: Record<string, IconName> = {
   rfqs: 'chat',
   'purchase-orders': 'purchasing',
   suppliers: 'building',
+  'purchasing-rules': 'settings',
   stock: 'stores',
   'goods-receipts': 'truck',
   'production-orders': 'engineering',

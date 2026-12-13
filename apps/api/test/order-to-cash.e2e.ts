@@ -135,12 +135,12 @@ describe('order to cash (e2e)', () => {
         .send({
           name: 'Panel Supplies Trading',
           currency: 'AED',
-          status: 'approved',
           email: 'orders@panel-supplies.example',
           vatTrn: '100000000000003',
         })
         .expect(201)
     ).body.id;
+    await (await as(t, FIN)).post(`/suppliers/${supplierId}/approve`).send({}).expect(200);
     await buyer
       .put(`/suppliers/${supplierId}/items`)
       .send({ productId: moduleId, unitPrice: '400', isPreferred: true })

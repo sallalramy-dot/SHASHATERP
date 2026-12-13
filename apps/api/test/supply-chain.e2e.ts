@@ -26,6 +26,7 @@ describe('supply chain (e2e)', () => {
   const prod: Record<string, string> = {};
   let ledSupplier: string;
   let localSupplier: string;
+  let costCentre: string;
   let soId: string;
   const soLine: Record<string, string> = {};
 
@@ -63,6 +64,9 @@ describe('supply chain (e2e)', () => {
       .expect(201);
     expect(bin.body.barcode).toBe('LOC-MAIN-A-01-01');
     loc['A-01-01'] = bin.body.id;
+    costCentre = (
+      await admin.post('/departments').send({ code: 'SCM', name: 'Procurement and stores' })
+    ).body.id;
 
     const make = async (sku: string, extra: object = {}) =>
       (
@@ -187,14 +191,41 @@ describe('supply chain (e2e)', () => {
       ledSupplier = a.body.id;
       const b = await buyer
         .post('/suppliers')
-        .send({
-          name: 'Gulf Power Trading',
-          currency: 'AED',
-          status: 'approved',
-          vatTrn: '100000000000003',
-        })
+        .send({ name: 'Gulf Power Trading', currency: 'AED', vatTrn: '100000000000003' })
         .expect(201);
       localSupplier = b.body.id;
+
+      // Finance approves suppliers (PUR-4): the buyer cannot, by creating,
+      // editing or approving, and nobody approves a supplier they created.
+      await buyer
+        .post('/suppliers')
+        .send({ name: 'Self Approved', status: 'approved' })
+        .expect(403);
+      await buyer.patch(`/suppliers/${localSupplier}`).send({ status: 'approved' }).expect(403);
+      await buyer.post(`/suppliers/${localSupplier}/approve`).send({}).expect(403);
+      const told = await t.db
+        .selectFrom('notifications as n')
+        .innerJoin('users as u', 'u.id', 'n.user_id')
+        .select('u.email')
+        .where('n.type', '=', 'supplier.approval_needed')
+        .where('n.link', '=', `/suppliers/${localSupplier}`)
+        .execute();
+      expect(told.map((r) => r.email)).toContain(FIN);
+      const fin = await as(t, FIN);
+      const ok = await fin
+        .post(`/suppliers/${localSupplier}/approve`)
+        .send({ note: 'Trade licence and TRN checked' })
+        .expect(200);
+      expect(ok.body).toMatchObject({
+        status: 'approved',
+        approval_note: 'Trade licence and TRN checked',
+        approved_by_name: expect.any(String),
+      });
+      await fin.post(`/suppliers/${localSupplier}/approve`).send({}).expect(409);
+      const ops = await as(t, OPS);
+      const own = await ops.post('/suppliers').send({ name: 'Ops Picks', currency: 'AED' });
+      const denied = await ops.post(`/suppliers/${own.body.id}/approve`).send({}).expect(403);
+      expect(denied.body.message).toMatch(/someone else/);
       await buyer
         .post('/suppliers')
         .send({ name: 'Bad', vatTrn: '1'.repeat(41) })
@@ -243,6 +274,20 @@ describe('supply chain (e2e)', () => {
       expect(pr.body.estimated_total).toBe('3685.00');
       prId = pr.body.id;
 
+      // Charged to neither a deal nor a cost centre: refused (PUR-1).
+      const orphan = await emp.post(`/purchase-requisitions/${prId}/submit`).expect(422);
+      expect(orphan.body.message).toMatch(/deal .* or to a cost centre/);
+      await emp
+        .patch(`/purchase-requisitions/${prId}`)
+        .send({ projectReference: 'SHA-26-999' })
+        .expect(200);
+      const unknown = await emp.post(`/purchase-requisitions/${prId}/submit`).expect(422);
+      expect(unknown.body.message).toMatch(/not a project or deal/);
+      await emp
+        .patch(`/purchase-requisitions/${prId}`)
+        .send({ projectReference: null, departmentId: costCentre })
+        .expect(200);
+
       const submitted = await emp.post(`/purchase-requisitions/${prId}/submit`).expect(201);
       expect(submitted.body.status).toBe('pending_approval');
       // Below AED 50,000: the line manager is the only step.
@@ -261,6 +306,7 @@ describe('supply chain (e2e)', () => {
         .post('/purchase-requisitions')
         .send({
           title: 'LED panels',
+          departmentId: costCentre,
           lines: [{ productId: prod.PANEL, quantity: '60', estimatedUnitCost: '4595.05' }],
         })
         .expect(201);
@@ -394,7 +440,18 @@ describe('supply chain (e2e)', () => {
       });
       const refused = await buyer.post(`/purchase-orders/${po.body.id}/submit`).expect(422);
       expect(refused.body.message).toMatch(/approved vendor list/);
-      await buyer.patch(`/suppliers/${ledSupplier}`).send({ status: 'approved' }).expect(200);
+      await (await as(t, FIN)).post(`/suppliers/${ledSupplier}/approve`).send({}).expect(200);
+      // AED 45,950 before VAT with no RFQ: three quotes or a written reason (PUR-2).
+      const unsourced = await buyer.post(`/purchase-orders/${po.body.id}/submit`).expect(422);
+      expect(unsourced.body.message).toMatch(/quotes from 3 suppliers \(it has no RFQ\)/);
+      await buyer
+        .patch(`/purchase-orders/${po.body.id}`)
+        .send({ singleSourceReason: 'too short' })
+        .expect(400);
+      await buyer
+        .patch(`/purchase-orders/${po.body.id}`)
+        .send({ singleSourceReason: 'Sole UAE distributor of this panel series' })
+        .expect(200);
       await buyer.post(`/purchase-orders/${po.body.id}/submit`).expect(201);
       await approve(PROC, po.body.id);
       await buyer.post(`/purchase-orders/${po.body.id}/issue`).expect(201);
@@ -405,7 +462,11 @@ describe('supply chain (e2e)', () => {
   describe('receiving, inspection and the ledger', () => {
     const poFor = async (supplierId: string, lines: object[]) => {
       const buyer = await as(t, BUYER);
-      const po = await buyer.post('/purchase-orders').send({ supplierId, lines }).expect(201);
+      const singleSourceReason = 'Repeat order from the agreed price list';
+      const po = await buyer
+        .post('/purchase-orders')
+        .send({ supplierId, lines, singleSourceReason })
+        .expect(201);
       await buyer.post(`/purchase-orders/${po.body.id}/submit`).expect(201);
       const status = (await buyer.get(`/purchase-orders/${po.body.id}`)).body.status;
       if (status !== 'approved') {

@@ -685,6 +685,10 @@ export interface SuppliersTable {
   quality_evaluated_on: DateNullable;
   quality_next_review: DateNullable;
   updated_at: Timestamp;
+  /** Who in Finance put the supplier on the approved vendor list (PUR-4). */
+  approved_by: string | null;
+  approved_at: TimestampNullable;
+  approval_note: string | null;
 }
 
 export interface SupplierItemsTable {
@@ -996,6 +1000,17 @@ export interface PurchaseOrdersTable {
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** Why fewer quotes than the rule asks for were obtained (PUR-2). */
+  single_source_reason: string | null;
+}
+
+/** Purchasing rules per company (PUR-2). */
+export interface ProcurementSettingsTable {
+  company_id: string;
+  min_quotes: Generated<number>;
+  quotes_required_from: NumericDefault;
+  updated_by: string | null;
+  updated_at: Generated<Date>;
 }
 
 export interface PurchaseOrderLinesTable {
@@ -3288,6 +3303,7 @@ export interface DB {
   production_orders: ProductionOrdersTable;
   production_order_components: ProductionOrderComponentsTable;
   inventory_settings: InventorySettingsTable;
+  procurement_settings: ProcurementSettingsTable;
   project_installations: ProjectInstallationsTable;
   project_snags: ProjectSnagsTable;
   variation_orders: VariationOrdersTable;

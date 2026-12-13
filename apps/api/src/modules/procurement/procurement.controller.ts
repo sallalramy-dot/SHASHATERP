@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -16,6 +17,7 @@ import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
 import { toColumns } from '../../common/columns';
 import { zbody } from '../../common/zod-validation.pipe';
+import { ProcurementSettingsService } from './procurement-settings.service';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { RequisitionsService } from './requisitions.service';
 import { RfqsService } from './rfqs.service';
@@ -98,6 +100,7 @@ const supplierMap = {
   bankDetails: 'bank_details',
   notes: 'notes',
 } as const;
+const approveSupplierBody = z.object({ note: text(1000) });
 const supplierItem = z.object({
   productId: uuid,
   supplierSku: text(100),
@@ -222,9 +225,15 @@ const poBody = z.object({
   projectReference: text(100),
   notes: text(4000),
   internalNotes: text(4000),
+  // Fewer quotes than the purchasing rule asks for (PUR-2): say why.
+  singleSourceReason: z.string().trim().min(10).max(2000).nullable().optional(),
   lines: z.array(poLine).max(500).optional(),
 });
 const poCreate = poBody.extend({ supplierId: uuid });
+const procurementSettingsBody = z.object({
+  minQuotes: z.number().int().min(1).max(10).optional(),
+  quotesRequiredFrom: num(16, 2).optional(),
+});
 
 @Controller()
 export class ProcurementController {
@@ -233,7 +242,25 @@ export class ProcurementController {
     private readonly requisitions: RequisitionsService,
     private readonly rfqs: RfqsService,
     private readonly orders: PurchaseOrdersService,
+    private readonly settings: ProcurementSettingsService,
   ) {}
+
+  // Purchasing rules ----------------------------------------------------------
+
+  @Get('procurement/settings')
+  @RequirePermissions('procurement.orders.read')
+  procurementSettings(@CompanyId() companyId: string) {
+    return this.settings.get(companyId);
+  }
+
+  @Put('procurement/settings')
+  @RequirePermissions('procurement.settings.manage')
+  updateProcurementSettings(
+    @Ctx() ctx: RequestContext,
+    @Body(zbody(procurementSettingsBody)) body: z.infer<typeof procurementSettingsBody>,
+  ) {
+    return this.settings.update(ctx, body);
+  }
 
   // Suppliers ---------------------------------------------------------------
 
@@ -263,6 +290,18 @@ export class ProcurementController {
     body: { note: string },
   ) {
     return this.suppliers.verifyBank(ctx, id, body.note);
+  }
+
+  /** Finance puts a supplier on the approved vendor list (PUR-4). */
+  @Post('suppliers/:id/approve')
+  @HttpCode(200)
+  @RequirePermissions('procurement.suppliers.approve')
+  approveSupplier(
+    @Ctx() ctx: RequestContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(zbody(approveSupplierBody)) body: z.infer<typeof approveSupplierBody>,
+  ) {
+    return this.suppliers.approve(ctx, id, body.note);
   }
 
   @Post('suppliers')

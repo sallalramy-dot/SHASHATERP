@@ -58,6 +58,7 @@ export const SYSTEM_ROLES: {
       'production.orders.read',
 
       'sales.credit.override',
+      'procurement.suppliers.approve',
       'hr.employees.read',
       'hr.salary.read',
       'maintenance.read',
@@ -133,6 +134,8 @@ export const SYSTEM_ROLES: {
       'inventory.stock.read',
       'inventory.valuation.read',
       'procurement.suppliers.manage',
+      'procurement.suppliers.approve',
+      'procurement.settings.manage',
       'inventory.warehouses.manage',
       'projects.read',
       'projects.manage',
@@ -363,6 +366,8 @@ export const SYSTEM_ROLES: {
       'Owns the ledger: chart of accounts, periods, VAT returns; approves journals, supplier payments and credit notes',
     permissions: [
       'sales.credit.override',
+      'procurement.suppliers.approve',
+      'procurement.settings.manage',
       'migration.read',
       'migration.review',
       'hr.salary.read',
