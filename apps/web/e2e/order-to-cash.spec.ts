@@ -96,6 +96,10 @@ test('email a quotation and acknowledge the order from their pages', async ({ pa
   const so = await sales.post(`/quotations/${q.id}/convert`, {
     optionId: full.options[0].id,
     customerPoNumber: `PO-${stamp}`,
+    // Order review (G3): the PO matches the quote on every point.
+    review: ['quantities', 'payment_terms', 'delivery_date', 'penalties', 'retention'].map(
+      (key) => ({ key, matches: true }),
+    ),
   });
   await page.goto(`/#/sales-orders/${so.id}`);
   await expect(page.getByText('Not yet sent to the customer')).toBeVisible();

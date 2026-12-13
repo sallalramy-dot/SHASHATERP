@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
 
 /**
  * Deal-to-cash controls found in the 2026-12-05 walkthrough (docs/assumptions.md):
@@ -173,6 +173,7 @@ describe('deal-to-cash controls (e2e)', () => {
         optionId: q.body.options[0].id,
         customerPoNumber: 'CR-PO-1',
         customerPoDate: today,
+        review: REVIEW_OK,
         ...extra,
       });
     // Order review (G4): a PO below the accepted option needs a reason.
@@ -426,7 +427,11 @@ describe('deal-to-cash controls (e2e)', () => {
     const sales = await as(t, SALES);
     const so = await sales
       .post(`/quotations/${q.body.id}/convert`)
-      .send({ optionId: q.body.options[0].id, customerPoAmount: q.body.options[0].net_total })
+      .send({
+        optionId: q.body.options[0].id,
+        customerPoAmount: q.body.options[0].net_total,
+        review: REVIEW_OK,
+      })
       .expect(201);
     const order = await sales.get(`/sales-orders/${so.body.id}`).expect(200);
     expect(order.body.includes_installation).toBe(false);

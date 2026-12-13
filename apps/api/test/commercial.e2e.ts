@@ -1,4 +1,4 @@
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
 
 /**
  * Phase 2 commercial flow against a real database: CRM, products and BoMs,
@@ -543,10 +543,39 @@ describe('commercial modules (e2e)', () => {
       const sales = await as(t, SALES);
       const q = await sales.get(`/quotations/${quotationId}`).expect(200);
       const optionId = q.body.options[0].id;
+      // Order review (G3, SO-1): every point compared with the quote, and
+      // what differs written down.
+      const unreviewed = await sales
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId })
+        .expect(422);
+      expect(unreviewed.body.code).toBe('order_review');
+      const review = REVIEW_OK.map((r) =>
+        r.key === 'delivery_date' ? { ...r, matches: false } : r,
+      );
+      const silent = await sales
+        .post(`/quotations/${quotationId}/convert`)
+        .send({ optionId, review })
+        .expect(422);
+      expect(silent.body.message).toMatch(/differs from the quote for delivery date/);
+      const note = 'PO asks for delivery 2 weeks earlier; production confirmed';
       const so = await sales
         .post(`/quotations/${quotationId}/convert`)
-        .send({ optionId, customerPoNumber: 'PO-9Y-0091', customerPoDate: '2026-11-20' })
+        .send({
+          optionId,
+          customerPoNumber: 'PO-9Y-0091',
+          customerPoDate: '2026-11-20',
+          review: review.map((r) => (r.key === 'delivery_date' ? { ...r, note } : r)),
+        })
         .expect(201);
+      expect(so.body.review_checklist).toContainEqual({
+        key: 'delivery_date',
+        label: 'Delivery date',
+        matches: false,
+        note,
+      });
+      expect(so.body.review_checklist).toHaveLength(5);
+      expect(so.body.reviewed_by_name).toBeTruthy();
       // The deal ID runs through the quote and the order numbers.
       const dealNo = q.body.deal.deal_no;
       expect(q.body.number).toMatch(new RegExp(`^SHA-QT-\\d{2}-${dealNo}-01$`));

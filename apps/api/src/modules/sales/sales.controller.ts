@@ -13,6 +13,7 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
+import { ORDER_REVIEW_ITEMS, type OrderReviewKey } from '@shashat/shared';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { CompanyId, Ctx, RequestContext, RequirePermissions } from '../../common/auth-context';
@@ -180,6 +181,17 @@ const convertBody = z.object({
   /** The amount on the customer's PO, before VAT, checked against the accepted option. */
   customerPoAmount: num(14, 2).nullable().optional(),
   poDifferenceReason: z.string().trim().max(1000).nullable().optional(),
+  // Order review checklist (G3): the PO against the quote, point by point.
+  review: z
+    .array(
+      z.object({
+        key: z.enum(ORDER_REVIEW_ITEMS.map((i) => i.key) as [OrderReviewKey, ...OrderReviewKey[]]),
+        matches: z.boolean(),
+        note: z.string().trim().max(1000).nullable().optional(),
+      }),
+    )
+    .max(ORDER_REVIEW_ITEMS.length)
+    .optional(),
   notes: text(4000),
 });
 const creditReleaseBody = z.object({

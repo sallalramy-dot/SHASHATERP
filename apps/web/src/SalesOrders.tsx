@@ -56,6 +56,9 @@ interface Order extends OrderRow {
   customer_po_date: string | null;
   customer_po_amount: string | null;
   po_difference_reason: string | null;
+  review_checklist: { key: string; label: string; matches: boolean; note: string | null }[] | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
   includes_installation: boolean;
   requested_delivery: string | null;
   incoterms: string | null;
@@ -427,6 +430,7 @@ export function SalesOrderPage({
           {o.notes && <p className="pre">{o.notes}</p>}
         </Card>
       )}
+      <OrderReview order={o} />
       <Card title="Lines">
         <p className="muted small">
           All lines are copied from the quotation, including the ones not printed for the customer
@@ -564,6 +568,52 @@ function PoForm({
         </button>
         <button onClick={onCancel}>Cancel</button>
       </div>
+    </Card>
+  );
+}
+
+/** The order review (G3): the customer's PO checked against the quote, point by point. */
+function OrderReview({ order: o }: { order: Order }) {
+  if (!o.review_checklist?.length) {
+    return (
+      <Card title={t('Order review')}>
+        <p className="muted small">
+          {t('This order was created before the order review checklist was introduced.')}
+        </p>
+      </Card>
+    );
+  }
+  const differs = o.review_checklist.filter((r) => !r.matches);
+  return (
+    <Card title={t('Order review')}>
+      <p className="muted small">
+        {t("The customer's PO was checked against the quote")}
+        {o.reviewed_by_name && ` ${t('by')} ${o.reviewed_by_name}`}
+        {o.reviewed_at && ` ${t('on')} ${date(o.reviewed_at)}`}.{' '}
+        {differs.length === 0
+          ? t('Everything matched the quote.')
+          : t('{n} point(s) differ from the quote.', { n: differs.length })}
+      </p>
+      <table className="lines">
+        <thead>
+          <tr>
+            <th>{t('Point')}</th>
+            <th>{t('Result')}</th>
+            <th>{t('What differs')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {o.review_checklist.map((r) => (
+            <tr key={r.key}>
+              <td>{t(r.label)}</td>
+              <td>
+                <Status value={r.matches ? 'matches' : 'differs'} />
+              </td>
+              <td className="pre">{r.note ?? ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </Card>
   );
 }

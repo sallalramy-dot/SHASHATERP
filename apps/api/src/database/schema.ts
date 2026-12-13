@@ -614,6 +614,17 @@ export interface SalesOrdersTable {
   includes_installation: Generated<boolean>;
   customer_po_amount: NumericNullable;
   po_difference_reason: string | null;
+  /** Order review (G3, SO-1): the PO compared with the quote point by point. */
+  review_checklist: JsonNullable<OrderReviewRecord[]>;
+  reviewed_by: string | null;
+  reviewed_at: TimestampNullable;
+}
+
+export interface OrderReviewRecord {
+  key: string;
+  label: string;
+  matches: boolean;
+  note: string | null;
 }
 
 export interface SalesOrderLinesTable {
@@ -2679,6 +2690,8 @@ export interface CreditReleasesTable {
   used_by_order: string | null;
   used_at: TimestampNullable;
   revoked_at: TimestampNullable;
+  /** Released by the Operations Director for a customer with overdue invoices (SO-2). */
+  covers_overdue: Generated<boolean>;
 }
 
 export interface SavedViewsTable {

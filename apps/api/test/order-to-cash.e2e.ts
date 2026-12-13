@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 import { EMAIL_SENDER, type EmailMessage } from '../src/modules/notifications/email-sender';
-import { as, createUser, setup, teardown, TestContext } from './helpers';
+import { as, createUser, setup, teardown, TestContext, REVIEW_OK } from './helpers';
 
 /**
  * The golden path: one job from inquiry to cash through the real services,
@@ -271,6 +271,7 @@ describe('order to cash (e2e)', () => {
         optionId: q.body.options[0].id,
         customerPoNumber: 'HE-PO-7781',
         customerPoDate: today,
+        review: REVIEW_OK,
       })
       .expect(201);
     soId = so.body.id;

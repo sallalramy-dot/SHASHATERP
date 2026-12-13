@@ -10,6 +10,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { createDatabase, Database } from '../src/database/database';
 import { migrate } from '../src/database/migrator';
+import { ORDER_REVIEW_ITEMS } from '@shashat/shared';
 import { seed } from '../src/database/seed';
 
 export const TEST_DATABASE_URL =
@@ -106,3 +107,6 @@ export async function createUser(
   }
   return user.id;
 }
+
+/** Order review (G3) where the customer's PO matches the quote on every point. */
+export const REVIEW_OK = ORDER_REVIEW_ITEMS.map((i) => ({ key: i.key, matches: true }));

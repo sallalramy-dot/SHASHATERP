@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ORDER_REVIEW_ITEMS, type OrderReviewKey } from '@shashat/shared';
 import { RecordTimeline } from './Timeline';
 import { EmailButton } from './EmailDocument';
 import { api, currentUserId } from './api';
@@ -1537,17 +1538,25 @@ function Convert({
   const [delivery, setDelivery] = useState('');
   const [poAmount, setPoAmount] = useState('');
   const [reason, setReason] = useState('');
+  // Order review checklist (G3): each point of the PO against the quote.
+  const [review, setReview] = useState<
+    Partial<Record<OrderReviewKey, { matches: boolean; note: string }>>
+  >({});
   const action = useAction();
   const chosen = quotation.options.find((o) => o.id === optionId);
   const net = Number(chosen?.net_total ?? 0);
   const difference = poAmount ? Number(poAmount) - net : 0;
   const offBy = poAmount && Math.abs(difference) > 0.005;
+  const reviewed = ORDER_REVIEW_ITEMS.every((i) => {
+    const a = review[i.key];
+    return a && (a.matches || a.note.trim());
+  });
   return (
     <Card title="Convert to sales order">
       <p className="muted">
-        Order review: enter the customer's PO as it is written. A PO that differs from the accepted
-        option needs a reason. Attach the PO file (category "Contract / PO") to the order before the
-        project is kicked off.
+        Order review: enter the customer's PO as it is written and compare it with the quote point
+        by point. A PO that differs from the accepted option needs a reason. Attach the PO file
+        (category "Contract / PO") to the order before the project is kicked off.
       </p>
       <div className="grid">
         <Field label="Option the customer accepted">
@@ -1588,11 +1597,62 @@ function Convert({
           </Field>
         )}
       </div>
+      <table className="lines">
+        <thead>
+          <tr>
+            <th>{t('Customer PO against the quote')}</th>
+            <th>{t('Same as quote')}</th>
+            <th>{t('Different')}</th>
+            <th>{t('What differs')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ORDER_REVIEW_ITEMS.map((i) => {
+            const a = review[i.key];
+            const answer = (matches: boolean) =>
+              setReview({ ...review, [i.key]: { matches, note: a?.note ?? '' } });
+            return (
+              <tr key={i.key}>
+                <td>{t(i.label)}</td>
+                <td>
+                  <input
+                    type="radio"
+                    name={`review-${i.key}`}
+                    aria-label={`${i.label}: ${t('same as quote')}`}
+                    checked={a?.matches === true}
+                    onChange={() => answer(true)}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="radio"
+                    name={`review-${i.key}`}
+                    aria-label={`${i.label}: ${t('different')}`}
+                    checked={a?.matches === false}
+                    onChange={() => answer(false)}
+                  />
+                </td>
+                <td>
+                  {a?.matches === false && (
+                    <input
+                      value={a.note}
+                      aria-label={`${i.label}: ${t('what differs')}`}
+                      onChange={(e) =>
+                        setReview({ ...review, [i.key]: { matches: false, note: e.target.value } })
+                      }
+                    />
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
       <ErrorText error={action.error} />
       <div className="buttons">
         <button
           className="primary"
-          disabled={action.busy || !optionId}
+          disabled={action.busy || !optionId || !reviewed}
           onClick={() =>
             action.run(async () => {
               const so = await api<{ id: string }>(`/quotations/${quotation.id}/convert`, {
@@ -1604,6 +1664,11 @@ function Convert({
                   requestedDelivery: delivery || null,
                   customerPoAmount: poAmount || null,
                   poDifferenceReason: offBy ? reason || null : null,
+                  review: ORDER_REVIEW_ITEMS.map((i) => ({
+                    key: i.key,
+                    matches: review[i.key]!.matches,
+                    note: review[i.key]!.matches ? null : review[i.key]!.note.trim(),
+                  })),
                 }),
               });
               onDone(so.id);

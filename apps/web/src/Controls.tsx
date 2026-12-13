@@ -159,6 +159,7 @@ interface Credit {
     released_at: string;
     used_at: string | null;
     revoked_at: string | null;
+    covers_overdue: boolean;
     released_by_name: string;
   }[];
 }
@@ -169,6 +170,8 @@ export function CustomerCredit({ customerId }: { customerId: string }) {
     can('sales.orders.read') ? `/customers/${customerId}/credit` : null,
   );
   const canRelease = can('sales.credit.override');
+  // A customer with overdue invoices is released by the Operations Director (or the CEO), not by finance alone.
+  const canReleaseOverdue = can('sales.credit.release_overdue');
   const [form, setForm] = useState<{ maxAmount: string; reason: string; validDays: string } | null>(
     null,
   );
@@ -183,6 +186,8 @@ export function CustomerCredit({ customerId }: { customerId: string }) {
   const open = data.releases.filter(
     (r) => !r.used_at && !r.revoked_at && new Date(r.expires_at) > new Date(),
   );
+  const overdue = Number(data.overdue_amount) > 0;
+  const mayRelease = canRelease && (!overdue || canReleaseOverdue);
   const release = async () => {
     if (!form) return;
     try {
@@ -269,6 +274,7 @@ export function CustomerCredit({ customerId }: { customerId: string }) {
                 d: date(r.expires_at),
                 who: r.released_by_name,
               })}
+              {r.covers_overdue && ` · ${t('covers overdue invoices')}`}
               {canRelease && (
                 <button className="link" onClick={() => revoke(r.id)}>
                   {t('Withdraw')}
@@ -278,7 +284,14 @@ export function CustomerCredit({ customerId }: { customerId: string }) {
           ))}
         </p>
       )}
-      {canRelease && !form && (
+      {overdue && (
+        <p className="muted small">
+          {t(
+            'This customer has overdue invoices, so a new order needs a release by the Operations Director (or the CEO). The person who releases cannot create the order.',
+          )}
+        </p>
+      )}
+      {mayRelease && !form && (
         <div className="buttons">
           <button onClick={() => setForm({ maxAmount: '', reason: '', validDays: '7' })}>
             {t('Release credit for one order')}

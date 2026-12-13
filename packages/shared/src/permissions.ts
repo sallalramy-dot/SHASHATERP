@@ -55,7 +55,9 @@ export const PERMISSIONS = {
   'sales.orders.read': 'View sales orders',
   'sales.orders.manage': 'Convert quotations to sales orders and update orders',
   'sales.credit.override':
-    'Release a sales order that fails the credit check (credit limit, credit hold or overdue invoices), with a reason',
+    'Release a sales order that fails the credit check (credit limit or credit hold), with a reason',
+  'sales.credit.release_overdue':
+    'Release an order for a customer with overdue invoices (Operations Director, order review G3)',
 
   // Procurement
   'procurement.suppliers.read': 'View suppliers and their price lists',

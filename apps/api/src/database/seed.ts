@@ -58,6 +58,7 @@ export const SYSTEM_ROLES: {
       'production.orders.read',
 
       'sales.credit.override',
+      'sales.credit.release_overdue',
       'procurement.suppliers.approve',
       'hr.employees.read',
       'hr.salary.read',
@@ -127,6 +128,8 @@ export const SYSTEM_ROLES: {
       'sales.settings.manage',
       'sales.orders.read',
       'sales.orders.manage',
+      'sales.credit.override',
+      'sales.credit.release_overdue',
       'procurement.suppliers.read',
       'procurement.requisitions.read',
       'procurement.rfqs.read',
