@@ -11,8 +11,9 @@ export type SalesSettings = Selectable<SalesSettingsTable>;
 /**
  * Costing and quotation defaults per company. The starting values come from
  * SHASHAT's QT-571 costing sheet (USD at 3.685, 20 % shipping & duty
- * estimate, 52 % margin, warranty at 9 % of COGS per year with 15 % margin,
- * 30-day validity, 50/50 payment terms). Administrators change them in the
+ * estimate, warranty at 9 % of COGS per year with 15 % margin, 30-day
+ * validity, 50/50 payment terms), except the margin: 50 % on every line
+ * (Rami, 2026-12-01; the sheet had 52 %). Administrators change them in the
  * app; each quotation copies them when it is created, so changing a default
  * never changes a quotation already issued.
  */
