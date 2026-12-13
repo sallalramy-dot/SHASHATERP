@@ -9,10 +9,15 @@ product per model, priced from the most recent quote that used it:
 
 Output: {"products": [<POST /products body>, ...], "skipped": [...]} where each
 body has sku, name, description, kind, category, isPurchased, isManufactured,
-standardCost, costCurrency and supplierDiscountPct. SHASHAT's own lines
+purchasePrice, costCurrency and supplierDiscountPct. SHASHAT's own lines
 (LawnLED displays, SAHM controllers) are finished goods made in-house; works,
 installation, licences and warranties are services; everything else is a
 bought-in component.
+
+Since the item master standard (ENG-1), the API needs a brand and manufacturer
+part number for a new bought-in component and a family (LAWN, SAHM …) for a
+new own product; the sheets carry neither, so add them before posting (the
+526 products already loaded are cleaned up on the Products screen).
 """
 import argparse
 import collections
@@ -113,7 +118,9 @@ def main():
             'category': category_of(model, desc),
             'isPurchased': not own,
             'isManufactured': own,
-            'standardCost': money(cost) if isinstance(cost, (int, float)) else None,
+            # The cost on the sheet. For own products it stays as the costing-sheet
+            # cost until Manufacturing sets a standard cost (ENG-4).
+            'purchasePrice': money(cost) if isinstance(cost, (int, float)) else None,
             # Costing tabs price bought-in items in USD when they carry a USD rate.
             'costCurrency': 'USD' if usd_rate else 'AED',
         }

@@ -31,6 +31,7 @@ const SCREENS: [string, RegExp][] = [
   ['/quotations', /quotations/i],
   ['/sales-orders', /sales orders/i],
   ['/products', /products/i],
+  ['/item-master', /item master settings/i],
   ['/suppliers', /suppliers/i],
   ['/purchase-requisitions', /requisitions/i],
   ['/purchase-orders', /purchase orders/i],

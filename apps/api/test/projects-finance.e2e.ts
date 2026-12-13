@@ -85,7 +85,13 @@ describe('projects and finance (e2e)', () => {
     productId = (
       await admin
         .post('/products')
-        .send({ sku: 'PSU-200W', name: 'Power supply', kind: 'component' })
+        .send({
+          sku: 'PSU-200W',
+          name: 'Power supply',
+          kind: 'component',
+          brand: 'Acme',
+          mpn: 'PSU-200W',
+        })
         .expect(201)
     ).body.id;
     supplierId = (

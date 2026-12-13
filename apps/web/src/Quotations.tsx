@@ -44,11 +44,32 @@ import {
 // Types (as returned by the API; cost fields are absent without permission)
 // ---------------------------------------------------------------------------
 
+/**
+ * The catalogue item a pasted model names: its SKU, manufacturer part number
+ * (alone or after the brand) or SHASHAT part number, ignoring case, spaces
+ * and punctuation, when exactly one active item matches.
+ */
+function findProduct(products: Product[] | null | undefined, model: string | null | undefined) {
+  const key = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const k = key(model);
+  if (!k || !products) return undefined;
+  const hits = products.filter(
+    (p) =>
+      p.status === 'active' &&
+      [p.sku, p.mpn, p.brand && p.mpn ? p.brand + p.mpn : null, p.part_number].some(
+        (v) => v && key(v) === k,
+      ),
+  );
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
 interface Line {
   id: string;
   product_id: string | null;
-  /** The catalogue SKU of the linked product. */
+  /** The catalogue SKU, item code and SHASHAT part number of the linked product. */
   product_sku?: string | null;
+  product_item_code?: string | null;
+  product_part_number?: string | null;
   model: string | null;
   description: string;
   client_reference: string | null;
@@ -667,9 +688,7 @@ export function QuotationPage({
         else if (f === 'model' || f === 'description') line[f] = v;
         else if (Number.isFinite(Number(n(v)))) line[f] = n(v);
       }
-      const p = products.data?.find(
-        (x) => x.sku.toLowerCase() === (line.model ?? '').toLowerCase(),
-      );
+      const p = findProduct(products.data, line.model);
       return {
         ...line,
         product_id: p?.id ?? null,
@@ -700,7 +719,7 @@ export function QuotationPage({
     const rows = parsePasted(text);
     const lines = rows.map((r) => {
       const [model = '', description = '', qty = '1', uom = '', cost = '', currency = ''] = r;
-      const p = products.data?.find((x) => x.sku.toLowerCase() === model.toLowerCase());
+      const p = findProduct(products.data, model);
       const n = (v: string) => v.replace(/[, ]/g, '');
       return {
         product_id: p?.id ?? null,
@@ -722,23 +741,32 @@ export function QuotationPage({
     if (!p) return;
     let cost: Partial<Line> = {};
     if (canCost) {
-      if (p.kind === 'finished_good' || p.kind === 'assembly') {
-        const rolled = await api<{ unitCost: string | null; source: string }>(
+      // Own products: the released BoM or Manufacturing's standard cost, in
+      // the company currency. Otherwise the purchase price with its discount.
+      if (p.is_manufactured || p.kind === 'assembly') {
+        const rolled = await api<{ unitCost: string | null; source: string; currency: string }>(
           `/products/${p.id}/cost`,
         ).catch(() => null);
-        if (rolled?.source === 'bom' && rolled.unitCost)
-          cost = { unit_cost: rolled.unitCost, cost_currency: q.currency };
+        if ((rolled?.source === 'bom' || rolled?.source === 'standard_cost') && rolled.unitCost)
+          cost = {
+            unit_cost: rolled.unitCost,
+            cost_currency: rolled.currency,
+            supplier_discount_pct: '0',
+          };
       }
       if (!cost.unit_cost)
         cost = {
-          unit_cost: p.standard_cost ?? '0',
+          unit_cost: p.purchase_price ?? '0',
           cost_currency: p.cost_currency,
           supplier_discount_pct: p.supplier_discount_pct,
         };
     }
     addLine(si, {
       product_id: p.id,
-      model: p.sku,
+      // Bought-in items print brand + manufacturer part number (docs/standards.md §4).
+      model: !p.is_manufactured && p.brand && p.mpn ? `${p.brand} ${p.mpn}` : p.sku,
+      product_item_code: p.item_code,
+      product_part_number: p.part_number,
       description: p.description || p.name,
       uom: p.uom,
       ...cost,
@@ -1270,7 +1298,8 @@ export function QuotationPage({
                           />
                           {l.product_sku && (
                             <div className="muted" title="Linked to this product in the catalogue">
-                              SKU {l.product_sku}
+                              {l.product_item_code ?? `SKU ${l.product_sku}`}
+                              {l.product_part_number && ` · ${l.product_part_number}`}
                             </div>
                           )}
                         </td>

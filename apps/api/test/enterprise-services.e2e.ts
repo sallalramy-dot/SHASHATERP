@@ -538,7 +538,13 @@ describe('enterprise services (e2e)', () => {
           await as(t, ADMIN)
         )
           .post('/products')
-          .send({ sku: 'CTRL-1', name: 'LED controller', kind: 'component' })
+          .send({
+            sku: 'CTRL-1',
+            name: 'LED controller',
+            kind: 'component',
+            brand: 'Acme',
+            mpn: 'CTRL-1',
+          })
           .expect(201)
       ).body.id;
       // Stock for a replacement unit.

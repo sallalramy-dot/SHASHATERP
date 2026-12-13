@@ -191,7 +191,9 @@ Numbers stay short and only identify (deal + sequence). Everything else
 
 - The part number prints on quotations next to the model name (agreed).
 
-Area 4 agreed 2026-12-03.
+Area 4 agreed 2026-12-03. Built in Phase 1 (ENG-1, migration 0037): item
+codes, brand + part number, families, part numbers, units and categories as
+lists, duplicates; see docs/assumptions.md, "Phase 1 build".
 
 ## 5. Chart of accounts (agreed 2026-12-03)
 

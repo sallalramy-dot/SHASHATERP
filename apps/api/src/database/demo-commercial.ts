@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { costOption, type CostingLineInput } from '../modules/sales/costing';
 import type { DB } from './schema';
 
@@ -81,18 +81,28 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
       name: 'LawnLED indoor COB P1.8 mm slim, high refresh',
       description: ledSpecs('1.8', '284,444', '321 x 180 px'),
       kind: 'finished_good' as const,
-      uom: 'm2',
-      standard_cost: '1246.96',
-      category: 'LED display',
+      uom: 'm²',
+      purchase_price: '1246.96',
+      category: 'LED displays',
+      is_manufactured: true,
+      is_purchased: false,
+      family: 'LAWN',
+      part_seq: 1,
+      part_revision: 'A',
     },
     {
       sku: 'LawnLED-P1.5S-IN-COB-H',
       name: 'LawnLED indoor COB P1.5 mm slim, high refresh',
       description: ledSpecs('1.5', '409,600', '384 x 216 px'),
       kind: 'finished_good' as const,
-      uom: 'm2',
-      standard_cost: '1654.18',
-      category: 'LED display',
+      uom: 'm²',
+      purchase_price: '1654.18',
+      category: 'LED displays',
+      is_manufactured: true,
+      is_purchased: false,
+      family: 'LAWN',
+      part_seq: 2,
+      part_revision: 'A',
     },
     {
       sku: 'CABLING-1.8PP',
@@ -101,9 +111,11 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
         'Internal cabling between LED cabinets, 10 m cables to connect to a nearby power socket.\n' +
         'LED internal controller & accessories, to support HDMI or wireless content on the screen.',
       kind: 'component' as const,
-      uom: 'SET',
-      standard_cost: '1000',
+      uom: 'set',
+      purchase_price: '1000',
       category: 'Accessories',
+      brand: 'Generic',
+      mpn: 'CABLING-1.8PP',
     },
     {
       sku: 'CABLING-1.5PP',
@@ -112,9 +124,11 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
         'Internal cabling between LED cabinets, 10 m cables to connect to a nearby power socket.\n' +
         'LED internal controller & accessories, to support HDMI or wireless content on the screen.',
       kind: 'component' as const,
-      uom: 'SET',
-      standard_cost: '2000',
+      uom: 'set',
+      purchase_price: '2000',
       category: 'Accessories',
+      brand: 'Generic',
+      mpn: 'CABLING-1.5PP',
     },
     {
       sku: 'LED-WALL-MOUNT',
@@ -123,18 +137,22 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
         'LED mount bracket to mount and hang LawnLED-S series directly on the wall (hard wall at site, not gypsum board).\n' +
         'Side frames around the video wall.',
       kind: 'component' as const,
-      uom: 'SET',
-      standard_cost: '1045',
-      category: 'Mounting',
+      uom: 'set',
+      purchase_price: '1045',
+      category: 'Mounting & structure',
+      brand: 'Generic',
+      mpn: 'LED-WALL-MOUNT',
     },
     {
       sku: 'LED-SURROUND-FRAME',
       name: 'Surrounding frame',
       description: 'All-sides surrounding frame for the video wall to give it a trim look.',
       kind: 'component' as const,
-      uom: 'SET',
-      standard_cost: '1045',
-      category: 'Mounting',
+      uom: 'set',
+      purchase_price: '1045',
+      category: 'Mounting & structure',
+      brand: 'Generic',
+      mpn: 'LED-SURROUND-FRAME',
     },
   ];
   const ids: Record<string, string> = {};
@@ -158,6 +176,7 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
   }
 
   // Illustrative two-level BoM: cabinet → module kit → modules.
+  let partSeq = 2;
   const demo = async (
     sku: string,
     name: string,
@@ -172,12 +191,16 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
           sku,
           name,
           kind,
-          uom: 'EA',
-          standard_cost: cost,
+          uom: 'pcs',
+          purchase_price: cost,
           cost_currency: 'USD',
           is_manufactured: cost === null,
           is_purchased: cost !== null,
-          category: 'Demo',
+          // Own assemblies get LAWN part numbers; bought-in parts a brand + part number.
+          ...(cost === null
+            ? { family: 'LAWN', part_seq: ++partSeq, part_revision: 'A' }
+            : { brand: 'Generic', mpn: sku }),
+          category: 'Other',
           created_by: adminId,
         })
         .returning('id')
@@ -218,6 +241,12 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
       )
       .execute();
   };
+  await trx
+    .updateTable('product_families')
+    .set({ next_seq: sql`GREATEST(next_seq, ${partSeq + 1})` })
+    .where('company_id', '=', companyId)
+    .where('code', '=', 'LAWN')
+    .execute();
   await bom(kit, [
     [mod, '4', '2'],
     [hub, '1'],
@@ -242,7 +271,7 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
   };
   const optionLines = (pitch: '1.8' | '1.5'): L[] => {
     const led = products.find((p) => p.sku === `LawnLED-P${pitch}S-IN-COB-H`)!;
-    const ledCost = (7.29 * Number(led.standard_cost)).toFixed(6);
+    const ledCost = (7.29 * Number(led.purchase_price)).toFixed(6);
     const cabling = products.find((p) => p.sku === `CABLING-${pitch}PP`)!;
     const m = pitch === '1.8' ? ['55', '52', '52', '52', '52'] : ['55', '55', '55', '52', '52'];
     return [
@@ -258,7 +287,7 @@ export async function seedDemoCommercial(trx: Kysely<DB>, companyId: string, adm
         product: ids[cabling.sku],
         model: `Cabling ${pitch} PP`,
         description: cabling.description,
-        unitCost: cabling.standard_cost,
+        unitCost: cabling.purchase_price,
         margin: m[1],
       },
       {

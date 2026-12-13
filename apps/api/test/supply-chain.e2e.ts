@@ -72,18 +72,19 @@ describe('supply chain (e2e)', () => {
       (
         await admin
           .post('/products')
-          .send({ sku, name: `${sku} item`, kind: 'component', ...extra })
+          .send({ sku, name: `${sku} item`, kind: 'component', brand: 'Acme', mpn: sku, ...extra })
           .expect(201)
       ).body.id as string;
     prod.PANEL = await make('PANEL-P1.8', { uom: 'm2', tracking: 'lot', requiresInspection: true });
     prod.CARD = await make('RCV-CARD', { tracking: 'serial', barcode: '6290000000017' });
-    prod.PSU = await make('PSU-200W', { standardCost: '11', costCurrency: 'USD' });
+    prod.PSU = await make('PSU-200W', { purchasePrice: '11', costCurrency: 'USD' });
     prod.FRAME = await make('CAB-FRAME');
     prod.SERVICE = await make('INSTALL', { kind: 'service' });
     prod.KIT = await make('LED-KIT', {
       kind: 'assembly',
       isManufactured: true,
       isPurchased: false,
+      family: 'LAWN',
     });
 
     // A released BoM for the kit: 2 PSU + 1 frame per kit.

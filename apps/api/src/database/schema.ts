@@ -374,7 +374,8 @@ export interface ProductsTable {
   uom: Generated<string>;
   is_purchased: Generated<boolean>;
   is_manufactured: Generated<boolean>;
-  standard_cost: NumericNullable;
+  /** Supplier price per unit in cost_currency, before supplier_discount_pct (bought-in). */
+  purchase_price: NumericNullable;
   cost_currency: Generated<string>;
   supplier_discount_pct: NumericDefault;
   lead_time_days: number | null;
@@ -382,9 +383,44 @@ export interface ProductsTable {
   tracking: Generated<'none' | 'lot' | 'serial'>;
   requires_inspection: Generated<boolean>;
   barcode: string | null;
+  /** SHA-ITM-00001: assigned by a trigger on insert, never changes. */
+  item_code: Generated<string>;
+  brand: string | null;
+  mpn: string | null;
+  family: string | null;
+  part_seq: number | null;
+  part_revision: string | null;
+  /** Generated: FAMILY-NNNN-REV (no revision for software families). */
+  part_number: ColumnType<string | null, never, never>;
+  software_version: string | null;
+  uom_legacy: string | null;
+  /** Standard cost per unit in the company currency, set by Manufacturing. */
+  standard_cost: NumericNullable;
+  standard_cost_note: string | null;
+  standard_cost_set_by: string | null;
+  standard_cost_set_at: TimestampNullable;
+  duplicate_of: string | null;
   created_by: string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+export interface ProductFamiliesTable {
+  company_id: string;
+  code: string;
+  name: string;
+  is_software: Generated<boolean>;
+  is_active: Generated<boolean>;
+  next_seq: Generated<number>;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ProductCategoriesTable {
+  company_id: string;
+  name: string;
+  is_active: Generated<boolean>;
+  created_at: Timestamp;
 }
 
 export type BomStatus = 'draft' | 'in_review' | 'approved' | 'released' | 'obsolete';
@@ -3280,6 +3316,8 @@ export interface DB {
   opportunities: OpportunitiesTable;
   crm_activities: CrmActivitiesTable;
   products: ProductsTable;
+  product_families: ProductFamiliesTable;
+  product_categories: ProductCategoriesTable;
   boms: BomsTable;
   bom_lines: BomLinesTable;
   sales_settings: SalesSettingsTable;

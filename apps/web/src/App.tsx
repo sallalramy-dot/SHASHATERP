@@ -67,6 +67,7 @@ const RfqPage = lazyScreen(() => import('./Procurement'), 'RfqPage');
 const SupplierList = lazyScreen(() => import('./Procurement'), 'SupplierList');
 const SupplierPage = lazyScreen(() => import('./Procurement'), 'SupplierPage');
 const PurchasingRules = lazyScreen(() => import('./Procurement'), 'PurchasingRules');
+const ItemMasterSettings = lazyScreen(() => import('./Products'), 'ItemMasterSettings');
 const AssetPage = lazyScreen(() => import('./Finance'), 'AssetPage');
 const AssetsPage = lazyScreen(() => import('./Finance'), 'AssetsPage');
 const BankingPage = lazyScreen(() => import('./Finance'), 'BankingPage');
@@ -333,6 +334,11 @@ export function App() {
       icon: 'engineering',
       items: [
         { path: 'products', label: 'Products & BoMs', show: can('engineering.products.read') },
+        {
+          path: 'item-master',
+          label: 'Item master settings',
+          show: can('engineering.products.read'),
+        },
         {
           path: 'production-orders',
           label: 'Production orders',
@@ -651,6 +657,8 @@ export function App() {
         return id ? <RfqPage id={id} canManage={can('procurement.rfqs.manage')} /> : <RfqList />;
       case 'purchasing-rules':
         return <PurchasingRules canManage={can('procurement.settings.manage')} />;
+      case 'item-master':
+        return <ItemMasterSettings canManage={can('engineering.settings.manage')} />;
       case 'purchase-orders':
         return id ? (
           <PurchaseOrderPage
@@ -1202,6 +1210,7 @@ const pageIcon: Record<string, IconName> = {
   'purchase-orders': 'purchasing',
   suppliers: 'building',
   'purchasing-rules': 'settings',
+  'item-master': 'settings',
   stock: 'stores',
   'goods-receipts': 'truck',
   'production-orders': 'engineering',

@@ -194,7 +194,7 @@ describe('quality (e2e)', () => {
       await as(t, ADMIN)
     )
       .post('/products')
-      .send({ sku: 'CABLE-01', name: 'Cable', kind: 'component' })
+      .send({ sku: 'CABLE-01', name: 'Cable', kind: 'component', brand: 'Acme', mpn: 'CABLE-01' })
       .expect(201);
     const po = await proc
       .post('/purchase-orders')

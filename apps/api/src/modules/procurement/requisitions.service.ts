@@ -766,6 +766,7 @@ export class RequisitionsService implements OnModuleInit {
           .select([
             'name',
             'uom',
+            'purchase_price',
             'standard_cost',
             'cost_currency',
             'supplier_discount_pct',
@@ -784,10 +785,12 @@ export class RequisitionsService implements OnModuleInit {
             estimate = new Decimal(price.unit_price).times(
               await fxToBase(this.settings, trx, companyId, price.currency),
             );
-          } else if (p.standard_cost) {
-            estimate = new Decimal(p.standard_cost)
+          } else if (p.purchase_price) {
+            estimate = new Decimal(p.purchase_price)
               .times(new Decimal(1).minus(new Decimal(p.supplier_discount_pct).div(100)))
               .times(await fxToBase(this.settings, trx, companyId, p.cost_currency));
+          } else if (p.standard_cost) {
+            estimate = new Decimal(p.standard_cost); // company currency
           }
         }
       }

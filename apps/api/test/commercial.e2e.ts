@@ -118,7 +118,14 @@ describe('commercial modules (e2e)', () => {
         (
           await eng
             .post('/products')
-            .send({ sku, name: sku, kind, standardCost: cost ?? null, costCurrency: currency })
+            .send({
+              sku,
+              name: sku,
+              kind,
+              purchasePrice: cost ?? null,
+              costCurrency: currency,
+              ...(kind === 'assembly' ? { family: 'LAWN' } : { brand: 'Acme', mpn: sku }),
+            })
             .expect(201)
         ).body.id as string;
       module = await make('MOD-P1.8', 'component', '40');
@@ -126,7 +133,10 @@ describe('commercial modules (e2e)', () => {
       kit = await make('KIT-P1.8', 'assembly');
       cabinet = await make('CAB-P1.8', 'assembly');
       await make('FRAME', 'component', '92.12', 'AED');
-      await eng.post('/products').send({ sku: 'MOD-P1.8', name: 'dup' }).expect(409);
+      await eng
+        .post('/products')
+        .send({ sku: 'MOD-P1.8', name: 'dup', brand: 'Acme', mpn: 'OTHER' })
+        .expect(409);
       const sales = await as(t, SALES);
       await sales.post('/products').send({ sku: 'X1', name: 'x' }).expect(403);
     });

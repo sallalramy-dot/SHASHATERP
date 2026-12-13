@@ -5,6 +5,7 @@ import { syncPermissionCatalog } from '../modules/iam/permission-catalog';
 import { SETTINGS_DEFAULTS } from '../modules/sales-settings/sales-settings.service';
 import { HR_SEQUENCES } from '../modules/hr/hr-setup.service';
 import { QUALITY_SEQUENCES } from '../modules/quality/quality-settings';
+import { seedItemMaster } from '../modules/engineering/item-master';
 import { seedDemoCommercial } from './demo-commercial';
 import { seedDemoEnterprise } from './demo-enterprise';
 import { seedDemoFinance } from './demo-finance';
@@ -124,6 +125,9 @@ export const SYSTEM_ROLES: {
       'crm.opportunities.read',
       'engineering.products.read',
       'engineering.products.manage',
+      // Acting for Manufacturing until it has a role of its own.
+      'engineering.standard_cost.manage',
+      'engineering.settings.manage',
       'engineering.boms.read',
       'engineering.boms.manage',
       'engineering.boms.release',
@@ -770,6 +774,8 @@ const SEQUENCES: {
   { type: 'payment_voucher', prefix: 'PV' },
   { type: 'journal_entry', prefix: 'JV' },
   { type: 'customer', prefix: 'SHA-CUS', padding: 4, resetYearly: false },
+  // Item codes SHA-ITM-00001: one counter that never restarts (docs/standards.md §4).
+  { type: 'item', prefix: 'SHA-ITM', padding: 5, resetYearly: false, showYear: false },
   // Deal ID: one counter that never restarts, continuing the quote numbers.
   { type: 'deal', prefix: 'DEAL', padding: 1, resetYearly: false },
   { type: 'opportunity', prefix: 'OPP', padding: 4 },
@@ -1023,6 +1029,7 @@ export async function seed(db: Database, opts: SeedOptions) {
         .onConflict((oc) => oc.columns(['company_id', 'document_type']).doNothing())
         .execute();
     }
+    await seedItemMaster(trx, company.id);
     // Installs from Phase 1 have the old QT-2026-000001 format; switch it to
     // SHASHAT's format if no quotation number was ever issued.
     await trx

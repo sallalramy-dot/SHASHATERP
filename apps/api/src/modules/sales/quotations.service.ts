@@ -164,17 +164,22 @@ const n = (v: string | null | undefined) =>
 
 /**
  * Link a quote's lines to the product catalogue where the line's model is a
- * product's SKU (ignoring case, spaces and dashes, and only when one product
- * has it). Lines already linked keep their product.
+ * product's SKU, manufacturer part number (alone or after the brand) or
+ * SHASHAT part number (ignoring case, spaces and dashes, and only when one
+ * product has it). Lines already linked keep their product.
  */
 export async function linkProducts(executor: Kysely<DB>, quotationId: string) {
   const r = await sql`
     WITH q AS (SELECT company_id FROM quotations WHERE id = ${quotationId}),
+    keys AS (
+      SELECT p.id, k FROM products p, q,
+        LATERAL unnest(ARRAY[p.sku, p.mpn, p.brand || p.mpn, p.part_number]) AS k
+      WHERE p.company_id = q.company_id AND p.status = 'active' AND k IS NOT NULL
+    ),
     skus AS (
-      SELECT regexp_replace(lower(p.sku), '[^a-z0-9]', '', 'g') AS k, min(p.id::text)::uuid AS id
-      FROM products p, q
-      WHERE p.company_id = q.company_id AND p.status = 'active'
-      GROUP BY 1 HAVING count(*) = 1
+      SELECT regexp_replace(lower(k), '[^a-z0-9]', '', 'g') AS k, min(id::text)::uuid AS id
+      FROM keys
+      GROUP BY 1 HAVING count(DISTINCT id) = 1
     )
     UPDATE quotation_lines l SET product_id = skus.id
     FROM quotation_sections s, quotation_options o, skus
@@ -377,29 +382,21 @@ export class QuotationsService implements OnModuleInit {
     ]);
     const canCost = this.canCost(ctx);
     const settings = await this.settings.get(ctx.companyId!);
-    // The catalogue SKU of each linked line, to show beside its model.
-    const productIds = [
-      ...new Set(tree.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.product_id)))),
-    ].filter((x): x is string => !!x);
-    const skus = new Map(
-      productIds.length
-        ? (
-            await this.db
-              .selectFrom('products')
-              .select(['id', 'sku'])
-              .where('id', 'in', productIds)
-              .execute()
-          ).map((p) => [p.id, p.sku])
-        : [],
-    );
+    // The catalogue codes of each linked line, to show beside its model.
+    const codes = await this.productCodes(this.db, tree);
     const options = tree.map((o) => ({
       ...o,
       sections: o.sections.map((s) => ({
         ...s,
-        lines: s.lines.map((l) => ({
-          ...l,
-          product_sku: l.product_id ? (skus.get(l.product_id) ?? null) : null,
-        })),
+        lines: s.lines.map((l) => {
+          const c = l.product_id ? codes.get(l.product_id) : undefined;
+          return {
+            ...l,
+            product_sku: c?.sku ?? null,
+            product_item_code: c?.item_code ?? null,
+            product_part_number: c?.part_number ?? null,
+          };
+        }),
       })),
     }));
     const warnings: string[] = [];
@@ -2129,6 +2126,7 @@ export class QuotationsService implements OnModuleInit {
       : undefined;
     const final = ['approved', 'sent', 'accepted'].includes(q.status);
     const settings = await this.settings.get(q.company_id, executor);
+    const codes = await this.productCodes(executor, tree);
     return {
       variant,
       watermark: final ? null : q.status === 'pending_approval' ? 'PENDING APPROVAL' : 'DRAFT',
@@ -2151,8 +2149,36 @@ export class QuotationsService implements OnModuleInit {
         contact_email: contact?.email ?? null,
         contact_phone: contact?.mobile ?? contact?.phone ?? null,
       },
-      options: tree,
+      // SHASHAT part numbers print next to the model (docs/standards.md §4).
+      options: tree.map((o) => ({
+        ...o,
+        sections: o.sections.map((s) => ({
+          ...s,
+          lines: s.lines.map((l) => ({
+            ...l,
+            part_number: (l.product_id && codes.get(l.product_id)?.part_number) || null,
+          })),
+        })),
+      })),
     };
+  }
+
+  /** SKU, item code and SHASHAT part number of the products a quote's lines use. */
+  private async productCodes(
+    executor: Kysely<DB>,
+    tree: { sections: { lines: { product_id: string | null }[] }[] }[],
+  ) {
+    const ids = [
+      ...new Set(tree.flatMap((o) => o.sections.flatMap((s) => s.lines.map((l) => l.product_id)))),
+    ].filter((x): x is string => !!x);
+    if (!ids.length)
+      return new Map<string, { sku: string; item_code: string; part_number: string | null }>();
+    const rows = await executor
+      .selectFrom('products')
+      .select(['id', 'sku', 'item_code', 'part_number'])
+      .where('id', 'in', ids)
+      .execute();
+    return new Map(rows.map((p) => [p.id, p]));
   }
 
   /** Remove cost and margin from a quotation for users without the costing permission. */

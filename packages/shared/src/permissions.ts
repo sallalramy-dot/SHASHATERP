@@ -42,8 +42,12 @@ export const PERMISSIONS = {
   'crm.deals.decide_bid': 'Decide bid or no-bid on a new deal (gate G1, Sales Manager)',
 
   // Engineering
-  'engineering.products.read': 'View products (SKUs)',
-  'engineering.products.manage': 'Create and edit products (SKUs)',
+  'engineering.products.read': 'View the item master (products)',
+  'engineering.products.manage':
+    'Create and edit items: codes, brand and part numbers, purchase prices; mark duplicates',
+  'engineering.standard_cost.manage':
+    'Set the standard cost of own products (Manufacturing; Finance reviews)',
+  'engineering.settings.manage': 'Edit the item master lists: product families and categories',
   'engineering.boms.read': 'View bills of material',
   'engineering.boms.manage': 'Create and edit BoM revisions and submit them for review',
   'engineering.boms.release': 'Release approved BoM revisions',

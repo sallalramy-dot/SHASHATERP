@@ -89,7 +89,14 @@ describe('deal-to-cash controls (e2e)', () => {
     productId = (
       await admin
         .post('/products')
-        .send({ sku: 'D2C-CAB', name: 'LED cabinet', kind: 'component', standardCost: '1000' })
+        .send({
+          sku: 'D2C-CAB',
+          name: 'LED cabinet',
+          kind: 'component',
+          purchasePrice: '1000',
+          brand: 'Acme',
+          mpn: 'D2C-CAB',
+        })
         .expect(201)
     ).body.id;
     customerId = (

@@ -122,8 +122,10 @@ describe('order to cash (e2e)', () => {
           sku: 'LED-MOD-P1.8',
           name: 'LED module P1.8',
           kind: 'component',
-          standardCost: '400',
+          purchasePrice: '400',
           costCurrency: 'AED',
+          brand: 'Acme',
+          mpn: 'LED-MOD-P1.8',
         })
         .expect(201)
     ).body.id;
