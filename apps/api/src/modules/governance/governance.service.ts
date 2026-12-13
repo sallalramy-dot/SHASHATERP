@@ -34,12 +34,14 @@ export const CONTROL_ACTIONS: { area: string; control: string; actions: string[]
   {
     area: 'Approvals',
     control: 'Approval policies changed',
-    actions: ['approval_policy.created', 'approval_policy.updated', 'approval_policy.deleted'],
+    actions: ['approval_policy.saved', 'approval_policy.deactivated'],
   },
   {
     area: 'Approvals',
-    control: 'Documents auto-approved (no rule matched)',
-    actions: ['approval.auto_approved'],
+    // Nothing is approved by default: a document no rule step applies to goes
+    // to a fallback reviewer. Each one is a gap in a rule to close.
+    control: 'Documents no rule step matched (sent to a fallback reviewer)',
+    actions: ['approval.no_rule_matched', 'approval.auto_approved'],
   },
   { area: 'Approvals', control: 'Overdue approvals escalated', actions: ['approval.escalated'] },
   { area: 'Approvals', control: 'Delegations created', actions: ['approval_delegation.created'] },

@@ -63,9 +63,11 @@ material field after approval asks again.
 - **Conflicted approvers.** For a payroll run, anyone who changed a salary
   or bank detail since the last run is skipped as approver.
 - **Delegations** (holiday cover) are time-limited and audited.
-- **Auto-approval is visible.** When no rule matches, the document is
-  approved automatically and the event `approval.auto_approved` shows on the
-  control report, so a gap in the matrix is noticed.
+- **Nothing is approved by default.** When no step of a rule applies (every
+  step has a threshold the document does not reach), one independent
+  reviewer still approves it: the line manager, else an Operations Director,
+  else the CEO. The event `approval.no_rule_matched` shows on the control
+  report, so a gap in the matrix is noticed and fixed.
 - **Deadlines and escalation.** At a step's deadline the approvers are
   reminded once; after a second period the step is escalated to their
   managers (or the governance managers). Escalation informs; it never
@@ -140,7 +142,7 @@ the review adjustments (below) these are:
 **Control report** (Governance → Control report), for a period:
 
 - counts of control events from the audit log: role changes, SoD
-  exceptions, access reviews, approval rule changes, auto-approvals,
+  exceptions, access reviews, approval rule changes, no-rule-matched reviews,
   escalations, delegations, manual journals and reversals, period close and
   reopen, supplier changes, salary and bank detail changes, payroll posted
   and adjusted, personal data viewed, anonymisation, stock adjustments,
@@ -195,9 +197,9 @@ Adjusted after the Phase 5 review (December 2026):
 
 Still to do by SHASHAT:
 
-5. **Approval coverage.** Review the auto-approved count on the control
-   report after the first month; every document type with money should
-   have at least one rule.
+5. **Approval coverage.** Review the "no rule step matched" count on the
+   control report after the first month; every document type with money
+   should have a rule with at least one step that always applies.
 6. **Existing databases** keep their approval rules: add the Finance
    Manager step to the stock adjustment rule under **Approval rules**, and
    assign the treasury role to whoever pays, since accountants lose the

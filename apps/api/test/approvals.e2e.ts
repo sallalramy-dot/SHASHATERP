@@ -334,6 +334,68 @@ describe('approval engine (e2e)', () => {
     ]);
   });
 
+  it('never approves by default: a document under every threshold still gets a reviewer', async () => {
+    const admin = await as(t, 'admin@test.local');
+    await admin
+      .put('/approvals/policies/credit_note')
+      .send({
+        name: 'Credit notes (thresholds only)',
+        steps: [
+          {
+            name: 'Operations Director',
+            approverKind: 'role',
+            approverRoleId: t.roleIds.ops_director,
+            minAmount: '50000',
+          },
+          { name: 'CEO', approverKind: 'role', approverRoleId: t.roleIds.ceo, minAmount: '250000' },
+        ],
+      })
+      .expect(200);
+    const note = (id: string) => ({ ...quote(id, '1000'), documentType: 'credit_note' });
+    const names = (body: { steps: { name: string }[] }) => body.steps.map((s) => s.name);
+
+    // Under every threshold: the line manager reviews it, not nobody.
+    const sales = await as(t, 'sales@test.local');
+    const a = await sales.post('/approvals/requests').send(note('cn1')).expect(201);
+    expect(a.body.status).toBe('pending');
+    expect(names(a.body)).toEqual(['Review (no rule matched): line manager']);
+    expect(a.body.steps[0].approver_user_id).toBe(managerId);
+    const manager = await as(t, 'manager@test.local');
+    const done = await manager
+      .post(`/approvals/requests/${a.body.id}/approve`)
+      .send({})
+      .expect(200);
+    expect(done.body.status).toBe('approved');
+
+    // No line manager: the Operations Director reviews it.
+    const other = await as(t, 'other@test.local');
+    const b = await other.post('/approvals/requests').send(note('cn2')).expect(201);
+    expect(names(b.body)).toEqual(['Review (no rule matched): Operations Director']);
+
+    // The only active Operations Director submits: the CEO reviews it.
+    const deputy = t.db.updateTable('users').where('email', '=', 'both@test.local');
+    await deputy.set({ status: 'inactive' }).execute();
+    const ops = await as(t, 'ops@test.local');
+    const c = await ops.post('/approvals/requests').send(note('cn3')).expect(201);
+    expect(names(c.body)).toEqual(['Review (no rule matched): CEO']);
+    await deputy.set({ status: 'active' }).execute();
+
+    // Each one is counted for governance, so the rule's gap can be closed.
+    const events = await t.db
+      .selectFrom('audit_log')
+      .select('entity_id')
+      .where('action', '=', 'approval.no_rule_matched')
+      .execute();
+    expect(events.map((e) => e.entity_id).sort()).toEqual(['cn1', 'cn2', 'cn3']);
+    const auto = await t.db
+      .selectFrom('approval_requests')
+      .select('id')
+      .where('document_type', '=', 'credit_note')
+      .where('status', '=', 'approved')
+      .execute();
+    expect(auto).toHaveLength(1); // only the one the manager approved
+  });
+
   it('hides requests from people who are not involved', async () => {
     const sales = await as(t, 'sales@test.local');
     const res = await sales.post('/approvals/requests').send(quote('private', '10')).expect(201);

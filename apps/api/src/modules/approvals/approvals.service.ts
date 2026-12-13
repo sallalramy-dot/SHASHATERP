@@ -10,7 +10,12 @@ import {
 import type { ApprovalAction } from '@shashat/shared';
 import type { Kysely } from 'kysely';
 import { DATABASE, Database } from '../../database/database';
-import type { ApprovalRequest, ApprovalRequestStep, DB } from '../../database/schema';
+import type {
+  ApprovalPolicyStep,
+  ApprovalRequest,
+  ApprovalRequestStep,
+  DB,
+} from '../../database/schema';
 import type { RequestContext } from '../../common/auth-context';
 import { AuditService } from '../audit/audit.service';
 import { AuthorizationService } from '../iam/authorization.service';
@@ -72,6 +77,18 @@ export interface ApprovalOutcome {
   comment: string | null;
 }
 
+/** A step as routed on a request: from the policy, or the fallback reviewer. */
+type RoutedStep = Pick<
+  ApprovalPolicyStep,
+  'sequence' | 'name' | 'approver_kind' | 'approver_role_id' | 'approver_user_id' | 'due_hours'
+>;
+
+/** Who reviews a document no step of its rule applies to, after the line manager. */
+const FALLBACK_ROLES = [
+  ['ops_director', 'Operations Director'],
+  ['ceo', 'CEO'],
+] as const;
+
 export type ApprovalOutcomeHandler = (
   trx: Kysely<DB>,
   ctx: RequestContext,
@@ -93,9 +110,12 @@ export type ApprovalOutcomeHandler = (
  * Modules that keep their own document status (a quotation moving from
  * "pending approval" to "approved") register an outcome handler with
  * `onOutcome`. It runs inside the transaction that records the decision, so
- * the document status and the approval can never disagree. A request that is
- * approved immediately on submit (no applicable step) does not call the
- * handler: the caller sees the status in the value `submit` returns.
+ * the document status and the approval can never disagree.
+ *
+ * Nothing is approved by default (APR-1): when the rule's thresholds leave no
+ * step for a document, one independent reviewer still signs it off (see
+ * `fallbackStep`), and the event `approval.no_rule_matched` shows on the
+ * governance dashboard so the rule can be fixed.
  */
 @Injectable()
 export class ApprovalsService {
@@ -197,7 +217,11 @@ export class ApprovalsService {
       .selectAll()
       .where('policy_id', '=', policy.id)
       .execute();
-    const steps = applicableSteps(policySteps, input.amount ?? null, input.marginPct ?? null);
+    const steps: RoutedStep[] = applicableSteps(
+      policySteps,
+      input.amount ?? null,
+      input.marginPct ?? null,
+    );
 
     // Resolve who approves each step, and refuse up front if a step could
     // never be approved (e.g. the initiator is the only holder of the role).
@@ -212,6 +236,13 @@ export class ApprovalsService {
     const excluded = new Set([initiatorId, ...conflicted]);
     const lineManager =
       input.lineManagerUserId !== undefined ? input.lineManagerUserId : initiator.manager_id;
+
+    // Never approve by default (APR-1): when the rule's thresholds leave no
+    // step for this document, one independent reviewer still signs it off.
+    const noRuleMatched = steps.length === 0;
+    if (noRuleMatched) {
+      steps.push(await this.fallbackStep(trx, companyId, policySteps, lineManager, excluded));
+    }
     const resolved = [];
     for (const s of steps) {
       let approverUserId: string | null = null;
@@ -264,7 +295,6 @@ export class ApprovalsService {
         .execute();
     }
 
-    const autoApproved = resolved.length === 0;
     const request = await trx
       .insertInto('approval_requests')
       .values({
@@ -281,34 +311,32 @@ export class ApprovalsService {
         initiator_id: initiatorId,
         conflicted_user_ids: conflicted,
         conflict_note: input.conflictNote ?? null,
-        status: autoApproved ? 'approved' : 'pending',
-        completed_at: autoApproved ? new Date() : null,
+        status: 'pending',
+        completed_at: null,
       })
       .returning(['id'])
       .executeTakeFirstOrThrow();
 
-    if (resolved.length) {
-      await trx
-        .insertInto('approval_request_steps')
-        .values(
-          resolved.map((s, i) => ({
-            request_id: request.id,
-            sequence: s.sequence,
-            name: s.name,
-            approver_kind: s.approver_kind,
-            approver_role_id: s.approver_role_id,
-            approver_user_id: s.approverUserId,
-            status: i === 0 ? ('pending' as const) : ('waiting' as const),
-            due_hours: s.due_hours,
-            activated_at: i === 0 ? new Date() : null,
-            due_at: i === 0 && s.due_hours ? new Date(Date.now() + s.due_hours * 3_600_000) : null,
-          })),
-        )
-        .execute();
-    }
+    await trx
+      .insertInto('approval_request_steps')
+      .values(
+        resolved.map((s, i) => ({
+          request_id: request.id,
+          sequence: s.sequence,
+          name: s.name,
+          approver_kind: s.approver_kind,
+          approver_role_id: s.approver_role_id,
+          approver_user_id: s.approverUserId,
+          status: i === 0 ? ('pending' as const) : ('waiting' as const),
+          due_hours: s.due_hours,
+          activated_at: i === 0 ? new Date() : null,
+          due_at: i === 0 && s.due_hours ? new Date(Date.now() + s.due_hours * 3_600_000) : null,
+        })),
+      )
+      .execute();
 
     await this.audit.record(trx, ctx, {
-      action: autoApproved ? 'approval.auto_approved' : 'approval.submitted',
+      action: 'approval.submitted',
       entityType: input.documentType,
       entityId: input.documentId,
       after: {
@@ -318,15 +346,75 @@ export class ApprovalsService {
         currency: input.currency ?? null,
         material_hash: hash,
         steps: resolved.map((s) => s.name),
+        no_rule_matched: noRuleMatched,
       },
       metadata: { superseded: superseded.map((r) => r.id) },
     });
-
-    if (!autoApproved) {
-      const first = await this.currentStep(trx, request.id);
-      await this.notifyStep(trx, companyId, request.id, input.title, first!, initiatorId);
+    if (noRuleMatched) {
+      // Counted on the governance dashboard: a gap in the rule to close.
+      await this.audit.record(trx, ctx, {
+        action: 'approval.no_rule_matched',
+        entityType: input.documentType,
+        entityId: input.documentId,
+        after: {
+          request_id: request.id,
+          policy_id: policy.id,
+          amount: input.amount ?? null,
+          currency: input.currency ?? null,
+          margin_pct: input.marginPct ?? null,
+          routed_to: resolved[0].name,
+        },
+      });
     }
+
+    const first = await this.currentStep(trx, request.id);
+    await this.notifyStep(trx, companyId, request.id, input.title, first!, initiatorId);
     return request.id;
+  }
+
+  /**
+   * The reviewer for a document that no step of its rule applies to (every
+   * step has a threshold the document does not reach): the line manager when
+   * independent of the document, else the Operations Director, else the CEO.
+   * Refuses the submission when none of them is independent.
+   */
+  private async fallbackStep(
+    trx: Kysely<DB>,
+    companyId: string,
+    policySteps: RoutedStep[],
+    lineManager: string | null,
+    excluded: Set<string>,
+  ): Promise<RoutedStep> {
+    const first = [...policySteps].sort((a, b) => a.sequence - b.sequence)[0];
+    const base = { sequence: 10, approver_user_id: null, due_hours: first?.due_hours ?? null };
+    if (lineManager && !excluded.has(lineManager)) {
+      return {
+        ...base,
+        name: 'Review (no rule matched): line manager',
+        approver_kind: 'line_manager',
+        approver_role_id: null,
+      };
+    }
+    for (const [code, label] of FALLBACK_ROLES) {
+      const role = await trx
+        .selectFrom('roles')
+        .select('id')
+        .where('code', '=', code)
+        .executeTakeFirst();
+      if (!role) continue;
+      const holders = await this.authz.usersWithRole(role.id, companyId);
+      if (holders.some((u) => !excluded.has(u))) {
+        return {
+          ...base,
+          name: `Review (no rule matched): ${label}`,
+          approver_kind: 'role',
+          approver_role_id: role.id,
+        };
+      }
+    }
+    throw new UnprocessableEntityException(
+      'No step of the approval rule applies to this document, and no independent reviewer (line manager, Operations Director or CEO) was found. Ask an administrator to update the approval rule.',
+    );
   }
 
   // -------------------------------------------------------------------------
